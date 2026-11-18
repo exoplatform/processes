@@ -17,10 +17,12 @@
 package org.exoplatform.processes.dao;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.mockito.Mockito.mockStatic;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -38,8 +40,14 @@ import jakarta.persistence.EntityManagerFactory;
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
 import org.exoplatform.processes.entity.WorkEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
+import org.exoplatform.processes.model.WorkDraftRef;
 import org.exoplatform.processes.model.WorkFilter;
 
+/**
+ * Runs the request draft reads of {@link WorkDraftDAO} through Hibernate over
+ * an in-memory HSQLDB database, so the engine parses and executes them. Index
+ * usage and the production databases' dialects are not covered here.
+ */
 public class WorkDraftDAOTest {
 
   private static EntityManagerFactory       entityManagerFactory;
@@ -59,6 +67,20 @@ public class WorkDraftDAOTest {
   private static final long                 OTHER_ID     = 8L;
 
   private static long                       otherUserDraft;
+
+  private static long                       process;
+
+  private static long                       otherProcess;
+
+  private static long                       firstDraft;
+
+  private static long                       secondDraft;
+
+  private static long                       thirdDraft;
+
+  private static long                       notADraft;
+
+  private static long                       otherProcessDraft;
 
   private EntityManager                     entityManager;
 
@@ -89,6 +111,15 @@ public class WorkDraftDAOTest {
     hrRowWithoutFlag = createWork(em, hr, null);
     itDraft = createWork(em, it, true);
     otherUserDraft = createWork(em, it, true, OTHER_ID);
+    WorkFlowEntity processEntity = createProcess(em, "Leave");
+    WorkFlowEntity otherProcessEntity = createProcess(em, "Laptop");
+    process = processEntity.getId();
+    otherProcess = otherProcessEntity.getId();
+    firstDraft = work(em, processEntity, 11L, true);
+    secondDraft = work(em, processEntity, 12L, true);
+    thirdDraft = work(em, processEntity, 11L, true);
+    notADraft = work(em, processEntity, 13L, false);
+    otherProcessDraft = work(em, otherProcessEntity, 11L, true);
     em.getTransaction().commit();
     em.close();
   }
@@ -161,6 +192,47 @@ public class WorkDraftDAOTest {
     }
   }
 
+  /**
+   * A draft's owner, process, title and dates are read; a row that is not a
+   * draft is not answered. Mutation: drop the draft-state restriction and the
+   * row that is not a draft is answered.
+   */
+  @Test
+  public void draftRefsAnswerTheDraftsOnly() {
+    Map<Long, WorkDraftRef> refs = workDraftDAO.findDraftRefs(List.of(firstDraft, notADraft, otherProcessDraft, 999999L));
+
+    assertEquals(2, refs.size());
+    WorkDraftRef first = refs.get(firstDraft);
+    assertEquals(11L, first.ownerId());
+    assertEquals(process, first.workFlowId());
+    assertEquals("draft", first.title());
+    assertEquals(otherProcess, refs.get(otherProcessDraft).workFlowId());
+    assertNull(refs.get(notADraft));
+  }
+
+  /**
+   * A process's drafts are paged by ascending id, strictly after the previous
+   * page; another process's drafts and a row that is not a draft are left out.
+   * Mutation: compare with greater-or-equal, or drop the process or draft
+   * restriction, and this test fails.
+   */
+  @Test
+  public void draftIdsArePagedByAscendingIdWithinTheProcess() {
+    assertEquals(List.of(firstDraft, secondDraft), workDraftDAO.findDraftIdsByWorkflowId(process, null, 2));
+    assertEquals(List.of(thirdDraft), workDraftDAO.findDraftIdsByWorkflowId(process, secondDraft, 2));
+    assertEquals(List.of(), workDraftDAO.findDraftIdsByWorkflowId(process, thirdDraft, 2));
+  }
+
+  /**
+   * The count of a process's drafts leaves out another process's drafts and a
+   * row that is not a draft.
+   */
+  @Test
+  public void theDraftCountKeepsTheProcessDraftsOnly() {
+    assertEquals(3L, workDraftDAO.countDraftsByWorkflowId(process));
+    assertEquals(1L, workDraftDAO.countDraftsByWorkflowId(otherProcess));
+  }
+
   private static WorkFlowEntity createProcess(EntityManager em, String title) {
     WorkFlowEntity workFlow = new WorkFlowEntity();
     workFlow.setTitle(title);
@@ -179,6 +251,18 @@ public class WorkDraftDAOTest {
     WorkEntity work = new WorkEntity();
     work.setCreatorId(creatorId);
     work.setTitle("request");
+    work.setWorkFlow(workFlow);
+    work.setIsDraft(draft);
+    work.setCreatedDate(new Date());
+    work.setModifiedDate(new Date());
+    em.persist(work);
+    return work.getId();
+  }
+
+  private static long work(EntityManager em, WorkFlowEntity workFlow, long creatorId, boolean draft) {
+    WorkEntity work = new WorkEntity();
+    work.setTitle("draft");
+    work.setCreatorId(creatorId);
     work.setWorkFlow(workFlow);
     work.setIsDraft(draft);
     work.setCreatedDate(new Date());
