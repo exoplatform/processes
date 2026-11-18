@@ -35,6 +35,9 @@ import lombok.Data;
 @Table(name = "PROCESSES_WORK")
 @Data
 @NamedQuery(name = "Work.findAllWorksByWorkflowId", query = "SELECT DISTINCT w FROM Work w where w.workFlow.id = :workflowId")
+@NamedQuery(name = "Work.findDraftRefs", query = "SELECT w.id, w.creatorId, w.workFlow.id, w.title, w.createdDate, w.modifiedDate FROM Work w WHERE w.id IN :ids AND w.isDraft = true")
+@NamedQuery(name = "Work.findDraftIdsByWorkflowId", query = "SELECT w.id FROM Work w WHERE w.workFlow.id = :workflowId AND w.isDraft = true AND w.id > :afterId ORDER BY w.id")
+@NamedQuery(name = "Work.countDraftsByWorkflowId", query = "SELECT COUNT(w) FROM Work w WHERE w.workFlow.id = :workflowId AND w.isDraft = true")
 public class WorkEntity implements Serializable {
 
     private static final long serialVersionUID = -8490912256477367410L;
