@@ -19,4 +19,10 @@ public class WorkFilter {
     @Deprecated
     private Boolean isDraft;
     private Boolean completed;
+
+    /**
+     * Whether each listed request carries its comments count, replies
+     * included, read from its task; null or false leaves the count unset.
+     */
+    private Boolean withCommentsCount;
 }

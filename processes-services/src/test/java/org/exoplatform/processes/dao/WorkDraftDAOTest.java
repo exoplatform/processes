@@ -183,7 +183,9 @@ public class WorkDraftDAOTest {
   public void theFiltersDraftFlagDoesNotNarrowTheListing() {
     Set<Long> all = Set.of(hrDraft, hrRowNotFlagged, hrRowWithoutFlag, itDraft);
     for (Boolean draft : new Boolean[] { Boolean.TRUE, Boolean.FALSE }) {
-      Set<Long> rows = workDraftDAO.findAllWorkDraftsByUser(new WorkFilter(null, null, draft, null), CREATOR_ID, 0, 0)
+      WorkFilter filter = new WorkFilter();
+      filter.setIsDraft(draft);
+      Set<Long> rows = workDraftDAO.findAllWorkDraftsByUser(filter, CREATOR_ID, 0, 0)
                                    .stream()
                                    .map(WorkEntity::getId)
                                    .collect(Collectors.toSet());
