@@ -522,8 +522,11 @@ public class ProcessesRestTest {
    * (Cache-Control: private, no-store), and a user who isn't active is refused
    * as forbidden. Mutation: answer 401 for an inactive user, or drop the cache
    * directive from any answer, and this test fails.
+   *
+   * @throws Exception never, the mocks throw only where stubbed
    */
   @Test
+  @SuppressWarnings("removal")
   public void countWorksByWorkflow() throws Exception {
     REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(0L);
     Response response = processesRest.countWorksByWorkflow(null, null);
@@ -560,6 +563,53 @@ public class ProcessesRestTest {
     assertTrue("answer " + response.getStatus() + " is private and never stored: " + cacheControl,
                cacheControl != null && String.valueOf(cacheControl).contains("private")
                    && String.valueOf(cacheControl).contains("no-store"));
+  }
+
+  /**
+   * The request count of a process is answered as text, per user and never
+   * stored, to whom the Service allows; a user who isn't active is refused
+   * with 403, a process missing or not visible is 404, and 401 with no user;
+   * every answer is private and never stored. Mutation: map a refusal to
+   * another status, or drop the cache directive from any answer, and this
+   * test fails.
+   *
+   * @throws Exception never, the mocks throw only where stubbed
+   */
+  @Test
+  public void countRequests() throws Exception {
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(0L);
+    Response unauthorized = processesRest.countRequests(7L, false);
+    assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), unauthorized.getStatus());
+    assertPerUserCacheControl(unauthorized);
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    Response badRequest = processesRest.countRequests(null, false);
+    assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), badRequest.getStatus());
+    assertPerUserCacheControl(badRequest);
+
+    when(processesService.countRequests(7L, true, 1L)).thenReturn(3L);
+    Response counted = processesRest.countRequests(7L, true);
+    assertEquals(Response.Status.OK.getStatusCode(), counted.getStatus());
+    assertEquals("3", counted.getEntity());
+    assertNeitherSharedNorStored(counted);
+
+    // No state asked counts every request of the process
+    when(processesService.countRequests(7L, null, 1L)).thenReturn(5L);
+    assertEquals("5", processesRest.countRequests(7L, null).getEntity());
+
+    when(processesService.countRequests(8L, false, 1L)).thenThrow(new IllegalAccessException("inactive"));
+    Response inactive = processesRest.countRequests(8L, false);
+    assertEquals("a user who isn't active is refused as forbidden",
+                 Response.Status.FORBIDDEN.getStatusCode(),
+                 inactive.getStatus());
+    assertPerUserCacheControl(inactive);
+    when(processesService.countRequests(9L, false, 1L)).thenThrow(new ObjectNotFoundException("gone"));
+    Response notFound = processesRest.countRequests(9L, false);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), notFound.getStatus());
+    assertPerUserCacheControl(notFound);
+    when(processesService.countRequests(10L, false, 1L)).thenThrow(RuntimeException.class);
+    Response failed = processesRest.countRequests(10L, false);
+    assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), failed.getStatus());
+    assertPerUserCacheControl(failed);
   }
 
   @Test
