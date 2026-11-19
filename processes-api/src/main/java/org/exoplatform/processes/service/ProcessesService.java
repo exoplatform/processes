@@ -251,10 +251,12 @@ public interface ProcessesService {
   void deleteWorkflowById(Long workflowId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException;
 
   /**
-   * @param projectId: Tasks project id
-   * @param isCompleted: filter by completed and uncompleted tasks
+   * Counts every task of a task project, without any permission check.
+   *
+   * @param projectId Tasks project id
+   * @param isCompleted filter by completed and uncompleted tasks
    * @return Filtered tasks count
-   * @throws Exception
+   * @throws Exception when the tasks can't be counted
    * @deprecated use {@link #countWorksByWorkflow(Long, Boolean, long)}
    *             instead, which checks the user's permission. Since 7.3.0, for
    *             removal.
@@ -263,7 +265,8 @@ public interface ProcessesService {
   int countWorksByWorkflow(Long projectId, Boolean isCompleted) throws Exception;
 
   /**
-   * Counts the requests of a process, for a user who can see the process and
+   * Counts the requests of every process feeding a task project, never the
+   * tasks created in Tasks, for a user who can see the project's process and
    * who is a member of the space owning its project, or a space super manager
    *
    * @param projectId Tasks project id of the process
@@ -513,6 +516,25 @@ public interface ProcessesService {
    * @return the number of request tasks of the process
    */
   long countRequests(long workFlowId);
+
+  /**
+   * Counts the requests of a process, open, completed or all, whatever project
+   * their task is in, for a user who can see the process and who is a member
+   * of the space owning its project, or a space super manager, as
+   * {@link #countWorksByWorkflow(Long, Boolean, long)} checks.
+   *
+   * @param workFlowId the process id
+   * @param completed true to count the completed requests, false the open
+   *          ones, null to count them all
+   * @param userIdentityId the identity id of the user asking
+   * @return the number of request tasks of the process in that state
+   * @throws ObjectNotFoundException when the process does not exist, the user
+   *           can't see it, or isn't a member of its project's space nor a
+   *           space super manager
+   * @throws IllegalAccessException when the identity isn't an active user
+   */
+  long countRequests(long workFlowId, Boolean completed, long userIdentityId) throws ObjectNotFoundException,
+                                                                             IllegalAccessException;
 
   /**
    * Reads the space that manages a process: its stored space when it still

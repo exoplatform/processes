@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -83,6 +84,9 @@ public class ProcessesServiceImplTest {
   private static final long      WORK_ID             = 100L;
 
   private static final long      NON_PROCESS_TASK_ID = 200L;
+
+  /** A task created in Tasks, in the project the process feeds. */
+  private static final long      PLAIN_TASK_ID       = 201L;
 
   private static final long      DECIDED_WORK_ID     = 101L;
 
@@ -213,6 +217,11 @@ public class ProcessesServiceImplTest {
     processWorkFlow.setEnabled(true);
     when(processesStorage.getWorkFlowByProjectId(PROCESS_PROJECT_ID)).thenReturn(processWorkFlow);
     when(processesStorage.getWorkFlowByProjectId(OTHER_PROJECT_ID)).thenReturn(null);
+    // Every stored task is a request of the process but the plain tasks
+    when(processesStorage.getRequestWorkFlowId(anyLong())).thenReturn(WORKFLOW_ID);
+    when(processesStorage.getRequestWorkFlowId(NON_PROCESS_TASK_ID)).thenReturn(null);
+    when(processesStorage.getRequestWorkFlowId(PLAIN_TASK_ID)).thenReturn(null);
+    when(processesStorage.getWorkById(PLAIN_TASK_ID)).thenReturn(storedWork(PLAIN_TASK_ID, PROCESS_PROJECT_ID));
 
     when(processesStorage.getWorkById(WORK_ID)).thenReturn(storedWork(WORK_ID, PROCESS_PROJECT_ID));
     when(processesStorage.getWorkById(NON_PROCESS_TASK_ID)).thenReturn(storedWork(NON_PROCESS_TASK_ID, OTHER_PROJECT_ID));
@@ -752,9 +761,11 @@ public class ProcessesServiceImplTest {
    * process in their lists (participators and request creators) and to whom
    * the process card shows them (canShowPending): the members of the space
    * owning the process's project, and the space super managers. Anyone else
-   * is answered as if the process were missing. Mutation: drop the visibility
-   * check, the active user check, the space check, either branch of the
-   * space check or its missing-space guard, and this test fails.
+   * is answered as if the process were missing. The count is the requests of
+   * every process feeding the project, never its tasks. Mutation: drop the
+   * visibility check, the active user check, the space check, either branch
+   * of the space check or its missing-space guard, count the first process
+   * only, or count the project's tasks, and this test fails.
    */
   @Test
   public void countWorksByWorkflowIsGuarded() throws Exception {
@@ -774,7 +785,9 @@ public class ProcessesServiceImplTest {
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, PARTICIPANT_ID)).thenReturn(participated);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, CREATOR_ID)).thenReturn(requestable);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, PROJECT_MANAGER_ID)).thenReturn(requestable);
-    when(processesStorage.countWorksByWorkflow(PROCESS_PROJECT_ID, false)).thenReturn(4);
+    List<Long> projectWorkFlowIds = List.of(WORKFLOW_ID, WORKFLOW_ID + 1);
+    when(processesStorage.getWorkFlowIdsByProjectId(PROCESS_PROJECT_ID)).thenReturn(projectWorkFlowIds);
+    when(processesStorage.countRequests(projectWorkFlowIds, false)).thenReturn(4L);
     Space processSpace = new Space();
     processSpace.setId("1");
     processSpace.setGroupId(PROCESS_SPACE_GROUP);
@@ -790,12 +803,12 @@ public class ProcessesServiceImplTest {
                  () -> processesService.countWorksByWorkflow(PROCESS_PROJECT_ID, false, NON_MEMBER_ID));
     assertThrows(IllegalAccessException.class,
                  () -> processesService.countWorksByWorkflow(PROCESS_PROJECT_ID, false, DISABLED_USER_ID));
-    verify(processesStorage, never()).countWorksByWorkflow(anyLong(), anyBoolean());
+    verify(processesStorage, never()).countRequests(anyList(), nullable(Boolean.class));
 
     assertThrows("a request creator outside the process's space is refused",
                  ObjectNotFoundException.class,
                  () -> processesService.countWorksByWorkflow(PROCESS_PROJECT_ID, false, CREATOR_ID));
-    verify(processesStorage, never()).countWorksByWorkflow(anyLong(), anyBoolean());
+    verify(processesStorage, never()).countRequests(anyList(), nullable(Boolean.class));
 
     assertEquals("a member of the process's space gets the count",
                  4,
@@ -808,7 +821,8 @@ public class ProcessesServiceImplTest {
     assertThrows("no count for a process whose project has no space, even for a space super manager",
                  ObjectNotFoundException.class,
                  () -> processesService.countWorksByWorkflow(PROCESS_PROJECT_ID, false, PROJECT_MANAGER_ID));
-    verify(processesStorage, times(2)).countWorksByWorkflow(PROCESS_PROJECT_ID, false);
+    verify(processesStorage, times(2)).countRequests(projectWorkFlowIds, false);
+    verify(processesStorage, never()).countWorksByWorkflow(anyLong(), anyBoolean());
   }
 
   /**
@@ -1686,6 +1700,78 @@ public class ProcessesServiceImplTest {
     verify(processesStorage, times(0)).getIllustrationImageById(1L);
     processesService.getIllustrationImageById(1L);
     verify(processesStorage, times(1)).getIllustrationImageById(1L);
+  }
+
+  /**
+   * A task created in Tasks, in the project a process feeds, is not one of its
+   * requests: even its creator or a processes administrator can't complete or
+   * delete it through processes. Mutation: read « is a request » from the
+   * task's project again and this test fails.
+   */
+  @Test
+  public void aPlainTaskOfAProcessProjectIsNotARequest() {
+    assertThrows(IllegalAccessException.class, () -> processesService.updateWorkCompleted(PLAIN_TASK_ID, true, PROCESSES_ADMIN_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkById(PLAIN_TASK_ID, CREATOR_ID));
+    verify(processesStorage, never()).updateWorkCompleted(anyLong(), anyBoolean());
+    verify(processesStorage, never()).deleteWorkById(anyLong());
+  }
+
+  /**
+   * The request counts of a process are given under the gate of the count by
+   * project: to the active users who see the process and who are members of
+   * the space owning its project, or space super managers; anyone else is
+   * answered as if the process were missing. The count is the process's
+   * requests in the asked state, or all of them when no state is asked: 2
+   * open and 1 completed answer 2 for the card and 3 for the editor.
+   * Mutation: drop the visibility check, the active user check or the space
+   * check, or count another state, and this test fails.
+   *
+   * @throws Exception never, the mocks throw only where stubbed
+   */
+  @Test
+  public void theRequestCountsOfAProcessAreGivenToWhoSeesItsPendingRequests() throws Exception {
+    Space processSpace = new Space();
+    processSpace.setId("1");
+    processSpace.setGroupId(PROCESS_SPACE_GROUP);
+    when(spaceService.getSpaceByGroupId(PROCESS_SPACE_GROUP)).thenReturn(processSpace);
+    when(spaceService.isMember(processSpace, "participant")).thenReturn(true);
+    // "nonmember" is a member of the process's space, so only the visibility check refuses it
+    when(spaceService.isMember(processSpace, "nonmember")).thenReturn(true);
+    when(spaceService.isSuperManager("manager")).thenReturn(true);
+    when(processesStorage.countRequests(WORKFLOW_ID, false)).thenReturn(2L);
+    when(processesStorage.countRequests(WORKFLOW_ID, true)).thenReturn(1L);
+    when(processesStorage.countRequests(WORKFLOW_ID)).thenReturn(3L);
+    Map<Long, ProcessPermission> acls = Map.of(NON_MEMBER_ID,
+                                               new ProcessPermission(false, false, false, false),
+                                               PARTICIPANT_ID,
+                                               new ProcessPermission(true, true, false, false),
+                                               CREATOR_ID,
+                                               new ProcessPermission(false, false, false, true),
+                                               PROJECT_MANAGER_ID,
+                                               new ProcessPermission(false, false, false, true));
+    acls.forEach((userId, acl) -> {
+      WorkFlow read = new WorkFlow();
+      read.setId(WORKFLOW_ID);
+      read.setProjectId(PROCESS_PROJECT_ID);
+      read.setAcl(acl);
+      when(processesStorage.getWorkFlowById(WORKFLOW_ID, userId)).thenReturn(read);
+    });
+
+    assertEquals("a member of the process's space gets the count",
+                 2L,
+                 processesService.countRequests(WORKFLOW_ID, false, PARTICIPANT_ID));
+    assertEquals("a space super manager gets the count", 1L, processesService.countRequests(WORKFLOW_ID, true, PROJECT_MANAGER_ID));
+    assertEquals(3L, processesService.countRequests(WORKFLOW_ID, null, PROJECT_MANAGER_ID));
+    assertThrows("a space member who cannot see the process is refused",
+                 ObjectNotFoundException.class,
+                 () -> processesService.countRequests(WORKFLOW_ID, false, NON_MEMBER_ID));
+    assertThrows("a request creator outside the process's space is refused",
+                 ObjectNotFoundException.class,
+                 () -> processesService.countRequests(WORKFLOW_ID, false, CREATOR_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.countRequests(WORKFLOW_ID, false, DISABLED_USER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.countRequests(UNKNOWN_ID, false, PARTICIPANT_ID));
+    verify(processesStorage, times(2)).countRequests(anyLong(), anyBoolean());
+    verify(processesStorage, times(1)).countRequests(WORKFLOW_ID);
   }
 
   /**
