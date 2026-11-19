@@ -451,6 +451,32 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
+  public long countRequests(long workFlowId, Boolean completed, long userIdentityId) throws ObjectNotFoundException,
+                                                                                    IllegalAccessException {
+    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
+    WorkFlow workFlow = processesStorage.getWorkFlowById(workFlowId, userIdentityId);
+    if (workFlow == null) {
+      throw new ObjectNotFoundException("Process " + workFlowId + " not found");
+    }
+    try {
+      checkCanSee(workFlow, workFlowId, userIdentityId);
+    } catch (IllegalAccessException e) {
+      // A process the user can't see is answered as a missing one
+      throw new ObjectNotFoundException("Process " + workFlowId + " not found");
+    }
+    if (!canShowPending(workFlow.getProjectId(), aclIdentity.getUserId())) {
+      // The counts are shown on the process card only (canShowPending): to
+      // the members of the space owning the process's project, and to the
+      // space super managers
+      throw new ObjectNotFoundException("Process " + workFlowId + " not found");
+    }
+    return completed == null ? processesStorage.countRequests(workFlowId) : processesStorage.countRequests(workFlowId, completed);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public Long getManagingSpaceId(long workFlowId) {
     WorkFlow workFlow = processesStorage.getWorkFlowById(workFlowId, null);
     if (workFlow == null) {
@@ -1156,6 +1182,7 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
+  @Deprecated(forRemoval = true)
   public int countWorksByWorkflow(Long projectId, Boolean isCompleted) throws Exception {
     if (projectId == null) {
       throw new IllegalArgumentException("Project Id is mandatory");
@@ -1194,7 +1221,9 @@ public class ProcessesServiceImpl implements ProcessesService {
       // space super managers
       throw new ObjectNotFoundException("No process found for project " + projectId);
     }
-    return processesStorage.countWorksByWorkflow(projectId, isCompleted);
+    // The requests of every process feeding the project, never its tasks
+    // created in Tasks
+    return (int) processesStorage.countRequests(processesStorage.getWorkFlowIdsByProjectId(projectId), isCompleted);
   }
 
   /**
@@ -1560,7 +1589,7 @@ public class ProcessesServiceImpl implements ProcessesService {
    * @param spaceGroupId the space's group id
    * @return true when the project is attached to the space
    */
-  static boolean isAttachedToSpace(ProjectDto project, String spaceGroupId) {
+  public static boolean isAttachedToSpace(ProjectDto project, String spaceGroupId) {
     String managerMembership = ProcessesUtils.MANAGER_MEMBERSHIP_TYPE + ":" + spaceGroupId;
     String memberMembership = ProcessesUtils.MEMBER_MEMBERSHIP_TYPE + ":" + spaceGroupId;
     Set<String> managers = project.getManager() == null ? Collections.emptySet() : project.getManager();
@@ -1652,7 +1681,9 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (work == null) {
       throw new ObjectNotFoundException("Work " + workId + " not found");
     }
-    if (processesStorage.getWorkFlowByProjectId(work.getProjectId()) == null) {
+    // A task is a request only when a process created it: a task created in
+    // Tasks, in a project processes feed, is not one
+    if (processesStorage.getRequestWorkFlowId(workId) == null) {
       throw new IllegalAccessException("Task " + workId + " isn't a request of a process");
     }
     org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
