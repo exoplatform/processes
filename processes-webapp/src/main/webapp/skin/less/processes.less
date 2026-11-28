@@ -662,7 +662,8 @@
 
   // the text filter's icon comes first, then the advanced filter button: the toolbar renders its
   // right slot before the icon, in a wrapper that grows in compact mode, so the wrapper keeps its
-  // width and the icon is ordered first; the open text filter still grows across the toolbar
+  // width and the icon is ordered first; the open text filter still grows across the toolbar.
+  // On My requests the wrapper takes no box at all (display: contents, below)
   #myRequestsToolbar #applicationToolbarRight,
   #processesToolbar #applicationToolbarRight {
     > div.flex-grow-1:not(#applicationToolbarFilter) {
