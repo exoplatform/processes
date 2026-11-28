@@ -70,8 +70,8 @@ class MyRequestsToolbarStructureTest {
     assertTrue(archive > 0 && archive < advanced, "« Archive all » is written before the advanced filter button");
 
     String block = myRequestsOrderBlock(read(LESS));
-    assertTrue(Pattern.compile("display:\\s*contents;").matcher(block).find(),
-               "the slot wrapper lets its buttons into the toolbar's row");
+    assertTrue(Pattern.compile("> div\\.d-flex\\.width-auto \\{\\s*display:\\s*contents;").matcher(block).find(),
+               "the toolbar's right-slot wrapper lets its buttons into the toolbar's row");
     int archiveOrder = order(block, "#" + ARCHIVE_ID);
     assertTrue(archiveOrder < -1, "« Archive all » is ordered before the filter icon, which processes.less orders -1");
     assertEquals(-1, order(read(LESS), "#applicationToolbarConeButton"), "the filter icon keeps its place before the advanced filter");
@@ -112,10 +112,16 @@ class MyRequestsToolbarStructureTest {
    * @return the rule's body
    */
   private static String myRequestsOrderBlock(String less) {
-    Matcher rule = Pattern.compile("(?s)\\n\\s*#myRequestsToolbar #applicationToolbarRight \\{(.*?#" + ARCHIVE_ID
-        + "\\s*\\{[^}]*\\}\\s*)\\}").matcher(less);
-    assertTrue(rule.find(), "a My requests rule places « Archive all »");
-    return rule.group(1);
+    int archive = less.indexOf("#" + ARCHIVE_ID + " {");
+    assertTrue(archive > 0, "a rule places « Archive all »");
+    String selector = "#myRequestsToolbar #applicationToolbarRight {";
+    int start = less.lastIndexOf(selector, archive);
+    assertTrue(start > 0, "the rule placing « Archive all » is a My requests one");
+    assertFalse(less.substring(less.lastIndexOf('\n', start - 2), start).trim().endsWith(","),
+                "the rule is My requests' own, not one shared with another toolbar");
+    String block = less.substring(start, less.indexOf("\n  }", archive));
+    assertFalse(block.contains("#processesToolbar"), "the rule leaves the Processes toolbar alone");
+    return block;
   }
 
   /**

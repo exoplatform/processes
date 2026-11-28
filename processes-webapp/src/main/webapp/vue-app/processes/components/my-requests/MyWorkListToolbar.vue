@@ -49,7 +49,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
           id="myRequestsAdvancedFilterButton"
           :aria-label="advancedFilterLabel"
           :title="advancedFilterLabel"
-          class="ms-2"
+          class="ms-4"
           icon
           @click="openFilterDrawer">
           <v-badge
