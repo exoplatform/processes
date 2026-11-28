@@ -117,8 +117,9 @@ class MyRequestsToolbarStructureTest {
     String selector = "#myRequestsToolbar #applicationToolbarRight {";
     int start = less.lastIndexOf(selector, archive);
     assertTrue(start > 0, "the rule placing « Archive all » is a My requests one");
-    assertFalse(less.substring(less.lastIndexOf('\n', start - 2), start).trim().endsWith(","),
-                "the rule is My requests' own, not one shared with another toolbar");
+    int previousEnd = less.lastIndexOf('\n', start);
+    String previousLine = less.substring(less.lastIndexOf('\n', previousEnd - 1) + 1, previousEnd);
+    assertFalse(previousLine.trim().endsWith(","), "the rule is My requests' own, not one shared with another toolbar");
     String block = less.substring(start, less.indexOf("\n  }", archive));
     assertFalse(block.contains("#processesToolbar"), "the rule leaves the Processes toolbar alone");
     return block;
