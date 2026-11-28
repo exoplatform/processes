@@ -27,6 +27,12 @@
             <artifactId>social-component-service</artifactId>
             <scope>provided</scope>
         </dependency>
+        <!-- Runs the toolbar structure test, which reads the Vue and less sources as text -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-engine</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <finalName>processes</finalName>

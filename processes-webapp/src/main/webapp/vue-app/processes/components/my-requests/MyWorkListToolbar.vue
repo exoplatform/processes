@@ -32,43 +32,42 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
           {{ countLabel }}
         </span>
       </template>
+      <!-- the two buttons sit in the slot directly, so the toolbar's right section can order
+           « Archive all » before its filter icon (processes.less): archive, filter, advanced filter -->
       <template v-if="!filterExpand" #right>
-        <div class="ms-2 d-flex align-center">
-          <v-btn
-            v-if="archivableCount"
-            id="myRequestsArchiveAllButton"
-            :aria-label="$t('processes.myRequests.archiveAll.finished.hint')"
-            :title="$t('processes.myRequests.archiveAll.finished.hint')"
-            class="my-requests-archive-all text-none me-2"
-            small
-            text
-            @click="$emit('archive-all')">
-            <v-icon class="icon-default-color" size="18">mdi-archive-outline</v-icon>
-            <span class="d-none d-sm-inline ps-1">{{ $t('processes.myRequests.archiveAll') }}</span>
-          </v-btn>
-          <v-btn
-            id="myRequestsAdvancedFilterButton"
-            :aria-label="advancedFilterLabel"
-            :title="advancedFilterLabel"
-            icon
-            @click="openFilterDrawer">
-            <v-badge
-              :value="filtersCount > 0"
-              :content="filtersCount"
-              class="processes-filter-count"
-              color="primary"
-              offset-x="8"
-              offset-y="8"
-              bordered
-              overlap>
-              <v-icon
-                :class="filtersCount && 'primary--text' || 'icon-default-color'"
-                size="20">
-                fa-sliders-h
-              </v-icon>
-            </v-badge>
-          </v-btn>
-        </div>
+        <v-btn
+          v-if="archivableCount"
+          id="myRequestsArchiveAllButton"
+          :aria-label="$t('processes.myRequests.archiveAll.finished.hint')"
+          :title="$t('processes.myRequests.archiveAll.finished.hint')"
+          class="my-requests-archive-all"
+          icon
+          @click="$emit('archive-all')">
+          <v-icon class="icon-default-color" size="20">mdi-archive-outline</v-icon>
+        </v-btn>
+        <v-btn
+          id="myRequestsAdvancedFilterButton"
+          :aria-label="advancedFilterLabel"
+          :title="advancedFilterLabel"
+          class="ms-2"
+          icon
+          @click="openFilterDrawer">
+          <v-badge
+            :value="filtersCount > 0"
+            :content="filtersCount"
+            class="processes-filter-count"
+            color="primary"
+            offset-x="8"
+            offset-y="8"
+            bordered
+            overlap>
+            <v-icon
+              :class="filtersCount && 'primary--text' || 'icon-default-color'"
+              size="20">
+              fa-sliders-h
+            </v-icon>
+          </v-badge>
+        </v-btn>
       </template>
     </application-toolbar>
     <my-requests-filter-drawer

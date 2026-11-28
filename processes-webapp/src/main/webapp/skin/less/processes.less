@@ -674,6 +674,18 @@
     }
   }
 
+  // « Archive all » comes before the text filter's icon on My requests: the toolbar's right-slot
+  // wrapper lets its buttons into the right section's row, so each one takes its own place in it
+  #myRequestsToolbar #applicationToolbarRight {
+    > div.d-flex.width-auto {
+      display: contents;
+    }
+
+    #myRequestsArchiveAllButton {
+      order: -2;
+    }
+  }
+
   // a menu button clicked with the mouse keeps no focus ring, a keyboard focus keeps its own
   .my-request-menu-button,
   .workflow-card-menu-button {
