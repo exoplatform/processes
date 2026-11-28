@@ -70,8 +70,8 @@ class MyRequestsToolbarStructureTest {
     assertTrue(archive > 0 && archive < advanced, "« Archive all » is written before the advanced filter button");
 
     String block = myRequestsOrderBlock(read(LESS));
-    assertTrue(Pattern.compile("> div\\.d-flex\\.width-auto \\{\\s*display:\\s*contents;").matcher(block).find(),
-               "the toolbar's right-slot wrapper lets its buttons into the toolbar's row");
+    assertTrue(Pattern.compile("> div\\.d-flex\\.width-auto \\{\\s*display:\\s*contents\\s*!important;").matcher(block).find(),
+               "the toolbar's right-slot wrapper lets its buttons into the toolbar's row, over its d-flex class");
     int archiveOrder = order(block, "#" + ARCHIVE_ID);
     assertTrue(archiveOrder < -1, "« Archive all » is ordered before the filter icon, which processes.less orders -1");
     assertEquals(-1, order(read(LESS), "#applicationToolbarConeButton"), "the filter icon keeps its place before the advanced filter");

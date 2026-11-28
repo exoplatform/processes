@@ -675,10 +675,11 @@
   }
 
   // « Archive all » comes before the text filter's icon on My requests: the toolbar's right-slot
-  // wrapper lets its buttons into the right section's row, so each one takes its own place in it
+  // wrapper lets its buttons into the right section's row, so each one takes its own place in it;
+  // important, as the wrapper's d-flex class sets its display with an important declaration
   #myRequestsToolbar #applicationToolbarRight {
     > div.d-flex.width-auto {
-      display: contents;
+      display: contents !important;
     }
 
     #myRequestsArchiveAllButton {
