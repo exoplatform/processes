@@ -22,10 +22,12 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +59,13 @@ public class ProcessesSkillsTest {
 
   /** The longest description the assistant accepts. */
   private static final int          MAX_DESCRIPTION  = 1024;
+
+  /**
+   * The SHA-256 of the my-requests body as reviewed (EXO-95692): a change to
+   * any of its sentences fails this test until the rules above and this
+   * digest are updated together.
+   */
+  private static final String       MY_REQUESTS_BODY = "e513e371fc6a36ce4407cf7d81fd930daef067ef87ecb134c6797726817526c1";
 
   /** A frontmatter line: a key, then its value, quoted or not. */
   private static final Pattern      FRONTMATTER_LINE = Pattern.compile("^\\s*([a-z-]+):\\s*(.*)$");
@@ -124,7 +133,9 @@ public class ProcessesSkillsTest {
    * never reads the user's requests from get_pending_approvals, and tells a
    * request's state from its completed and canceled flags; it answers the
    * requests to approve and the processes apart, and names what it leaves out.
-   * Mutation: any sentence of the body dropped or reworded, and this test fails.
+   * Mutation: any of the sentences these asserts name dropped or reworded, and
+   * this test fails; the body's other wording is pinned by
+   * {@link #myRequestsBodyIsTheReviewedOne()}.
    *
    * @throws Exception never
    */
@@ -156,6 +167,20 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("give the two lists apart"));
     assertTrue(body, body.contains("call list_processes and answer from it"));
     assertTrue(body, body.contains("this skill does not apply"));
+  }
+
+  /**
+   * The my-requests body is the reviewed text, byte for byte, so that no
+   * sentence changes without the rules above being re-read (EXO-95692).
+   * Mutation: any sentence of the body dropped or reworded, and this test
+   * fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsBodyIsTheReviewedOne() throws Exception {
+    byte[] hash = MessageDigest.getInstance("SHA-256").digest(body(skill("my-requests")).getBytes(StandardCharsets.UTF_8));
+    assertEquals(MY_REQUESTS_BODY, HexFormat.of().formatHex(hash));
   }
 
   /**
