@@ -417,6 +417,25 @@ public class ProcessesMcpToolTest {
   }
 
   /**
+   * Exactly 50 matching requests fill the page with no more to read: the page
+   * lists and counts the 50 and has_more is false (EXO-95692). Mutation:
+   * has_more always true, or true from 50 rows on (>= instead of >), and this
+   * test fails on its assert, not on the page's cut.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsFullPageHasNoMore() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(works(50));
+
+    MyRequestsModel page = tool.getMyRequests(null, Boolean.TRUE);
+
+    assertEquals(50, page.count());
+    assertEquals(50, page.requests().size());
+    assertFalse(page.hasMore());
+  }
+
+  /**
    * When the storage holds more than 50 matching requests, the page lists the
    * 50 most recent, counts 50 and says has_more (EXO-95692). Mutation: the
    * page not cut at 50, its count taken from the storage's rows, or has_more
