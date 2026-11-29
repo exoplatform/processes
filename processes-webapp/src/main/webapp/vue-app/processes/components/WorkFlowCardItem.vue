@@ -28,6 +28,42 @@
             class="workflow-card-title flex-grow-1 font-weight-bold">
             {{ workflow.title }}
           </div>
+          <div
+            v-if="categories.length"
+            class="workflow-card-header-categories d-flex align-center ms-2"
+            @click.stop
+            @keydown.stop>
+            <category-chip
+              :category="categories[0]"
+              :max-width="categoryMaxWidth"
+              chip-class="workflow-card-category"
+              small
+              @select="chooseCategory" />
+            <v-btn
+              v-if="categories.length > 1"
+              :aria-label="$t('processes.workflow.card.showCategories')"
+              class="workflow-card-more-categories flex-shrink-0 ms-1 px-0"
+              height="24"
+              width="24"
+              icon
+              @click="openCategoriesDrawer">
+              <span class="primary--text text-subtitle-font-size">{{ $t('processes.workflow.card.moreCategories', {0: categories.length - 1}) }}</span>
+            </v-btn>
+            <v-btn
+              v-if="!workflow.enabled"
+              :aria-label="$t('processes.workflow.card.showCategories')"
+              class="workflow-card-all-categories flex-shrink-0 px-0"
+              height="24"
+              width="24"
+              icon
+              @click="openCategoriesDrawer">
+              <span class="primary--text text-subtitle-font-size">{{ $t('processes.workflow.card.moreCategories', {0: categories.length}) }}</span>
+            </v-btn>
+            <categories-list-drawer
+              v-if="categoriesDrawer"
+              ref="categoriesDrawer"
+              @select="chooseCategory" />
+          </div>
           <div class="d-flex align-center flex-shrink-0 ms-1">
             <v-chip
               v-if="!workflow.enabled"
@@ -51,22 +87,6 @@
           v-else
           class="workflow-card-description text-light-color font-italic px-3 pt-2">
           {{ $t('processes.workflow.card.noDescription') }}
-        </div>
-        <div
-          v-if="categories.length"
-          :aria-label="$t('processes.workflow.card.categories')"
-          class="workflow-card-categories d-flex flex-wrap px-3 pt-2"
-          role="list">
-          <v-chip
-            v-for="category in categories"
-            :key="category.id"
-            :title="category.path.join(' › ')"
-            class="workflow-card-category me-1 mb-1"
-            role="listitem"
-            x-small
-            outlined>
-            {{ category.name }}
-          </v-chip>
         </div>
         <div
           v-if="showPending && openRequestsCount !== null"
@@ -117,12 +137,29 @@ export default {
   },
   data: () => ({
     openRequestsCount: null,
+    categoriesDrawer: false,
   }),
   computed: {
+    /**
+     * @returns {string} every category the process is filed under, by its path, for the card's accessible name: the
+     * content of a role="button" card is not read out, and the header's chip names only the first category
+     */
+    categoriesLabel() {
+      return this.categories.length
+        ? this.$t('processes.workflow.card.categoriesList', {0: this.categories.map(category => category.path.join(' › ')).join(', ')})
+        : '';
+    },
     avatarUrl() {
       return this.workflow && this.workflow.illustrativeAttachment
                            && this.workflow.illustrativeAttachment.id
                            && `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/processes/illustration/${this.workflow.id}?v=${this.workflow.illustrativeAttachment.lastUpdated}`;
+    },
+    /**
+     * @returns {number} the category chip's widest, in px: narrower below Vuetify's lg breakpoint (1264px), where the
+     * list's grid gives a card the whole row on a phone, half of it from 600px and a third from 960px
+     */
+    categoryMaxWidth() {
+      return this.$vuetify.breakpoint.lgAndUp ? 120 : 80;
     },
     canManage() {
       return this.isProcessesManager || (this.workflow.acl && this.workflow.acl.canEdit);
@@ -151,10 +188,14 @@ export default {
         'hover-elevation': !this.requestDisabledReason,
       };
     },
+    /**
+     * @returns {string} the card's accessible name: the request it makes or why it cannot, then its categories
+     */
     cardAriaLabel() {
-      return this.requestDisabledReason
+      const label = this.requestDisabledReason
         ? `${this.workflow.title}: ${this.requestDisabledReason}`
         : this.$t('processes.workflow.card.makeRequest', {0: this.workflow.title});
+      return this.categoriesLabel ? `${label}. ${this.categoriesLabel}` : label;
     },
     projectLink() {
       return `${eXo.env.portal.context}/${eXo.env.portal.portalName}/tasks/projectDetail/${this.workflow.projectId}`;
@@ -191,6 +232,24 @@ export default {
         this.recountTimer = null;
         this.countOpenRequests();
       }, RECOUNT_DELAY_MS);
+    },
+    /**
+     * Opens the platform's categories drawer on every category the process is filed under.
+     *
+     * @returns {void}
+     */
+    openCategoriesDrawer() {
+      this.categoriesDrawer = true;
+      this.$nextTick(() => this.$refs.categoriesDrawer.open(this.categories));
+    },
+    /**
+     * Filters the list by a category chosen on the card or in its categories drawer, as the toolbar's category chips do.
+     *
+     * @param {Object} category the chosen category
+     * @returns {void}
+     */
+    chooseCategory(category) {
+      this.$root.$emit('workflow-category-chosen', category.id);
     },
     /**
      * Opens the request drawer on this process, when the user may make a request on it.
