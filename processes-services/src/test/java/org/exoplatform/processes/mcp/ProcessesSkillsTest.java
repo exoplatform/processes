@@ -122,8 +122,9 @@ public class ProcessesSkillsTest {
    * keeps each id once and answers for the highest one, naming the older
    * matches still pending, finds a request to cancel among the pending ones,
    * never reads the user's requests from get_pending_approvals, and tells a
-   * request's state from its completed and canceled flags. Mutation: any of
-   * those sentences dropped or reworded, and this test fails.
+   * request's state from its completed and canceled flags; it answers the
+   * requests to approve and the processes apart, and names what it leaves out.
+   * Mutation: any sentence of the body dropped or reworded, and this test fails.
    *
    * @throws Exception never
    */
@@ -143,6 +144,18 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("when other matching requests are still pending, say so beside it"));
     assertTrue(body, body.contains("50 most recent pending requests or their 50 most recent requests"));
     assertTrue(body, body.contains("find its id with get_my_requests pending = true, then cancel_work_request"));
+    assertTrue(body, body.contains("most recent first, and give their count"));
+    assertTrue(body, body.contains("say these are the 50 most recent pending ones and there may be more"));
+    assertTrue(body, body.contains("Say there is none only when it returned none"));
+    assertTrue(body, body.contains("say how many other matches there are"));
+    assertTrue(body, body.contains("Call get_request_details on its id only when its description or its dates are asked for"));
+    assertTrue(body, body.contains("name none of the others in its place"));
+    assertTrue(body, body.contains("say it is not among the user's 50 most recent pending requests"));
+    assertTrue(body, body.contains("Never say a closed request (completed true) is pending, and never say an open one (completed false) went through"));
+    assertTrue(body, body.contains("for them, call get_pending_approvals and list each one with who submitted it"));
+    assertTrue(body, body.contains("give the two lists apart"));
+    assertTrue(body, body.contains("call list_processes and answer from it"));
+    assertTrue(body, body.contains("this skill does not apply"));
   }
 
   /**
