@@ -65,7 +65,7 @@ public class ProcessesSkillsTest {
    * any of its sentences fails this test until the rules above and this
    * digest are updated together.
    */
-  private static final String       MY_REQUESTS_BODY = "fcf3d5b213aa8bc789fec2597e81cce6e0953cb6e51bff952c0f6d1c6cff488e";
+  private static final String       MY_REQUESTS_BODY = "7455d2b480b08bd8033912d9fce50213f38342c406f1720b3dc7c15f5a290358";
 
   /** A frontmatter line: a key, then its value, quoted or not. */
   private static final Pattern      FRONTMATTER_LINE = Pattern.compile("^\\s*([a-z-]+):\\s*(.*)$");
@@ -159,7 +159,7 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("Requests with the same title are different requests: never merge them."));
     assertTrue(body, body.contains("Give the count the tool returned in count; never count the requests yourself."));
     assertTrue(body, body.contains("Say there is none only when it returned none"));
-    assertTrue(body, body.contains("say how many other matches there are"));
+    assertTrue(body, body.contains("listing each of them with its id and date; never state a number of matches you counted yourself."));
     assertTrue(body, body.contains("Call get_request_details on its id only when its description or its dates are asked for"));
     assertTrue(body, body.contains("name none of the others in its place"));
     assertTrue(body, body.contains("say it is not among the user's 50 most recent pending requests"));
