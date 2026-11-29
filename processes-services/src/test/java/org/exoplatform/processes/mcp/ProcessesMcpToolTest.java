@@ -17,6 +17,7 @@
 package org.exoplatform.processes.mcp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -40,6 +41,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -64,6 +66,7 @@ import org.mockito.MockedStatic;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.processes.Utils.RequestFormValues;
+import org.exoplatform.processes.mcp.model.MyRequestsModel;
 import org.exoplatform.processes.mcp.model.PendingApprovalModel;
 import org.exoplatform.processes.mcp.model.RequestModel;
 import org.exoplatform.processes.model.ProcessesFilter;
@@ -92,6 +95,9 @@ import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.service.TaskService;
 
 import io.meeds.social.translation.service.TranslationService;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Exercises the real {@code ProcessesMcpTool} (only its collaborators are
@@ -321,11 +327,14 @@ public class ProcessesMcpToolTest {
     work.setStatus("Request");
     when(processesService.getWorks(eq(1L), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.singletonList(work));
 
-    List<RequestModel> requests = tool.getMyRequests("Request");
+    MyRequestsModel page = tool.getMyRequests("Request", null);
+    List<RequestModel> requests = page.requests();
 
     assertEquals(1, requests.size());
     assertEquals(10L, requests.get(0).id());
     assertEquals("My request", requests.get(0).title());
+    assertEquals(1, page.count());
+    assertFalse(page.hasMore());
 
     ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
     verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
@@ -336,11 +345,160 @@ public class ProcessesMcpToolTest {
   public void getMyRequestsLeavesStatusUnsetWhenBlank() throws Exception {
     when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.emptyList());
 
-    tool.getMyRequests("  ");
+    tool.getMyRequests("  ", null);
 
     ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
     verify(processesService).getWorks(anyLong(), captor.capture(), anyInt(), anyInt());
     assertNull(captor.getValue().getStatus());
+    assertNull("no pending filter: every request, closed ones included", captor.getValue().getCompleted());
+  }
+
+  /**
+   * pending = true asks the storage for the requests whose task is not
+   * completed only, the column filter kept, so closed requests (validated,
+   * refused, canceled) never fill the page in place of a pending one
+   * (EXO-95692). Mutation: drop the completed filter, or set it to TRUE, and
+   * this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsPendingListsTheUndecidedRequestsOnly() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+
+    tool.getMyRequests("Request", Boolean.TRUE);
+
+    ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
+    verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
+    assertEquals(Boolean.FALSE, captor.getValue().getCompleted());
+    assertEquals("Request", captor.getValue().getStatus());
+  }
+
+  /**
+   * pending = false is no filter: it lists every request, closed ones
+   * included, as an omitted pending does (EXO-95692). Mutation: map false to
+   * completed = true, or to completed = false, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsNotPendingListsEveryRequest() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+
+    tool.getMyRequests(null, Boolean.FALSE);
+
+    ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
+    verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
+    assertNull(captor.getValue().getCompleted());
+    assertNull(captor.getValue().getStatus());
+  }
+
+  /**
+   * The page carries the number of requests it lists, which an answer gives
+   * instead of counting the list, the 50 cap, and has_more false while the
+   * storage returns no more than 50 of them; it reads one request more than
+   * the page so that has_more is exact (EXO-95692). Mutation: count set from
+   * another number, has_more always true, or the read limit back to 50, and
+   * this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsCountsTheRequestsItLists() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(works(15));
+
+    MyRequestsModel page = tool.getMyRequests(null, Boolean.TRUE);
+
+    assertEquals(15, page.count());
+    assertEquals(15, page.requests().size());
+    assertEquals(50, page.usedLimit());
+    assertFalse(page.hasMore());
+    verify(processesService).getWorks(eq(1L), any(WorkFilter.class), eq(0), eq(51));
+  }
+
+  /**
+   * Exactly 50 matching requests fill the page with no more to read: the page
+   * lists and counts the 50 and has_more is false (EXO-95692). Mutation:
+   * has_more always true, or true from 50 rows on (>= instead of >), and this
+   * test fails on its assert, not on the page's cut.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsFullPageHasNoMore() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(works(50));
+
+    MyRequestsModel page = tool.getMyRequests(null, Boolean.TRUE);
+
+    assertEquals(50, page.count());
+    assertEquals(50, page.requests().size());
+    assertFalse(page.hasMore());
+  }
+
+  /**
+   * When the storage holds more than 50 matching requests, the page lists the
+   * 50 most recent, counts 50 and says has_more (EXO-95692). Mutation: the
+   * page not cut at 50, its count taken from the storage's rows, or has_more
+   * never true, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsSaysWhenMoreRequestsExist() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(works(51));
+
+    MyRequestsModel page = tool.getMyRequests(null, Boolean.TRUE);
+
+    assertEquals(50, page.count());
+    assertEquals(50, page.requests().size());
+    assertEquals(1L, page.requests().get(0).id());
+    assertEquals(50L, page.requests().get(49).id());
+    assertTrue(page.hasMore());
+  }
+
+  /**
+   * The page is written with the keys the definition and the skill name, in
+   * that order, its paging keys as the MCP server's list envelope names them
+   * (used_limit, has_more), so that the server keeps offering and applying
+   * the fields projection to its requests, never in camel case (EXO-95692).
+   * Mutation: a @JsonProperty dropped or renamed, or the property order
+   * changed, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsPageNamesItsKeysAsTheServersListEnvelope() throws Exception {
+    RequestModel request = new RequestModel(7L, "FOP - 2026/11/18 - Root Root", null, "Request", false, false, false, "root", null, null, 3L);
+    JsonNode page = JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(new MyRequestsModel(1, List.of(request), 50, true)));
+    List<String> keys = new ArrayList<>();
+    page.properties().forEach(property -> keys.add(property.getKey()));
+    assertEquals(List.of("count", "requests", "used_limit", "has_more"), keys);
+    assertEquals(1, page.get("count").asInt());
+    assertEquals(50, page.get("used_limit").asInt());
+    assertTrue(page.get("has_more").asBoolean());
+    assertFalse(page.toString(), page.has("hasMore") || page.has("usedLimit"));
+    assertTrue(page.get("requests").isArray());
+    assertEquals(7L, page.get("requests").get(0).get("id").asLong());
+    assertEquals("has_more", MyRequestsModel.class.getDeclaredField("hasMore").getAnnotation(com.fasterxml.jackson.annotation.JsonProperty.class).value());
+    assertEquals("used_limit", MyRequestsModel.class.getDeclaredField("usedLimit").getAnnotation(com.fasterxml.jackson.annotation.JsonProperty.class).value());
+  }
+
+  /**
+   * Builds requests numbered from 1, most recent first as the storage returns
+   * them.
+   *
+   * @param size how many
+   * @return the requests
+   */
+  private List<Work> works(int size) {
+    List<Work> works = new ArrayList<>();
+    for (long id = 1; id <= size; id++) {
+      Work work = new Work();
+      work.setId(id);
+      work.setTitle("Request " + id);
+      works.add(work);
+    }
+    return works;
   }
 
   @Test(expected = IllegalArgumentException.class)

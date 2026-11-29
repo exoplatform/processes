@@ -34,6 +34,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.processes.Utils.RequestFormValues;
+import org.exoplatform.processes.mcp.model.MyRequestsModel;
 import org.exoplatform.processes.mcp.model.PendingApprovalModel;
 import org.exoplatform.processes.mcp.model.ProcessModel;
 import org.exoplatform.processes.mcp.model.RequestModel;
@@ -188,21 +189,37 @@ public class ProcessesMcpTool implements McpToolPlugin {
   /**
    * Lists the current user's OWN work requests (the requests they submitted),
    * optionally filtered by the name of the column of the process's task
-   * project they sit in, archived ones included. Self-scoped to the current
-   * user. READ.
+   * project they sit in, archived ones included, and, with pending set to
+   * true, to the requests still waiting for a decision: their task is not
+   * completed, so a validated, refused or canceled request is left out and
+   * leaves its place in the MAX_REQUESTS most recent ones to a pending one.
+   * The page carries its number of requests, which an answer gives instead of
+   * counting the list, and has_more, read from one request more than the page
+   * holds. Self-scoped to the current user. READ.
    *
    * @param status a column name, or blank for every column
-   * @return the requests
+   * @param pending true for the requests still waiting for a decision only,
+   *          null or false for every request
+   * @return the page of requests, with their number and has_more
    * @throws Exception when the requests can't be read
    */
-  public List<RequestModel> getMyRequests(String status) throws Exception {
+  public MyRequestsModel getMyRequests(String status, Boolean pending) throws Exception {
     long userIdentityId = getCurrentUserIdentityId();
     WorkFilter workFilter = new WorkFilter();
     if (StringUtils.isNotBlank(status)) {
       workFilter.setStatus(status);
     }
-    List<Work> works = processesService.getWorks(userIdentityId, workFilter, 0, MAX_REQUESTS);
-    return works.stream().filter(Objects::nonNull).map(this::toRequestModel).toList();
+    if (Boolean.TRUE.equals(pending)) {
+      workFilter.setCompleted(Boolean.FALSE);
+    }
+    // one more than the page, so that has_more is exact
+    List<Work> works = processesService.getWorks(userIdentityId, workFilter, 0, MAX_REQUESTS + 1);
+    boolean hasMore = works.size() > MAX_REQUESTS;
+    List<RequestModel> requests = (hasMore ? works.subList(0, MAX_REQUESTS) : works).stream()
+                                                                                    .filter(Objects::nonNull)
+                                                                                    .map(this::toRequestModel)
+                                                                                    .toList();
+    return new MyRequestsModel(requests.size(), requests, MAX_REQUESTS, hasMore);
   }
 
   /**
