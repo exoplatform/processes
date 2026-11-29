@@ -65,7 +65,7 @@ public class ProcessesSkillsTest {
    * any of its sentences fails this test until the rules above and this
    * digest are updated together.
    */
-  private static final String       MY_REQUESTS_BODY = "e513e371fc6a36ce4407cf7d81fd930daef067ef87ecb134c6797726817526c1";
+  private static final String       MY_REQUESTS_BODY = "065bb2233b4c64de2dcfbcd20ae1ade72141c5fc958e50e3fb2b2ae584db4dbd";
 
   /** A frontmatter line: a key, then its value, quoted or not. */
   private static final Pattern      FRONTMATTER_LINE = Pattern.compile("^\\s*([a-z-]+):\\s*(.*)$");
@@ -155,7 +155,9 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("when other matching requests are still pending, say so beside it"));
     assertTrue(body, body.contains("50 most recent pending requests or their 50 most recent requests"));
     assertTrue(body, body.contains("find its id with get_my_requests pending = true, then cancel_work_request"));
-    assertTrue(body, body.contains("most recent first, and give their count"));
+    assertTrue(body, body.contains("list every one of them, one line each, with its id"));
+    assertTrue(body, body.contains("Requests with the same title are different requests: never merge them."));
+    assertTrue(body, body.contains("Their count is the number of requests the call returned."));
     assertTrue(body, body.contains("say these are the 50 most recent pending ones and there may be more"));
     assertTrue(body, body.contains("Say there is none only when it returned none"));
     assertTrue(body, body.contains("say how many other matches there are"));
