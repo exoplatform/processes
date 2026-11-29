@@ -96,6 +96,9 @@ import org.exoplatform.task.service.TaskService;
 
 import io.meeds.social.translation.service.TranslationService;
 
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
 /**
  * Exercises the real {@code ProcessesMcpTool} (only its collaborators are
  * mocked): the enabled processes filter of its listings; the ACL gate
@@ -432,6 +435,33 @@ public class ProcessesMcpToolTest {
     assertEquals(1L, page.requests().get(0).id());
     assertEquals(50L, page.requests().get(49).id());
     assertTrue(page.hasMore());
+  }
+
+  /**
+   * The page is written with the keys the definition and the skill name, in
+   * that order, its paging keys as the MCP server's list envelope names them
+   * (used_limit, has_more), so that the server keeps offering and applying
+   * the fields projection to its requests, never in camel case (EXO-95692).
+   * Mutation: a @JsonProperty dropped or renamed, or the property order
+   * changed, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsPageNamesItsKeysAsTheServersListEnvelope() throws Exception {
+    RequestModel request = new RequestModel(7L, "FOP - 2026/11/18 - Root Root", null, "Request", false, false, false, "root", null, null, 3L);
+    JsonNode page = JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(new MyRequestsModel(1, List.of(request), 50, true)));
+    List<String> keys = new ArrayList<>();
+    page.properties().forEach(property -> keys.add(property.getKey()));
+    assertEquals(List.of("count", "requests", "used_limit", "has_more"), keys);
+    assertEquals(1, page.get("count").asInt());
+    assertEquals(50, page.get("used_limit").asInt());
+    assertTrue(page.get("has_more").asBoolean());
+    assertFalse(page.toString(), page.has("hasMore") || page.has("usedLimit"));
+    assertTrue(page.get("requests").isArray());
+    assertEquals(7L, page.get("requests").get(0).get("id").asLong());
+    assertEquals("has_more", MyRequestsModel.class.getDeclaredField("hasMore").getAnnotation(com.fasterxml.jackson.annotation.JsonProperty.class).value());
+    assertEquals("used_limit", MyRequestsModel.class.getDeclaredField("usedLimit").getAnnotation(com.fasterxml.jackson.annotation.JsonProperty.class).value());
   }
 
   /**
