@@ -662,7 +662,8 @@
 
   // the text filter's icon comes first, then the advanced filter button: the toolbar renders its
   // right slot before the icon, in a wrapper that grows in compact mode, so the wrapper keeps its
-  // width and the icon is ordered first; the open text filter still grows across the toolbar
+  // width and the icon is ordered first; the open text filter still grows across the toolbar.
+  // On My requests the wrapper takes no box at all (display: contents, below)
   #myRequestsToolbar #applicationToolbarRight,
   #processesToolbar #applicationToolbarRight {
     > div.flex-grow-1:not(#applicationToolbarFilter) {
@@ -671,6 +672,19 @@
 
     #applicationToolbarConeButton {
       order: -1;
+    }
+  }
+
+  // « Archive all » comes before the text filter's icon on My requests: the toolbar's right-slot
+  // wrapper lets its buttons into the right section's row, so each one takes its own place in it;
+  // important, as the wrapper's d-flex class sets its display with an important declaration
+  #myRequestsToolbar #applicationToolbarRight {
+    > div.d-flex.width-auto {
+      display: contents !important;
+    }
+
+    #myRequestsArchiveAllButton {
+      order: -2;
     }
   }
 
