@@ -24,13 +24,17 @@
     {
       "name": "get_my_requests",
       "title": "List my work requests",
-      "description": "Lists the current user's OWN work requests (the requests they submitted through a process), most recent first. Optionally filter by the column of the process's task board the request sits in. Each result tells 'completed' (closed: decided or canceled) from a pending request, 'canceled' when the user canceled it, and 'archived' when the user archived it. The 'id' of each result is the request id to pass to get_request_details or cancel_work_request.",
+      "description": "Lists the current user's OWN work requests (the requests they submitted through a process), most recent first, at most 50: without 'pending', closed requests count toward the 50 and older pending ones may be left out. Set pending to true to list only the requests still waiting for a decision. Optionally filter by the column of the process's task board the request sits in. Each result tells 'completed' (closed: decided or canceled) from a pending request, 'canceled' when the user canceled it, and 'archived' when the user archived it. The 'id' of each result is the request id to pass to get_request_details or cancel_work_request.",
       "input_schema": {
         "type": "object",
         "properties": {
           "status": {
             "type": "string",
             "description": "Optional filter: the name of a column of the process's task board, which the board's owners name freely. Omit to list requests in every column."
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Optional. true lists only the requests still waiting for a decision: no validated, refused or canceled one. Omit, or false, to list every request, closed ones included."
           }
         }
       },

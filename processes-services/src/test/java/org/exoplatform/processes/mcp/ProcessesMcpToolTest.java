@@ -321,7 +321,7 @@ public class ProcessesMcpToolTest {
     work.setStatus("Request");
     when(processesService.getWorks(eq(1L), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.singletonList(work));
 
-    List<RequestModel> requests = tool.getMyRequests("Request");
+    List<RequestModel> requests = tool.getMyRequests("Request", null);
 
     assertEquals(1, requests.size());
     assertEquals(10L, requests.get(0).id());
@@ -336,10 +336,51 @@ public class ProcessesMcpToolTest {
   public void getMyRequestsLeavesStatusUnsetWhenBlank() throws Exception {
     when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.emptyList());
 
-    tool.getMyRequests("  ");
+    tool.getMyRequests("  ", null);
 
     ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
     verify(processesService).getWorks(anyLong(), captor.capture(), anyInt(), anyInt());
+    assertNull(captor.getValue().getStatus());
+    assertNull("no pending filter: every request, closed ones included", captor.getValue().getCompleted());
+  }
+
+  /**
+   * pending = true asks the storage for the requests whose task is not
+   * completed only, the column filter kept, so closed requests (validated,
+   * refused, canceled) never fill the page in place of a pending one
+   * (EXO-95692). Mutation: drop the completed filter, or set it to TRUE, and
+   * this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsPendingListsTheUndecidedRequestsOnly() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+
+    tool.getMyRequests("Request", Boolean.TRUE);
+
+    ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
+    verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
+    assertEquals(Boolean.FALSE, captor.getValue().getCompleted());
+    assertEquals("Request", captor.getValue().getStatus());
+  }
+
+  /**
+   * pending = false is no filter: it lists every request, closed ones
+   * included, as an omitted pending does (EXO-95692). Mutation: map false to
+   * completed = true, or to completed = false, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsNotPendingListsEveryRequest() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.emptyList());
+
+    tool.getMyRequests(null, Boolean.FALSE);
+
+    ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
+    verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
+    assertNull(captor.getValue().getCompleted());
     assertNull(captor.getValue().getStatus());
   }
 
