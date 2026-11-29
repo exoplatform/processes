@@ -118,10 +118,12 @@ public class ProcessesSkillsTest {
 
   /**
    * my-requests reads the pending requests with pending = true and no status,
-   * names the 50 cap, makes both calls for one named request, never reads the
-   * user's requests from get_pending_approvals, and tells a request's state
-   * from its completed and canceled flags. Mutation: any of those sentences
-   * dropped or reworded, and this test fails.
+   * names the 50 cap of both lists, makes both calls for one named request,
+   * keeps each id once and answers for the highest one, naming the older
+   * matches still pending, finds a request to cancel among the pending ones,
+   * never reads the user's requests from get_pending_approvals, and tells a
+   * request's state from its completed and canceled flags. Mutation: any of
+   * those sentences dropped or reworded, and this test fails.
    *
    * @throws Exception never
    */
@@ -136,6 +138,11 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("completed true and canceled true: canceled"));
     assertTrue(body, body.contains("completed true and canceled false: decided"));
     assertTrue(body, body.contains("never from its column"));
+    assertTrue(body, body.contains("each id once"));
+    assertTrue(body, body.contains("Answer for the most recent of them (the highest id)"));
+    assertTrue(body, body.contains("when other matching requests are still pending, say so beside it"));
+    assertTrue(body, body.contains("50 most recent pending requests or their 50 most recent requests"));
+    assertTrue(body, body.contains("find its id with get_my_requests pending = true, then cancel_work_request"));
   }
 
   /**
