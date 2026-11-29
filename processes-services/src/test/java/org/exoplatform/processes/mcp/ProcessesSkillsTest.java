@@ -65,7 +65,7 @@ public class ProcessesSkillsTest {
    * any of its sentences fails this test until the rules above and this
    * digest are updated together.
    */
-  private static final String       MY_REQUESTS_BODY = "065bb2233b4c64de2dcfbcd20ae1ade72141c5fc958e50e3fb2b2ae584db4dbd";
+  private static final String       MY_REQUESTS_BODY = "fcf3d5b213aa8bc789fec2597e81cce6e0953cb6e51bff952c0f6d1c6cff488e";
 
   /** A frontmatter line: a key, then its value, quoted or not. */
   private static final Pattern      FRONTMATTER_LINE = Pattern.compile("^\\s*([a-z-]+):\\s*(.*)$");
@@ -143,7 +143,7 @@ public class ProcessesSkillsTest {
   public void myRequestsKeepsItsRules() throws Exception {
     String body = body(skill("my-requests"));
     assertTrue(body, body.contains("call get_my_requests once with pending = true and no status"));
-    assertTrue(body, body.contains("It returns at most 50"));
+    assertTrue(body, body.contains("When has_more is true, say these are the 50 most recent pending ones and there are more."));
     assertTrue(body, body.contains("make both calls, get_my_requests with pending = true and get_my_requests without pending"));
     assertTrue(body, body.contains("Never call get_pending_approvals for them"));
     assertTrue(body, body.contains("completed false: pending"));
@@ -157,8 +157,7 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("find its id with get_my_requests pending = true, then cancel_work_request"));
     assertTrue(body, body.contains("list every one of them, one line each, with its id"));
     assertTrue(body, body.contains("Requests with the same title are different requests: never merge them."));
-    assertTrue(body, body.contains("Their count is the number of requests the call returned."));
-    assertTrue(body, body.contains("say these are the 50 most recent pending ones and there may be more"));
+    assertTrue(body, body.contains("Give the count the tool returned in count; never count the requests yourself."));
     assertTrue(body, body.contains("Say there is none only when it returned none"));
     assertTrue(body, body.contains("say how many other matches there are"));
     assertTrue(body, body.contains("Call get_request_details on its id only when its description or its dates are asked for"));

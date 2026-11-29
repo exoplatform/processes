@@ -17,6 +17,7 @@
 package org.exoplatform.processes.mcp;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -40,6 +41,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -64,6 +66,7 @@ import org.mockito.MockedStatic;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.processes.Utils.RequestFormValues;
+import org.exoplatform.processes.mcp.model.MyRequestsModel;
 import org.exoplatform.processes.mcp.model.PendingApprovalModel;
 import org.exoplatform.processes.mcp.model.RequestModel;
 import org.exoplatform.processes.model.ProcessesFilter;
@@ -321,11 +324,14 @@ public class ProcessesMcpToolTest {
     work.setStatus("Request");
     when(processesService.getWorks(eq(1L), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(Collections.singletonList(work));
 
-    List<RequestModel> requests = tool.getMyRequests("Request", null);
+    MyRequestsModel page = tool.getMyRequests("Request", null);
+    List<RequestModel> requests = page.requests();
 
     assertEquals(1, requests.size());
     assertEquals(10L, requests.get(0).id());
     assertEquals("My request", requests.get(0).title());
+    assertEquals(1, page.count());
+    assertFalse(page.hasMore());
 
     ArgumentCaptor<WorkFilter> captor = ArgumentCaptor.forClass(WorkFilter.class);
     verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
@@ -382,6 +388,68 @@ public class ProcessesMcpToolTest {
     verify(processesService).getWorks(eq(1L), captor.capture(), anyInt(), anyInt());
     assertNull(captor.getValue().getCompleted());
     assertNull(captor.getValue().getStatus());
+  }
+
+  /**
+   * The page carries the number of requests it lists, which an answer gives
+   * instead of counting the list, the 50 cap, and has_more false while the
+   * storage returns no more than 50 of them; it reads one request more than
+   * the page so that has_more is exact (EXO-95692). Mutation: count set from
+   * another number, has_more always true, or the read limit back to 50, and
+   * this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsCountsTheRequestsItLists() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(works(15));
+
+    MyRequestsModel page = tool.getMyRequests(null, Boolean.TRUE);
+
+    assertEquals(15, page.count());
+    assertEquals(15, page.requests().size());
+    assertEquals(50, page.usedLimit());
+    assertFalse(page.hasMore());
+    verify(processesService).getWorks(eq(1L), any(WorkFilter.class), eq(0), eq(51));
+  }
+
+  /**
+   * When the storage holds more than 50 matching requests, the page lists the
+   * 50 most recent, counts 50 and says has_more (EXO-95692). Mutation: the
+   * page not cut at 50, its count taken from the storage's rows, or has_more
+   * never true, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void getMyRequestsSaysWhenMoreRequestsExist() throws Exception {
+    when(processesService.getWorks(anyLong(), any(WorkFilter.class), anyInt(), anyInt())).thenReturn(works(51));
+
+    MyRequestsModel page = tool.getMyRequests(null, Boolean.TRUE);
+
+    assertEquals(50, page.count());
+    assertEquals(50, page.requests().size());
+    assertEquals(1L, page.requests().get(0).id());
+    assertEquals(50L, page.requests().get(49).id());
+    assertTrue(page.hasMore());
+  }
+
+  /**
+   * Builds requests numbered from 1, most recent first as the storage returns
+   * them.
+   *
+   * @param size how many
+   * @return the requests
+   */
+  private List<Work> works(int size) {
+    List<Work> works = new ArrayList<>();
+    for (long id = 1; id <= size; id++) {
+      Work work = new Work();
+      work.setId(id);
+      work.setTitle("Request " + id);
+      works.add(work);
+    }
+    return works;
   }
 
   @Test(expected = IllegalArgumentException.class)

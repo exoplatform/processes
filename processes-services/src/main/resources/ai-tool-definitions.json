@@ -24,7 +24,7 @@
     {
       "name": "get_my_requests",
       "title": "List my work requests",
-      "description": "Lists the current user's OWN work requests (the requests they submitted through a process), most recent first, at most 50: without 'pending', closed requests count toward the 50 and older pending ones may be left out. Set pending to true to list only the requests still waiting for a decision. Optionally filter by the column of the process's task board the request sits in. Each result tells 'completed' (closed: decided or canceled) from a pending request, 'canceled' when the user canceled it, and 'archived' when the user archived it. The 'id' of each result is the request id to pass to get_request_details or cancel_work_request.",
+      "description": "Lists the current user's OWN work requests (the requests they submitted through a process), most recent first, at most 50: without 'pending', closed requests count toward the 50 and older pending ones may be left out. Set pending to true to list only the requests still waiting for a decision. Optionally filter by the column of the process's task board the request sits in. It returns 'count', the number of requests listed: give the user that number, never count the list yourself; 'requests', the requests; 'used_limit', 50; and 'has_more', true when more requests match than those listed. Each request tells 'completed' (closed: decided or canceled) from a pending request, 'canceled' when the user canceled it, and 'archived' when the user archived it. The 'id' of each request is the request id to pass to get_request_details or cancel_work_request.",
       "input_schema": {
         "type": "object",
         "properties": {
