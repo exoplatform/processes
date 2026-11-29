@@ -75,7 +75,7 @@ class WorkflowCardHeaderStructureTest {
     assertTrue(more.contains("$t('processes.workflow.card.moreCategories', {0: categories.length - 1})"), "« +N » counts the other categories");
     assertTrue(more.contains("@click=\"openCategoriesDrawer\""), "« +N » opens the categories drawer");
     assertTrue(Pattern.compile("<categories-list-drawer\\s+v-if=\"categoriesDrawer\"\\s+ref=\"categoriesDrawer\"\\s+"
-        + "@select=\"chooseCategory\" />").matcher(block).find(),
+        + "@select=\"chooseCategoryOnceDrawerClosed\" />").matcher(block).find(),
                "the platform's categories drawer, whose chosen category filters the list");
     assertTrue(card.contains("this.$nextTick(() => this.$refs.categoriesDrawer.open(this.categories));"),
                "the drawer lists every category of the process");
@@ -87,6 +87,19 @@ class WorkflowCardHeaderStructureTest {
     // the card opens a request on a click or a key: the categories keep both to themselves
     assertTrue(Pattern.compile("class=\"" + HEADER + "[^\"]*\"\\s+@click\\.stop\\s+@keydown\\.stop>").matcher(read(CARD)).find(),
                "a click or a key on the categories does not reach the card");
+  }
+
+  @Test
+  void aCategoryChosenInTheDrawerFiltersTheListOnceTheDrawerHasClosed() throws IOException {
+    // the filter reloads the list, which replaces the card: a drawer destroyed with it before its closing render stays open
+    String card = read(CARD);
+    assertTrue(card.contains("window.setTimeout(() => this.chooseCategory(category));"),
+               "the chosen category filters the list after the drawer's closing render");
+    // the drawer moved its element out of the card, which takes away only its own
+    String destroy = card.substring(card.indexOf("beforeDestroy() {"), card.indexOf("methods: {"));
+    assertTrue(Pattern.compile("if \\(this\\.\\$refs\\.categoriesDrawer\\) \\{\\s*this\\.\\$refs\\.categoriesDrawer\\.\\$el\\.remove\\(\\);")
+                      .matcher(destroy).find(),
+               "the card takes the drawer's element away with it, when it was opened: it exists only then");
   }
 
   @Test
@@ -116,8 +129,10 @@ class WorkflowCardHeaderStructureTest {
     assertTrue(Pattern.compile("\\.workflow-card-title \\{\\s*min-width: 0;").matcher(less).find(),
                "the title can shrink below its content's width");
     assertTrue(Pattern.compile("\\." + HEADER + " \\{\\s*flex-shrink: 0;").matcher(less).find(), "the categories keep their width");
-    assertTrue(read(CARD).contains("return this.$vuetify.breakpoint.lgAndUp ? 120 : 80;"),
-               "the chip's name is cut at 120px, and at 80px wherever a card is narrow: the whole row on a phone, half or a third of it below 1264px");
+    // the platform's breakpoint names are shifted (lgAndUp from 944px): the width is read as the stylesheet's media queries do,
+    // and the chip's padding and border add 26px to its name's widest
+    assertTrue(read(CARD).contains("return this.$vuetify.breakpoint.width >= 1264 ? 94 : 54;"),
+               "the chip measures 120px, and 80px wherever a card is narrow: the whole row on a phone, half or a third of it below 1264px");
   }
 
   @Test

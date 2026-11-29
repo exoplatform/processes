@@ -62,7 +62,7 @@
             <categories-list-drawer
               v-if="categoriesDrawer"
               ref="categoriesDrawer"
-              @select="chooseCategory" />
+              @select="chooseCategoryOnceDrawerClosed" />
           </div>
           <div class="d-flex align-center flex-shrink-0 ms-1">
             <v-chip
@@ -155,11 +155,13 @@ export default {
                            && `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/processes/illustration/${this.workflow.id}?v=${this.workflow.illustrativeAttachment.lastUpdated}`;
     },
     /**
-     * @returns {number} the category chip's widest, in px: narrower below Vuetify's lg breakpoint (1264px), where the
-     * list's grid gives a card the whole row on a phone, half of it from 600px and a third from 960px
+     * @returns {number} the widest of the category chip's name, in px, the chip's padding and border adding 26px to it:
+     * a chip of 120px from 1264px, of 80px below, where the list's grid gives a card the whole row on a phone, half of it
+     * from 600px and a third from 960px. The width is read directly, as the stylesheet's media queries do: the
+     * platform's breakpoint names are shifted, lgAndUp being true from 944px.
      */
     categoryMaxWidth() {
-      return this.$vuetify.breakpoint.lgAndUp ? 120 : 80;
+      return this.$vuetify.breakpoint.width >= 1264 ? 94 : 54;
     },
     canManage() {
       return this.isProcessesManager || (this.workflow.acl && this.workflow.acl.canEdit);
@@ -207,9 +209,19 @@ export default {
       REQUEST_EVENTS.forEach(event => this.$root.$on(event, this.recountOnRequestChange));
     }
   },
+  /**
+   * Releases what the card leaves outside itself: its listeners of the page's request events, its pending read of the
+   * count, and the element of its categories drawer, which the drawer moved out of the card when it was opened.
+   *
+   * @returns {void}
+   */
   beforeDestroy() {
     REQUEST_EVENTS.forEach(event => this.$root.$off(event, this.recountOnRequestChange));
     window.clearTimeout(this.recountTimer);
+    // the drawer exists only once opened
+    if (this.$refs.categoriesDrawer) {
+      this.$refs.categoriesDrawer.$el.remove();
+    }
   },
   methods: {
     /**
@@ -250,6 +262,16 @@ export default {
      */
     chooseCategory(category) {
       this.$root.$emit('workflow-category-chosen', category.id);
+    },
+    /**
+     * Filters the list by the category chosen in the categories drawer once the drawer has closed: the filter reloads
+     * the list, which replaces this card, and a drawer destroyed with it before its closing render would stay open.
+     *
+     * @param {Object} category the chosen category
+     * @returns {void}
+     */
+    chooseCategoryOnceDrawerClosed(category) {
+      window.setTimeout(() => this.chooseCategory(category));
     },
     /**
      * Opens the request drawer on this process, when the user may make a request on it.
