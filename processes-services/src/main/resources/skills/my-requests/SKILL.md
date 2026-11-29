@@ -1,10 +1,10 @@
 ---
 name: my-requests
 description: "The requests the user submitted themselves through a process, such as their leave, purchase or laptop request: which of them are still pending, and whether one went through, was validated, refused or canceled."
-allowed-tools: "get_my_requests get_request_details get_pending_approvals list_processes"
+allowed-tools: "get_my_requests get_request_details get_pending_approvals list_processes cancel_work_request"
 metadata:
   exo-agents: "COMPLETION"
-  exo-optional-tools: "get_request_details get_pending_approvals list_processes"
+  exo-optional-tools: "get_request_details get_pending_approvals list_processes cancel_work_request"
   exo-title: "My requests"
   exo-category: "workAreaProcessesCategory"
   exo-version: "1"
@@ -13,7 +13,7 @@ metadata:
 MY REQUESTS
 - The user's requests are the ones they submitted through a process. They come from get_my_requests only, which lists the user's own requests. Never call get_pending_approvals for them: it lists the requests waiting for the user's decision as an approver, which are other people's requests, even when they carry the user's name.
 - Which requests are still pending, open or waiting for a decision: call get_my_requests once with pending = true and no status. Every request it returns is pending: list each one with its title, its process column (status) and the date it was submitted, most recent first, and give their count. It returns at most 50: when it returned 50, say these are the 50 most recent pending ones and there may be more. Say there is none only when it returned none.
-- One named request ("did my leave request go through?", "is my laptop request approved?"): call get_my_requests with pending = true first, and keep the requests whose title names it (the process name starts the title); when one matches, it is still pending. When none matches, call get_my_requests without pending and without status, and keep the matching ones the same way. When several match, answer for the most recent one and say how many others there are. Call get_request_details on its id only when its description or its dates are asked for. When neither call has a match, say that no such request was found among the user's pending requests or their 50 most recent ones, and name none of the others in its place.
+- One named request ("did my leave request go through?", "is my laptop request approved?"): make both calls, get_my_requests with pending = true and get_my_requests without pending and without status, and keep the requests of either call whose title names it (the process name starts the title), each id once. Answer for the most recent of them (the highest id); when other matching requests are still pending, say so beside it, with their dates, and say how many other matches there are. Call get_request_details on its id only when its description or its dates are asked for. When neither call has a match, say that no such request was found among the user's pending requests or their 50 most recent ones, and name none of the others in its place.
 - A request's state comes from its flags, never from its column, whose names the board's owners choose freely:
   - completed false: pending, waiting for a decision, whatever its column;
   - completed true and canceled true: canceled;
@@ -23,4 +23,5 @@ MY REQUESTS
 OTHER QUESTIONS ABOUT REQUESTS
 - The requests waiting for the user's approval or decision are not the user's requests: for them, call get_pending_approvals and list each one with who submitted it. When the user asks about both, give the two lists apart.
 - Which processes the user can submit a request to: call list_processes and answer from it; this skill's other rules do not apply.
-- Submitting or canceling a request, and space invitations, join requests or connection requests: this skill does not apply; use the tools made for them.
+- Canceling one of the user's requests: only a pending one can be canceled, so find its id with get_my_requests pending = true, then cancel_work_request does the rest, with its own approval card.
+- Submitting a request, and space invitations, join requests or connection requests: this skill does not apply; use the tools made for them.
