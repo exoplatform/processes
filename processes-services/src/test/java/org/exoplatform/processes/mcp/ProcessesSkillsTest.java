@@ -1,0 +1,252 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <gnu.org/licenses>.
+ */
+package org.exoplatform.processes.mcp;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.junit.Test;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The skills Processes ships, checked against the rules the assistant applies
+ * when it loads them, so that a broken skill fails the build instead of being
+ * skipped at start with a WARN, and against the rules my-requests carries
+ * (EXO-95692): the user's own requests come from get_my_requests alone, the
+ * pending ones with pending = true, a request's state from its flags.
+ */
+public class ProcessesSkillsTest {
+
+  /** The skills the index lists, in its order. */
+  private static final List<String> SKILLS           = List.of("my-requests");
+
+  /** The label the assistant's administration shows for the add-on. */
+  private static final String       ADDON            = "Processes";
+
+  /** The Work Areas category the skills are filed under. */
+  private static final String       CATEGORY         = "workAreaProcessesCategory";
+
+  /** The longest description the assistant accepts. */
+  private static final int          MAX_DESCRIPTION  = 1024;
+
+  /**
+   * The SHA-256 of the my-requests body as reviewed (EXO-95692): a change to
+   * any of its sentences fails this test until the rules above and this
+   * digest are updated together.
+   */
+  private static final String       MY_REQUESTS_BODY = "7455d2b480b08bd8033912d9fce50213f38342c406f1720b3dc7c15f5a290358";
+
+  /** A frontmatter line: a key, then its value, quoted or not. */
+  private static final Pattern      FRONTMATTER_LINE = Pattern.compile("^\\s*([a-z-]+):\\s*(.*)$");
+
+  /**
+   * The index lists every shipped skill and names the add-on. Mutation: the
+   * skill removed from the index, or the add-on label changed, and this test
+   * fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void theIndexListsEverySkill() throws Exception {
+    JsonNode index = JsonMapper.shared().readTree(resource("/ai-skills.json"));
+    assertEquals(ADDON, index.get("addon").asString());
+    List<String> listed = new ArrayList<>();
+    index.get("skills").forEach(name -> listed.add(name.asString()));
+    assertEquals(SKILLS, listed);
+  }
+
+  /**
+   * Each skill is valid for the assistant: its name is its folder's, its
+   * description is set and short enough, it applies to EVA, it is filed under
+   * the Processes work area, its optional tools are among its allowed ones,
+   * every allowed tool is a Processes tool, and every Processes tool its body
+   * names is allowed. Mutation: the name changed, an optional tool not
+   * allowed, an allowed tool renamed, or a tool named in the body left out of
+   * allowed-tools, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void everySkillIsValidForTheAssistant() throws Exception {
+    Set<String> tools = new HashSet<>();
+    JsonMapper.shared()
+              .readTree(resource("/ai-tool-definitions.json"))
+              .get("tools")
+              .forEach(tool -> tools.add(tool.get("name").asString()));
+    for (String name : SKILLS) {
+      String text = skill(name);
+      Map<String, String> frontmatter = frontmatter(text);
+      String body = body(text);
+      assertEquals(name, frontmatter.get("name"));
+      String description = frontmatter.get("description");
+      assertNotNull(name, description);
+      assertTrue(name, !description.isBlank() && description.length() <= MAX_DESCRIPTION);
+      assertTrue(name, words(frontmatter.get("exo-agents")).contains("COMPLETION"));
+      assertEquals(name, CATEGORY, frontmatter.get("exo-category"));
+      Set<String> allowed = words(frontmatter.get("allowed-tools"));
+      assertTrue(name + " " + allowed, allowed.containsAll(words(frontmatter.get("exo-optional-tools"))));
+      assertTrue(name + " " + allowed, tools.containsAll(allowed));
+      for (String tool : tools) {
+        if (Pattern.compile("\\b" + tool + "\\b").matcher(body).find()) {
+          assertTrue(name + " names " + tool + " outside allowed-tools", allowed.contains(tool));
+        }
+      }
+    }
+  }
+
+  /**
+   * my-requests reads the pending requests with pending = true and no status,
+   * names the 50 cap of both lists, makes both calls for one named request,
+   * keeps each id once and answers for the highest one, naming the older
+   * matches still pending, finds a request to cancel among the pending ones,
+   * never reads the user's requests from get_pending_approvals, and tells a
+   * request's state from its completed and canceled flags; it answers the
+   * requests to approve and the processes apart, and names what it leaves out.
+   * Mutation: any of the sentences these asserts name dropped or reworded, and
+   * this test fails; the body's other wording is pinned by
+   * {@link #myRequestsBodyIsTheReviewedOne()}.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsKeepsItsRules() throws Exception {
+    String body = body(skill("my-requests"));
+    assertTrue(body, body.contains("call get_my_requests once with pending = true and no status"));
+    assertTrue(body, body.contains("When has_more is true, say these are the 50 most recent pending ones and there are more."));
+    assertTrue(body, body.contains("make both calls, get_my_requests with pending = true and get_my_requests without pending"));
+    assertTrue(body, body.contains("Never call get_pending_approvals for them"));
+    assertTrue(body, body.contains("completed false: pending"));
+    assertTrue(body, body.contains("completed true and canceled true: canceled"));
+    assertTrue(body, body.contains("completed true and canceled false: decided"));
+    assertTrue(body, body.contains("never from its column"));
+    assertTrue(body, body.contains("each id once"));
+    assertTrue(body, body.contains("Answer for the most recent of them (the highest id)"));
+    assertTrue(body, body.contains("when other matching requests are still pending, say so beside it"));
+    assertTrue(body, body.contains("50 most recent pending requests or their 50 most recent requests"));
+    assertTrue(body, body.contains("find its id with get_my_requests pending = true, then cancel_work_request"));
+    assertTrue(body, body.contains("list every one of them, one line each, with its id"));
+    assertTrue(body, body.contains("Requests with the same title are different requests: never merge them."));
+    assertTrue(body, body.contains("Give the count the tool returned in count; never count the requests yourself."));
+    assertTrue(body, body.contains("Say there is none only when it returned none"));
+    assertTrue(body, body.contains("listing each of them with its id and date; never state a number of matches you counted yourself."));
+    assertTrue(body, body.contains("Call get_request_details on its id only when its description or its dates are asked for"));
+    assertTrue(body, body.contains("name none of the others in its place"));
+    assertTrue(body, body.contains("say it is not among the user's 50 most recent pending requests"));
+    assertTrue(body, body.contains("Never say a closed request (completed true) is pending, and never say an open one (completed false) went through"));
+    assertTrue(body, body.contains("for them, call get_pending_approvals and list each one with who submitted it"));
+    assertTrue(body, body.contains("give the two lists apart"));
+    assertTrue(body, body.contains("call list_processes and answer from it"));
+    assertTrue(body, body.contains("this skill does not apply"));
+  }
+
+  /**
+   * The my-requests body is the reviewed text, byte for byte, so that no
+   * sentence changes without the rules above being re-read (EXO-95692).
+   * Mutation: any sentence of the body dropped or reworded, and this test
+   * fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsBodyIsTheReviewedOne() throws Exception {
+    byte[] hash = MessageDigest.getInstance("SHA-256").digest(body(skill("my-requests")).getBytes(StandardCharsets.UTF_8));
+    assertEquals(MY_REQUESTS_BODY, HexFormat.of().formatHex(hash));
+  }
+
+  /**
+   * Reads a classpath resource.
+   *
+   * @param path the resource's path
+   * @return its stream
+   */
+  private InputStream resource(String path) {
+    InputStream stream = getClass().getResourceAsStream(path);
+    assertNotNull(path, stream);
+    return stream;
+  }
+
+  /**
+   * Reads a skill's SKILL.md.
+   *
+   * @param name the skill's name
+   * @return its text
+   * @throws Exception when it can't be read
+   */
+  private String skill(String name) throws Exception {
+    try (InputStream stream = resource("/skills/" + name + "/SKILL.md")) {
+      return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+    }
+  }
+
+  /**
+   * Reads the frontmatter's keys, the metadata ones included, each value
+   * unquoted.
+   *
+   * @param text the SKILL.md text
+   * @return the values by key
+   */
+  private Map<String, String> frontmatter(String text) {
+    assertTrue(text.startsWith("---\n"));
+    String block = text.substring(4, text.indexOf("\n---", 4));
+    Map<String, String> values = new HashMap<>();
+    for (String line : block.split("\n")) {
+      Matcher matcher = FRONTMATTER_LINE.matcher(line);
+      if (matcher.matches() && !matcher.group(2).isEmpty()) {
+        String value = matcher.group(2).trim();
+        if (value.length() > 1 && value.startsWith("\"") && value.endsWith("\"")) {
+          value = value.substring(1, value.length() - 1);
+        }
+        values.put(matcher.group(1), value);
+      }
+    }
+    return values;
+  }
+
+  /**
+   * @param text the SKILL.md text
+   * @return what follows the frontmatter
+   */
+  private String body(String text) {
+    return text.substring(text.indexOf("\n---", 4) + 4);
+  }
+
+  /**
+   * @param value a space-separated list, or null
+   * @return its words
+   */
+  private Set<String> words(String value) {
+    return value == null || value.isBlank() ? Set.of() : new HashSet<>(Arrays.asList(value.trim().split("\\s+")));
+  }
+
+}

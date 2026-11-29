@@ -84,6 +84,27 @@ public class ProcessesToolDefinitionUpgradeTest {
    */
   private static final String CURRENT_DIGEST     = "e012bfc50f85a9c8891283a9041764304a43a6e3da61293c5bc13f0a6ba2c375";
 
+  /** The tool EXO-95692 gives a pending filter. */
+  private static final String MY_REQUESTS                    = "get_my_requests";
+
+  /**
+   * The column-free text of get_my_requests EXO-94923 shipped, without the
+   * pending filter: the pending text (EXO-95692) replaces it.
+   */
+  private static final String MY_REQUESTS_COLUMN_FREE_DIGEST = "d87e4e4c0957667d119277adebb635c29fae156d9f2545234b70ca9c00e1725d";
+
+  /**
+   * The text of get_my_requests with the pending filter, before the page
+   * carried its count: the text naming the count (EXO-95692) replaces it.
+   */
+  private static final String MY_REQUESTS_PENDING_DIGEST     = "13dc003c6379d2b74cc4b894040d17a207a9fffdaabf2440308bbe9d9f5d689b";
+
+  /**
+   * The text of get_my_requests EXO-95692 ships, with the pending filter and
+   * the page's count: the next change of this tool lists it.
+   */
+  private static final String MY_REQUESTS_CURRENT_DIGEST     = "c4cd7ced7e68392b45c6247734c4a2f0e9396a11ff7a73bc759f79b0ba22e5a1";
+
   /**
    * The texts the three other tools EXO-94923 rewords shipped before it,
    * which named the five former columns, by tool.
@@ -211,6 +232,49 @@ public class ProcessesToolDefinitionUpgradeTest {
         && description.contains("every required field of every form"));
     assertTrue(description, description.contains("processes.request.documentToFill") && description.contains("'requestUrl'")
         && description.contains("Process app"));
+  }
+
+  /**
+   * get_my_requests takes an optional boolean pending, and its description
+   * names it, the 50 cap and the page's count to give; its upgrades list the
+   * column-free text EXO-94923 shipped and the pending text before the count,
+   * never the current one, which the test computes as mcp-server does
+   * (EXO-95692). Mutation: pending removed or made required, the count
+   * sentence dropped, a shipped digest dropped, or the current one listed, and
+   * this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void theMyRequestsPendingTextReplacesTheColumnFreeOne() throws Exception {
+    JsonNode definition = definition(MY_REQUESTS);
+    JsonNode schema = definition.get("input_schema");
+    JsonNode pending = schema.get("properties").get("pending");
+    assertNotNull(pending);
+    assertEquals("boolean", pending.get("type").asString());
+    assertTrue(schema.get("required") == null || !schema.get("required").toString().contains("pending"));
+    String description = definition.get("description").asString();
+    assertTrue(description, description.contains("at most 50") && description.contains("Set pending to true"));
+    assertTrue(description, description.contains("'count', the number of requests listed") && description.contains("never count the list yourself")
+        && description.contains("'has_more'"));
+
+    Set<String> replaced = new HashSet<>();
+    JsonMapper.shared()
+              .readTree(getClass().getResourceAsStream("/ai-tool-definition-upgrades.json"))
+              .get("tools")
+              .forEach(tool -> {
+                if (MY_REQUESTS.equals(tool.get("name").asString())) {
+                  tool.get("replaced_definitions").forEach(digest -> replaced.add(digest.asString()));
+                }
+              });
+    assertTrue(replaced.toString(), replaced.contains(MY_REQUESTS_COLUMN_FREE_DIGEST));
+    assertTrue(replaced.toString(), replaced.contains(MY_REQUESTS_PENDING_DIGEST));
+    ObjectNode text = JsonMapper.shared().createObjectNode();
+    text.put("description", description);
+    text.set("input_schema", schema);
+    String digest = sha256(canonical(text));
+    assertEquals("the current text's digest, which the next change of the tool lists", MY_REQUESTS_CURRENT_DIGEST, digest);
+    assertFalse("the current text replaces nothing", replaced.contains(digest));
   }
 
   /**
