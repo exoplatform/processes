@@ -598,7 +598,7 @@ public class ProcessesRestTest {
     ENTITY_BUILDER.when(() -> EntityBuilder.toWorkEntityList(works)).thenReturn(WorkEntityList);
     Response response1 = processesRest.getWorkDrafts(null, "", "test", 0, 10);
     assertEquals(Response.Status.OK.getStatusCode(), response1.getStatus());
-    // The listing leaves the draft flag out of the filter, so a row stored with the flag false or unset is listed
+    // The listing's filter carries the text query only
     verify(processesService).getWorkDrafts(1L, workFilter, 0, 10);
     doThrow(new RuntimeException()).when(processesService).getWorkDrafts(1L, workFilter, 0, 10);
     Response response2 = processesRest.getWorkDrafts(1L, "", "test", 0, 10);

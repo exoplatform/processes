@@ -13,9 +13,10 @@ public class WorkFilter {
     private String query;
     /**
      * @deprecated no listing reads it: a user's request draft listing returns
-     *             every row of the user, whatever draft flag it was stored with
+     *             every row of the user, whatever draft flag it was stored
+     *             with; leave it unset
      */
-    @Deprecated(forRemoval = true)
+    @Deprecated
     private Boolean isDraft;
     private Boolean completed;
 }

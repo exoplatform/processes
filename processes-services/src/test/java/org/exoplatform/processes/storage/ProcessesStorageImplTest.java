@@ -490,7 +490,8 @@ public class ProcessesStorageImplTest {
    */
   @Test
   public void aSavedRequestDraftIsADraft() {
-    when(identityManager.getIdentity(1L)).thenReturn(mock(Identity.class));
+    Identity identity = mock(Identity.class);
+    when(identityManager.getIdentity(1L)).thenReturn(identity);
     WorkFlow workFlow = new WorkFlow();
     workFlow.setId(1L);
     Work created = new Work();

@@ -127,7 +127,8 @@ public class WorkDraftDAOTest {
    * The draft listing of a user, with the filter the REST endpoint builds (no
    * draft flag), lists the user's rows whatever their flag, the rows stored
    * with the flag false or unset included, and no other user's row. Mutation:
-   * filter on {@code isDraft = true} again, and this test fails.
+   * add an {@code isDraft = true} predicate to the criteria query, and this
+   * test fails.
    */
   @Test
   public void everyRowOfAUserIsListedAsADraft() {
