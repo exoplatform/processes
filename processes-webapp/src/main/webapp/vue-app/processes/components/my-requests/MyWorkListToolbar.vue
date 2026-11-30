@@ -33,23 +33,27 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
         </span>
       </template>
       <!-- the two buttons sit in the slot directly, so the toolbar's right section can order
-           « Archive all » before its filter icon (processes.less): archive, filter, advanced filter -->
+           « Archive all » before its filter icon (processes.less): archive, filter, advanced filter.
+           Each one is sized as the toolbar's own filter icon: a small icon button with no padding, a
+           solid 20px icon, 16px from the previous one -->
       <template v-if="!filterExpand" #right>
         <v-btn
           v-if="archivableCount"
           id="myRequestsArchiveAllButton"
           :aria-label="$t('processes.myRequests.archiveAll.finished.hint')"
           :title="$t('processes.myRequests.archiveAll.finished.hint')"
-          class="my-requests-archive-all"
+          class="my-requests-archive-all px-0"
+          small
           icon
           @click="$emit('archive-all')">
-          <v-icon class="icon-default-color" size="20">mdi-archive-outline</v-icon>
+          <v-icon class="icon-default-color" size="20">fa-archive</v-icon>
         </v-btn>
         <v-btn
           id="myRequestsAdvancedFilterButton"
           :aria-label="advancedFilterLabel"
           :title="advancedFilterLabel"
-          class="ms-4"
+          class="px-0 ms-4"
+          small
           icon
           @click="openFilterDrawer">
           <v-badge

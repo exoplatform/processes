@@ -41,11 +41,15 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
         </v-btn>
       </template>
       <template v-if="!filterExpand" #right>
-        <div class="ms-2 d-flex align-center">
+        <!-- sized as the toolbar's own filter icon before it: a small icon button with no padding,
+             a solid 20px icon, 16px from it -->
+        <div class="d-flex align-center">
           <v-btn
             id="processesFilterButton"
             :aria-label="filterButtonLabel"
             :title="filterButtonLabel"
+            class="px-0 ms-4"
+            small
             icon
             @click="openFilterDrawer">
             <v-badge
