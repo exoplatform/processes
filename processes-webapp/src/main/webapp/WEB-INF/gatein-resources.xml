@@ -30,7 +30,7 @@
             <depends>
                 <module>applicationToolbarComponent</module>
             </depends>
-            <!-- the platform's category chips and picker: the process filter and the process editor -->
+            <!-- the platform's category chips, drawer and picker: the process filter, the process card and the process editor -->
             <depends>
                 <module>categoryVueComponents</module>
             </depends>
