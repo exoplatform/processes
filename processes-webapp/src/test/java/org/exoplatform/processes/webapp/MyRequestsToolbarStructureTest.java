@@ -57,7 +57,7 @@ class MyRequestsToolbarStructureTest {
     assertTrue(Pattern.compile("(?m)^\\s*icon\\s*$").matcher(button).find(), "the button is an icon button");
     assertTrue(button.contains(":aria-label=\"$t('" + HINT_KEY + "')\""), "its accessible name is the hint");
     assertTrue(button.contains(":title=\"$t('" + HINT_KEY + "')\""), "its tooltip is the hint");
-    assertTrue(button.contains("mdi-archive-outline"), "it shows the archive icon");
+    assertTrue(button.contains(">fa-archive<"), "it shows the solid archive icon");
     assertFalse(button.contains("<span"), "it carries no text label");
     assertFalse(button.contains("processes.myRequests.archiveAll')"), "it does not show « Archive all »");
   }
