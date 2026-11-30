@@ -149,6 +149,10 @@ export default {
   },
   created() {
     this.init();
+    this.$root.$on('workflow-category-chosen', this.chooseCategory);
+  },
+  beforeDestroy() {
+    this.$root.$off('workflow-category-chosen', this.chooseCategory);
   },
   methods: {
     /**
