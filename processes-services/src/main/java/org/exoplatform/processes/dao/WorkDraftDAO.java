@@ -32,7 +32,6 @@ public class WorkDraftDAO extends GenericDAOJPAImpl<WorkEntity, Long> {
 
   private Query buildWorkQueryCriteria(WorkFilter workFilter, Long userId) {
     String q = workFilter.getQuery();
-    Boolean isDraft = workFilter.getIsDraft();
     List<Predicate> predicates = new ArrayList<>();
     CriteriaBuilder criteriaBuilder = getEntityManager().getCriteriaBuilder();
     CriteriaQuery<WorkEntity> criteriaQuery = criteriaBuilder.createQuery(WorkEntity.class);
@@ -44,9 +43,6 @@ public class WorkDraftDAO extends GenericDAOJPAImpl<WorkEntity, Long> {
       qPredicates.add(criteriaBuilder.like(root.get("title"), "%" + q + "%"));
       qPredicates.add(criteriaBuilder.like(root.get("description"), "%" + q + "%"));
       predicates.add(criteriaBuilder.or(qPredicates.toArray(new Predicate[0])));
-    }
-    if (isDraft != null) {
-      predicates.add(criteriaBuilder.and(criteriaBuilder.equal(root.get("isDraft"), isDraft)));
     }
     if (userId != null) {
       predicates.add(criteriaBuilder.and(criteriaBuilder.equal(root.get("creatorId"), userId)));

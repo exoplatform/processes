@@ -1212,7 +1212,6 @@ public class ProcessesServiceImplTest {
   public void getWorkDrafts() {
     List<Work> workList = new ArrayList<>();
     WorkFilter workFilter = new WorkFilter();
-    workFilter.setIsDraft(true);
     workFilter.setQuery("test");
     workList.add(new Work());
     when(processesStorage.findAllWorkDraftsByUser(workFilter, 0, 10, 1L)).thenReturn(workList);

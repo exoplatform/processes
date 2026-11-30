@@ -141,6 +141,25 @@ public class WorkDraftDAOTest {
                  workDraftDAO.findAllWorkDraftsByUser(new WorkFilter(), OTHER_ID, 0, 0).stream().map(WorkEntity::getId).toList());
   }
 
+  /**
+   * A filter that carries a draft flag, true or false, lists the same rows as
+   * one that carries none: the flag stored on a row does not decide whether it
+   * is listed as a draft. Mutation: filter on the filter's draft flag again,
+   * and this test fails.
+   */
+  @Test
+  public void theFiltersDraftFlagDoesNotNarrowTheListing() {
+    Set<Long> all = Set.of(hrDraft, hrRowNotFlagged, hrRowWithoutFlag, itDraft);
+    for (Boolean draft : new Boolean[] { Boolean.TRUE, Boolean.FALSE }) {
+      Set<Long> rows = workDraftDAO.findAllWorkDraftsByUser(new WorkFilter(null, null, draft, null), CREATOR_ID, 0, 0)
+                                   .stream()
+                                   .map(WorkEntity::getId)
+                                   .collect(Collectors.toSet());
+
+      assertEquals("draft flag " + draft, all, rows);
+    }
+  }
+
   private static WorkFlowEntity createProcess(EntityManager em, String title) {
     WorkFlowEntity workFlow = new WorkFlowEntity();
     workFlow.setTitle(title);
