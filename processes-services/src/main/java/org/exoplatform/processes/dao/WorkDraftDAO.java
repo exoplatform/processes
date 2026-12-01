@@ -32,7 +32,6 @@ public class WorkDraftDAO extends GenericDAOJPAImpl<WorkEntity, Long> {
 
   private Query buildWorkQueryCriteria(WorkFilter workFilter, Long userId) {
     String q = workFilter.getQuery();
-    Boolean isDraft = workFilter.getIsDraft();
     List<Predicate> predicates = new ArrayList<>();
     CriteriaBuilder criteriaBuilder = getEntityManager().getCriteriaBuilder();
     CriteriaQuery<WorkEntity> criteriaQuery = criteriaBuilder.createQuery(WorkEntity.class);
@@ -44,9 +43,6 @@ public class WorkDraftDAO extends GenericDAOJPAImpl<WorkEntity, Long> {
       qPredicates.add(criteriaBuilder.like(root.get("title"), "%" + q + "%"));
       qPredicates.add(criteriaBuilder.like(root.get("description"), "%" + q + "%"));
       predicates.add(criteriaBuilder.or(qPredicates.toArray(new Predicate[0])));
-    }
-    if (isDraft != null) {
-      predicates.add(criteriaBuilder.and(criteriaBuilder.equal(root.get("isDraft"), isDraft)));
     }
     if (userId != null) {
       predicates.add(criteriaBuilder.and(criteriaBuilder.equal(root.get("creatorId"), userId)));
@@ -68,11 +64,17 @@ public class WorkDraftDAO extends GenericDAOJPAImpl<WorkEntity, Long> {
     return resultList == null ? Collections.emptyList() : resultList;
   }
 
-  public List<WorkEntity> getDraftsByWorkflowId(long workflowId) {
-    TypedQuery<WorkEntity> query = getEntityManager().createNamedQuery("Work.findAllWorkDraftsByWorkflowId", WorkEntity.class);
+  /**
+   * Retrieves every request draft row of a process, whatever its draft flag,
+   * so that deleting the process deletes them all
+   *
+   * @param workflowId process id
+   * @return the process's rows
+   */
+  public List<WorkEntity> getWorksByWorkflowId(long workflowId) {
+    TypedQuery<WorkEntity> query = getEntityManager().createNamedQuery("Work.findAllWorksByWorkflowId", WorkEntity.class);
     query.setParameter("workflowId", workflowId);
     List<WorkEntity> resultList = query.getResultList();
     return resultList == null ? Collections.emptyList() : resultList;
-
   }
 }
