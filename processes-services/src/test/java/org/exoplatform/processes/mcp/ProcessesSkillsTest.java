@@ -21,7 +21,10 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.InputStream;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,6 +33,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -67,6 +71,23 @@ public class ProcessesSkillsTest {
    */
   private static final String       MY_REQUESTS_BODY = "7455d2b480b08bd8033912d9fce50213f38342c406f1720b3dc7c15f5a290358";
 
+  /**
+   * The English chat bundle, in the webapp module, where the assistant reads
+   * a shipped skill's title in the reader's language (EXO-95865) and Crowdin
+   * translates it.
+   */
+  private static final Path         CHAT_BUNDLE      = Path.of("..",
+                                                               "processes-webapp",
+                                                               "src",
+                                                               "main",
+                                                               "resources",
+                                                               "locale",
+                                                               "portlet",
+                                                               "AiAgentChat_en.properties");
+
+  /** The key of a shipped skill's title in the chat bundle, as the assistant reads it. */
+  private static final String       SKILL_TITLE_KEY  = "AiAgentChat.skill.%s.title";
+
   /** A frontmatter line: a key, then its value, quoted or not. */
   private static final Pattern      FRONTMATTER_LINE = Pattern.compile("^\\s*([a-z-]+):\\s*(.*)$");
 
@@ -84,6 +105,31 @@ public class ProcessesSkillsTest {
     List<String> listed = new ArrayList<>();
     index.get("skills").forEach(name -> listed.add(name.asString()));
     assertEquals(SKILLS, listed);
+  }
+
+  /**
+   * Every skill the index lists has its title in the English chat bundle
+   * (EXO-95865), where Crowdin translates it, and that title is the skill
+   * file's own exo-title, so an English reader reads the same title through
+   * either. Mutation: a key removed, or a title changed in one place only,
+   * and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void everySkillHasItsTitleInTheEnglishBundle() throws Exception {
+    Properties bundle = new Properties();
+    try (Reader reader = Files.newBufferedReader(CHAT_BUNDLE, StandardCharsets.UTF_8)) {
+      bundle.load(reader);
+    }
+    JsonNode skills = JsonMapper.shared().readTree(resource("/ai-skills.json")).get("skills");
+    assertTrue(skills.size() > 0);
+    for (JsonNode node : skills) {
+      String name = node.asString();
+      String title = frontmatter(skill(name)).get("exo-title");
+      assertNotNull(name + " has no exo-title", title);
+      assertEquals(name + " has another title in the English bundle", title, bundle.getProperty(SKILL_TITLE_KEY.formatted(name)));
+    }
   }
 
   /**
