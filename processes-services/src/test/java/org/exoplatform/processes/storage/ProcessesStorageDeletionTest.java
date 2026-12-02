@@ -150,11 +150,11 @@ public class ProcessesStorageDeletionTest {
     entityManager = entityManagerFactory.createEntityManager();
     entityManagerHolder = mockStatic(EntityManagerHolder.class);
     entityManagerHolder.when(EntityManagerHolder::get).thenReturn(entityManager);
+    projectService = mock(ProjectService.class);
     // saveWorkFlow reads the managing space through the platform's services (EXO-94961): this test's mocks answer
     commonsUtils = mockStatic(CommonsUtils.class, CALLS_REAL_METHODS);
     commonsUtils.when(() -> CommonsUtils.getService(ProjectService.class)).thenReturn(projectService);
     commonsUtils.when(() -> CommonsUtils.getService(SpaceService.class)).thenReturn(mock(SpaceService.class));
-    projectService = mock(ProjectService.class);
     identityManager = mock(IdentityManager.class);
     when(identityManager.getIdentity(5L)).thenReturn(new Identity(OrganizationIdentityProvider.NAME, "john"));
     labelService = mock(LabelService.class);
