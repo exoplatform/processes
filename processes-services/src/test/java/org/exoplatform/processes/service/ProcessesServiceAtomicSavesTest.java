@@ -21,6 +21,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -55,6 +56,7 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 
 import org.exoplatform.commons.file.services.FileService;
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
+import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.commons.persistence.impl.EntityManagerService;
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
@@ -111,6 +113,8 @@ public class ProcessesServiceAtomicSavesTest {
 
   private MockedStatic<EntityManagerHolder>                 entityManagerHolder;
 
+  private MockedStatic<CommonsUtils>                        commonsUtils;
+
   private MockedStatic<RequestLifeCycle>                    requestLifeCycle;
 
   private WorkFlowDAO                                       workFlowDAO;
@@ -159,6 +163,10 @@ public class ProcessesServiceAtomicSavesTest {
     entityManager = entityManagerFactory.createEntityManager();
     entityManagerHolder = mockStatic(EntityManagerHolder.class);
     entityManagerHolder.when(EntityManagerHolder::get).thenReturn(entityManager);
+    // saveWorkFlow reads the managing space through the platform's services (EXO-94961): this test's mocks answer
+    commonsUtils = mockStatic(CommonsUtils.class, CALLS_REAL_METHODS);
+    commonsUtils.when(() -> CommonsUtils.getService(ProjectService.class)).thenReturn(mock(ProjectService.class));
+    commonsUtils.when(() -> CommonsUtils.getService(SpaceService.class)).thenReturn(mock(SpaceService.class));
     IdentityManager identityManager = mock(IdentityManager.class);
     org.exoplatform.social.core.identity.model.Identity john =
                                                              new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
@@ -213,6 +221,7 @@ public class ProcessesServiceAtomicSavesTest {
   public void dropSchema() throws SQLException {
     requestLifeCycle.close();
     ExoContainerContext.setCurrentContainer(null);
+    commonsUtils.close();
     entityManagerHolder.close();
     entityManager.close();
     entityManagerFactory.close();
