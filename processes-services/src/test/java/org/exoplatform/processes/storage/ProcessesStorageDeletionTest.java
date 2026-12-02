@@ -19,6 +19,7 @@ package org.exoplatform.processes.storage;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -54,6 +55,7 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 import org.exoplatform.commons.file.services.FileService;
 import org.exoplatform.task.service.LabelService;
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
+import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
@@ -95,6 +97,8 @@ public class ProcessesStorageDeletionTest {
   private EntityManager             entityManager;
 
   private MockedStatic<EntityManagerHolder> entityManagerHolder;
+
+  private MockedStatic<CommonsUtils>        commonsUtils;
 
   private ProjectService            projectService;
 
@@ -146,6 +150,10 @@ public class ProcessesStorageDeletionTest {
     entityManager = entityManagerFactory.createEntityManager();
     entityManagerHolder = mockStatic(EntityManagerHolder.class);
     entityManagerHolder.when(EntityManagerHolder::get).thenReturn(entityManager);
+    // saveWorkFlow reads the managing space through the platform's services (EXO-94961): this test's mocks answer
+    commonsUtils = mockStatic(CommonsUtils.class, CALLS_REAL_METHODS);
+    commonsUtils.when(() -> CommonsUtils.getService(ProjectService.class)).thenReturn(projectService);
+    commonsUtils.when(() -> CommonsUtils.getService(SpaceService.class)).thenReturn(mock(SpaceService.class));
     projectService = mock(ProjectService.class);
     identityManager = mock(IdentityManager.class);
     when(identityManager.getIdentity(5L)).thenReturn(new Identity(OrganizationIdentityProvider.NAME, "john"));
@@ -176,6 +184,7 @@ public class ProcessesStorageDeletionTest {
    */
   @After
   public void dropSchema() throws SQLException {
+    commonsUtils.close();
     entityManagerHolder.close();
     entityManager.close();
     entityManagerFactory.close();
