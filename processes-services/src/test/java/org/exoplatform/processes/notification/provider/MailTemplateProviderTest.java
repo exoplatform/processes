@@ -79,6 +79,13 @@ class MailTemplateProviderTest {
 
   private static final String              REQUESTER   = "requester";
 
+  /**
+   * The key the content transformer of social reads the recipient from. It is
+   * spelled out here on purpose: the test pins the contract between the two
+   * modules, not this module's own constant.
+   */
+  private static final String              RECIPIENT_KEY = "RECIPIENT";
+
   @Mock
   private InitParams                       initParams;
 
@@ -158,6 +165,43 @@ class MailTemplateProviderTest {
   @ParameterizedTest
   @ValueSource(strings = { CreateRequestPlugin.ID, CancelRequestPlugin.ID, RequestCommentPlugin.ID })
   void shouldBindTheFooterLinksOfTheSharedFooter(String pluginId) {
+    NotificationInfo notification = notificationOf(pluginId);
+    when(notificationContext.getNotificationInfo()).thenReturn(notification);
+
+    MessageInfo messageInfo = mailTemplateProvider.getTemplateBuilder().get(PluginKey.key(pluginId)).buildMessage(notificationContext);
+
+    assertNotNull(messageInfo);
+    ArgumentCaptor<Exception> exceptions = ArgumentCaptor.forClass(Exception.class);
+    verify(notificationContext, atLeastOnce()).setException(exceptions.capture());
+    exceptions.getAllValues().forEach(e -> assertNull(e, () -> "the mail rendering failed: " + e));
+    TemplateContext templateContext = renderedContext.get();
+    assertNotNull(templateContext, "the mail body was not rendered");
+    assertEquals(BASE_URL, templateContext.get("COMPANY_LINK"));
+    assertEquals(FOOTER_URL, templateContext.get("FOOTER_LINK"));
+  }
+
+  /**
+   * The rich text of a request's description and of a comment is rendered with
+   * the context of the builder, whose content links show the title of their
+   * target only for the user the context names: the context names the receiver
+   * of the notification, never the requester or the comment's author.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = { CreateRequestPlugin.ID, CancelRequestPlugin.ID, RequestCommentPlugin.ID })
+  void shouldNameTheRecipientOnTheTemplateContext(String pluginId) {
+    when(notificationContext.getNotificationInfo()).thenReturn(notificationOf(pluginId));
+
+    mailTemplateProvider.getTemplateBuilder().get(PluginKey.key(pluginId)).buildMessage(notificationContext);
+
+    TemplateContext templateContext = renderedContext.get();
+    assertNotNull(templateContext, "the mail body was not rendered");
+    assertEquals(RECEIVER, templateContext.get(RECIPIENT_KEY), "The template context must name the receiver of the notification");
+    assertEquals(pluginId, templateContext.getPluginId());
+    assertEquals("en", templateContext.getLanguage());
+    assertEquals("MAIL_CHANNEL", templateContext.getChannelKey().getId());
+  }
+
+  private NotificationInfo notificationOf(String pluginId) {
     NotificationInfo notification = new NotificationInfo();
     notification.key(pluginId);
     notification.setTo(RECEIVER);
@@ -171,17 +215,6 @@ class MailTemplateProviderTest {
     notification.with(NotificationArguments.REQUEST_URL.getKey(), "/request/1");
     notification.with(NotificationArguments.REQUEST_COMMENT.getKey(), "comment");
     notification.with(NotificationArguments.REQUEST_COMMENT_URL.getKey(), "/request/1/comments");
-    when(notificationContext.getNotificationInfo()).thenReturn(notification);
-
-    MessageInfo messageInfo = mailTemplateProvider.getTemplateBuilder().get(PluginKey.key(pluginId)).buildMessage(notificationContext);
-
-    assertNotNull(messageInfo);
-    ArgumentCaptor<Exception> exceptions = ArgumentCaptor.forClass(Exception.class);
-    verify(notificationContext, atLeastOnce()).setException(exceptions.capture());
-    exceptions.getAllValues().forEach(e -> assertNull(e, () -> "the mail rendering failed: " + e));
-    TemplateContext templateContext = renderedContext.get();
-    assertNotNull(templateContext, "the mail body was not rendered");
-    assertEquals(BASE_URL, templateContext.get("COMPANY_LINK"));
-    assertEquals(FOOTER_URL, templateContext.get("FOOTER_LINK"));
+    return notification;
   }
 }
