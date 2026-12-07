@@ -11,6 +11,11 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -220,7 +225,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           destEntityNode.addNode(String.valueOf(destEntityId), NodetypeConstant.NT_FOLDER);
         }
         String newPath = destEntityType.concat("/").concat(String.valueOf(destEntityId));
-        Node attachmentNode = session.getNodeByUUID(attachmentId);
+        // An attachment's id is a node identifier: a shortcut isn't referenceable and has no UUID
+        Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
         Node destNode = Utils.getParentFolderNode(session,
                                                   this.manageDriveService,
                                                   this.nodeHierarchyCreator,
@@ -249,11 +255,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         } else {
           session.save();
           Workspace workspace = session.getWorkspace();
-          workspace.copy(attachmentNode.getPath(), destPath);
+          String sourcePath = attachmentNode.getPath();
+          workspace.copy(sourcePath, destPath);
+          // Before this session reads the copy, so that its own writes start from the list the arrival left
+          if (!arriveOrDeleteCopy(workspace.getName(), sourcePath, destPath)) {
+            // The attachment stays its source document, as for a copy that fails
+            return;
+          }
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           processDocument(copyNode, currentUser);
-          Attachment copyAttachment = attachmentService.getAttachmentById(copyNode.getUUID());
+          Attachment copyAttachment = attachmentService.getAttachmentById(((ExtendedNode) copyNode).getIdentifier());
           updatedAttachments.put(index, copyAttachment);
         }
       } catch (Exception e) {
@@ -627,6 +639,106 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         && node.getPrimaryNodeType().isNodeType(NodetypeConstant.NT_FOLDER);
   }
 
+  /**
+   * Gives a copy that arrives in a space's drive from outside that drive the
+   * space's access, through ecms' arrival helper: the creator's entries are
+   * removed but for what the folder the copy lies in names them for, and that
+   * folder's entries are merged. It runs once the copy has committed, through
+   * system sessions of its own. When the arrival fails on any node, or whether
+   * the copy arrives in a space cannot be read, the copy is deleted by its id;
+   * a copy whose deletion fails keeps what the arrival left and is recorded
+   * for the retry, and one whose id cannot be read is left as it is, logged.
+   *
+   * @param workspace the copy's workspace
+   * @param sourcePath the path the copy was made from
+   * @param copyPath the copy's path
+   * @return true when the copy is kept as the attachment, false when it was
+   *         not given the space's access
+   */
+  private boolean arriveOrDeleteCopy(String workspace, String sourcePath, String copyPath) {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    String drive = guard.getDriveRootOf(copyPath);
+    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return true;
+    }
+    DocumentArrival arrival = getDocumentArrival();
+    String copyId = null;
+    String folderId = null;
+    Space space;
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      Node copy = (Node) systemSession.getItem(copyPath);
+      copyId = ((ExtendedNode) copy).getIdentifier();
+      Node folder = copy.getParent();
+      folderId = ((ExtendedNode) folder).getIdentifier();
+      space = arrival.getArrivalSpace(sourcePath, folder);
+    } catch (Exception e) {
+      if (copyId == null) {
+        LOG.error("Copy at {} not identified: whether it arrives in a space could not be read, it keeps its source's access lists",
+                  copyPath,
+                  e);
+      } else {
+        LOG.error("Copy {} at {}: whether it arrives in a space could not be read", copyId, copyPath, e);
+        deleteCopy(workspace, copyId, drive, folderId, "whether it arrives in a space could not be read");
+      }
+      return false;
+    } finally {
+      systemProvider.close();
+    }
+    if (space == null) {
+      return true;
+    }
+    ArrivalOutcome outcome = arrival.arrive(workspace, copyId, space);
+    if (outcome.isComplete()) {
+      return true;
+    }
+    deleteCopy(workspace,
+               copyId,
+               drive,
+               folderId,
+               "its arrival in space " + space.getId() + " failed on nodes " + outcome.getFailedNodeIds() + ", undoing "
+                   + outcome.getRemovals() + " creator entry removals");
+    return false;
+  }
+
+  /**
+   * Deletes a copy by its id through a system session of its own; a copy
+   * whose deletion fails is recorded for the retry.
+   *
+   * @param reason why the copy is deleted, for the log
+   */
+  private void deleteCopy(String workspace, String copyId, String drive, String folderId, String reason) {
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      ((ExtendedSession) systemSession).getNodeByIdentifier(copyId).remove();
+      systemSession.save();
+      LOG.error("Copy {} deleted, the attachment staying its source document: {}", copyId, reason);
+    } catch (Exception e) {
+      LOG.error("Copy {} could not be deleted ({}): it keeps what its arrival left", copyId, reason, e);
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  protected DocumentArrival getDocumentArrival() {
+    return DocumentArrival.getInstance();
+  }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+    return ArrivalFailureRecorder.getInstance();
+  }
+
+  protected SessionProvider createSystemProvider() {
+    return SessionProvider.createSystemProvider();
+  }
+
   private void processDocument(Node node, String currentUser) {
     try {
       org.exoplatform.social.core.identity.model.Identity identity =
@@ -643,8 +755,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       String newName = pointIndex != -1 ? name.substring(0, pointIndex).concat(newNameSuffix) : name.concat(newNameSuffix);
       if (name.endsWith(DOCXF_EXTENSION)) {
         newName = newName.concat(OFORM_EXTENSION);
-        Node content = node.getNode(NodetypeConstant.JCR_CONTENT);
-        content.setProperty(NodetypeConstant.JCR_MIME_TYPE, DOC_OFORM_MIMETYPE);
+        // A shortcut's link node holds no content of its own
+        if (node.hasNode(NodetypeConstant.JCR_CONTENT)) {
+          Node content = node.getNode(NodetypeConstant.JCR_CONTENT);
+          content.setProperty(NodetypeConstant.JCR_MIME_TYPE, DOC_OFORM_MIMETYPE);
+        }
       } else {
         newName = newName.concat(extension);
       }

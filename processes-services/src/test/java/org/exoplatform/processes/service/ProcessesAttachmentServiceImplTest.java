@@ -8,11 +8,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -29,6 +32,7 @@ import java.util.stream.Collectors;
 import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
+import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.UnsupportedRepositoryOperationException;
@@ -53,6 +57,11 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -117,6 +126,18 @@ public class ProcessesAttachmentServiceImplTest {
   @Mock
   private SpaceService               spaceService;
 
+  @Mock
+  private DocumentArrival            documentArrival;
+
+  @Mock
+  private DocumentSpaceGuard         documentSpaceGuard;
+
+  @Mock
+  private ArrivalFailureRecorder     arrivalFailureRecorder;
+
+  @Mock
+  private SessionProvider            arrivalSessionProvider;
+
   private ProcessesAttachmentService processesAttachmentService;
 
   private static final long          REQUESTER_ID       = 5L;
@@ -137,6 +158,16 @@ public class ProcessesAttachmentServiceImplTest {
 
   private static final String        WORKSPACE          = "collaboration";
 
+  private static final String        SPACE_DRIVE        = "/Groups/spaces/hr";
+
+  private static final String        TASK_FOLDER        = DRIVE_HOME + "/task/" + TASK_ID;
+
+  private static final String        PERSONAL_DOCUMENTS = "/Users/r___/requester/Private/Documents";
+
+  private static final String        COPY_ID            = "copy";
+
+  private static final String        TASK_FOLDER_ID     = "taskFolder";
+
   private ExtendedSession            systemSession;
 
   private ExtendedSession            requesterSession;
@@ -151,16 +182,22 @@ public class ProcessesAttachmentServiceImplTest {
 
   @Before
   public void setUp() throws Exception {
-    this.processesAttachmentService = new ProcessesAttachmentServiceImpl(attachmentService,
-                                                                         repositoryService,
-                                                                         sessionProviderService,
-                                                                         manageDriveService,
-                                                                         nodeHierarchyCreator,
-                                                                         nodeFinder,
-                                                                         projectService,
-                                                                         identityManager,
-                                                                         userACL,
-                                                                         spaceService);
+    ProcessesAttachmentServiceImpl service = spy(new ProcessesAttachmentServiceImpl(attachmentService,
+                                                                                    repositoryService,
+                                                                                    sessionProviderService,
+                                                                                    manageDriveService,
+                                                                                    nodeHierarchyCreator,
+                                                                                    nodeFinder,
+                                                                                    projectService,
+                                                                                    identityManager,
+                                                                                    userACL,
+                                                                                    spaceService));
+    // The guard's own mock reads every path as outside the space drives: no arrival unless a test says otherwise
+    doReturn(documentArrival).when(service).getDocumentArrival();
+    doReturn(documentSpaceGuard).when(service).getDocumentSpaceGuard();
+    doReturn(arrivalFailureRecorder).when(service).getArrivalFailureRecorder();
+    doReturn(arrivalSessionProvider).when(service).createSystemProvider();
+    this.processesAttachmentService = service;
     ConversationState conversationState = mock(ConversationState.class);
     CONVERSATION_STATE.when(() -> ConversationState.getCurrent()).thenReturn(conversationState);
     Identity identity = mock(Identity.class);
@@ -201,7 +238,7 @@ public class ProcessesAttachmentServiceImplTest {
     Attachment attachment = new Attachment();
     attachment.setId("1");
     Workspace workspace = mock(Workspace.class);
-    Session session = mock(Session.class);
+    ExtendedSession session = mock(ExtendedSession.class);
     Node node = mock(Node.class);
     when(session.getWorkspace()).thenReturn(workspace);
     ExtendedNode extendedNode = mock(ExtendedNode.class);
@@ -235,7 +272,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(node.hasNode("1")).thenReturn(false);
     when(node.addNode("workdraft", NodetypeConstant.NT_FOLDER)).thenReturn(node);
     when(node.addNode("1", NodetypeConstant.NT_FOLDER)).thenReturn(node);
-    when(session.getNodeByUUID("1")).thenReturn(node);
+    when(session.getNodeByIdentifier("1")).thenReturn(node);
     UTILS.when(() -> Utils.getParentFolderNode(session,
                                    this.manageDriveService,
                                    this.nodeHierarchyCreator,
@@ -314,7 +351,7 @@ public class ProcessesAttachmentServiceImplTest {
     attachment.setId("1");
     List<Attachment> attachments = new ArrayList<>(Arrays.asList(attachment));
     Workspace workspace = mock(Workspace.class);
-    Session session = mock(Session.class);
+    ExtendedSession session = mock(ExtendedSession.class);
     when(session.getWorkspace()).thenReturn(workspace);
     Node driveRoot = mock(Node.class);
     when(driveRoot.getPath()).thenReturn("path");
@@ -356,7 +393,7 @@ public class ProcessesAttachmentServiceImplTest {
     driveData.setName("processes.drive");
     when(manageDriveService.getGroupDrive("/spaces/processes_space")).thenReturn(driveData);
     when(session.getItem("path")).thenReturn(driveRoot);
-    when(session.getNodeByUUID("1")).thenReturn(attachmentNode);
+    when(session.getNodeByIdentifier("1")).thenReturn(attachmentNode);
     ExtendedNode destNode = mock(ExtendedNode.class);
     when(destNode.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
     when(destNode.getPath()).thenReturn("destPath");
@@ -374,10 +411,10 @@ public class ProcessesAttachmentServiceImplTest {
       Node pickedNode = mock(Node.class);
       when(pickedNode.getName()).thenReturn("picked.pdf");
       when(pickedNode.getPath()).thenReturn("drivePath/picked.pdf");
-      when(session.getNodeByUUID("2")).thenReturn(pickedNode);
-      Node copiedNode = mock(Node.class);
+      when(session.getNodeByIdentifier("2")).thenReturn(pickedNode);
+      ExtendedNode copiedNode = mock(ExtendedNode.class);
       when(copiedNode.getName()).thenReturn("picked.pdf");
-      when(copiedNode.getUUID()).thenReturn("3");
+      when(copiedNode.getIdentifier()).thenReturn("3");
       when(session.getItem("destPath/picked.pdf")).thenReturn(copiedNode);
       Attachment copiedAttachment = new Attachment();
       copiedAttachment.setId("3");
@@ -398,9 +435,9 @@ public class ProcessesAttachmentServiceImplTest {
     List<Attachment> attachmentList = new ArrayList<>();
     Attachment attachment = new Attachment();
     attachment.setId("1");
-    Session session = mock(Session.class);
+    ExtendedSession session = mock(ExtendedSession.class);
     UTILS.when(() -> Utils.getSystemSession(sessionProviderService, repositoryService)).thenReturn(session);
-    Node node = mock(Node.class);
+    ExtendedNode node = mock(ExtendedNode.class);
     ExtendedNode extendedNode = mock(ExtendedNode.class);
     Workspace workspace = mock(Workspace.class);
     ProjectDto projectDto = new ProjectDto();
@@ -431,7 +468,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(node.hasNode("1")).thenReturn(false);
     when(node.addNode("work", NodetypeConstant.NT_FOLDER)).thenReturn(node);
     when(node.addNode("1", NodetypeConstant.NT_FOLDER)).thenReturn(node);
-    when(session.getNodeByUUID("1")).thenReturn(node);
+    when(session.getNodeByIdentifier("1")).thenReturn(node);
     UTILS.when(() -> Utils.getParentFolderNode(session,
             this.manageDriveService,
             this.nodeHierarchyCreator,
@@ -446,7 +483,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(node.getParent()).thenReturn(node);
     when(session.getWorkspace()).thenReturn(workspace);
     when(session.getItem("destPath/test")).thenReturn(node);
-    when(node.getUUID()).thenReturn("2");
+    when(node.getIdentifier()).thenReturn("2");
     Attachment attachment1 = new Attachment();
     attachment1.setId("2");
     when(attachmentService.getAttachmentById("2")).thenReturn(attachment1);
@@ -465,7 +502,7 @@ public class ProcessesAttachmentServiceImplTest {
             this.nodeFinder,
             userDriveData.getName(),
             "work/1")).thenReturn(extendedNode);
-    when(session.getNodeByUUID("2")).thenReturn(node);
+    when(session.getNodeByIdentifier("2")).thenReturn(node);
     when(node.getName()).thenReturn("test.docxf");
     when(session.getItem("destPath/test.docxf")).thenReturn(node);
     Node content = mock(Node.class);
@@ -756,19 +793,23 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A request from a draft that holds a shortcut of its process is created and
-   * linked to that shortcut, which is neither moved nor copied: a shortcut
-   * isn't referenceable, so the platform's session can't resolve it by UUID.
-   * The selection goes through the move to the request as the request storage
-   * passes it. Mutation: drop the exemption and this test fails on the
-   * requester's read check.
+   * A request from a draft that holds a shortcut of its process copies that
+   * shortcut as its link node into the request's folder, as any process
+   * attachment: the platform's session reads it by its identifier, since a
+   * shortcut isn't referenceable and has no UUID, and the request is linked to
+   * the copy, read back by its identifier too. The selection goes through the
+   * copy to the request as the request storage passes it. Mutation: read the
+   * attachment or the copy by UUID and the shortcut is left, the request
+   * linked to it; drop the process attachment's exemption and this test fails
+   * on the requester's read check.
    */
   @Test
-  public void requestFromADraftLinksAShortcutOfItsProcessInPlace() throws Exception {
-    mockRequesterSessions();
-    Workspace workspace = mockEntityFolder("task", TASK_ID);
-    unreadableNode("shortcut", "/Users/e___/editor/Private/Documents/Shared");
+  public void requestFromADraftCopiesAShortcutOfItsProcessAsItsLinkNode() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("shortcut", "/Users/e___/editor/Private/Documents/Shared/report.docx");
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
+    when(copy.sessionCopy.getUUID()).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
+    when(requesterSession.getNodeByIdentifier("shortcut")).thenThrow(new AccessDeniedException("no read"));
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("shortcut"));
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shortcut"));
 
@@ -785,9 +826,10 @@ public class ProcessesAttachmentServiceImplTest {
                                                        "task",
                                                        PROJECT_ID);
 
-    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", "shortcut");
-    verify(workspace, never()).move(anyString(), anyString());
-    verify(workspace, never()).copy(anyString(), anyString());
+    verify(copy.workspace).copy(copy.sourcePath, copy.copyPath);
+    verify(copy.workspace, never()).move(nullable(String.class), nullable(String.class));
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", COPY_ID);
+    verify(attachmentService, never()).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", "shortcut");
   }
 
   /**
@@ -1012,7 +1054,7 @@ public class ProcessesAttachmentServiceImplTest {
    */
   @Test
   public void moveRemovesOnlyTheSourceEntityFolder() throws Exception {
-    Session session = mock(Session.class);
+    ExtendedSession session = mock(ExtendedSession.class);
     Workspace workspace = mock(Workspace.class);
     when(session.getWorkspace()).thenReturn(workspace);
     UTILS.when(() -> Utils.getSystemSession(sessionProviderService, repositoryService)).thenReturn(session);
@@ -1091,6 +1133,289 @@ public class ProcessesAttachmentServiceImplTest {
                                                        PROJECT_ID);
     verify(workspace).move("/source/form", DRIVE_HOME + "/task/9/form");
     verify(draftFolder).remove();
+  }
+
+  /**
+   * A shortcut the requester attaches from their own drive, not picked from a
+   * drive, is moved as its link node: the platform's session reads it by its
+   * identifier. Mutation: read it by UUID and it is left where it is.
+   */
+  @Test
+  public void aShortcutIsMovedAsItsLinkNode() throws Exception {
+    mockRequesterSessions();
+    Workspace workspace = mockEntityFolder("task", TASK_ID);
+    sourceNode(systemSession, "shortcut", folder(PERSONAL_DOCUMENTS));
+    when(systemSession.getNodeByUUID("shortcut")).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
+
+    processesAttachmentService.moveAttachmentsToEntity(attachments("shortcut"),
+                                                       REQUESTER_ID,
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       TASK_ID,
+                                                       "task",
+                                                       PROJECT_ID);
+
+    verify(workspace).move("/source/shortcut", TASK_FOLDER + "/shortcut");
+  }
+
+  /**
+   * A copy that arrives in the process space's drive from outside it takes the
+   * space's access through ecms' arrival helper once it has committed, and
+   * before the platform's session reads it, so that the session's own writes
+   * on the copy start from the list the arrival left; the copy then becomes
+   * the attachment. Mutation: drop the arrival, or run it once the session has
+   * read the copy, and this test fails.
+   */
+  @Test
+  public void aCopyArrivingInASpaceDriveTakesItsAccessBeforeTheSessionReadsIt() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
+
+    List<Attachment> attachments = copyToTheRequest("pick");
+
+    InOrder order = inOrder(copy.workspace, documentArrival, systemSession);
+    order.verify(copy.workspace).copy(copy.sourcePath, copy.copyPath);
+    order.verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space);
+    order.verify(systemSession).getItem(copy.copyPath);
+    assertEquals(Collections.singletonList(COPY_ID), ids(attachments));
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", COPY_ID);
+    verify(copy.arrivalCopy, never()).remove();
+    verify(arrivalSessionProvider).close();
+  }
+
+  /**
+   * A copy whose folder lies in no space by the helper's reading takes no
+   * arrival and is kept. Mutation: run the arrival on a null space and the
+   * copy is lost to the attachment.
+   */
+  @Test
+  public void aCopyArrivingInNoSpaceIsKeptWithoutAnArrival() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    when(documentArrival.getArrivalSpace(copy.sourcePath, copy.arrivalFolder)).thenReturn(null);
+
+    List<Attachment> attachments = copyToTheRequest("pick");
+
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class));
+    assertEquals(Collections.singletonList(COPY_ID), ids(attachments));
+    verify(copy.arrivalCopy, never()).remove();
+  }
+
+  /**
+   * A copy made from the same space's drive, a process's own attachment for
+   * instance, and a copy outside every space drive, made for a process with no
+   * space, take no arrival: neither opens a session for it. Mutation: drop
+   * either test of the paths and this test fails.
+   */
+  @Test
+  public void aCopyFromTheSameSpaceDriveOrOutsideEverySpaceDriveTakesNoArrival() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("form", DRIVE_HOME + "/workflow/" + WORKFLOW_ID + "/form.docx");
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
+
+    when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(null);
+    copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/form.docx");
+    when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(null);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("pick")));
+    verify(arrivalSessionProvider, never()).getSession(nullable(String.class), any());
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class));
+  }
+
+  /**
+   * A copy whose arrival fails on any node is deleted by its id through a
+   * session of its own, and the attachment stays its source document, linked
+   * to the request as for a copy that fails: the platform's session never
+   * reads the deleted copy, and the next attachment of the list is still
+   * handled. Mutation: keep the copy, or let it become the attachment, and
+   * this test fails.
+   */
+  @Test
+  public void aCopyWhoseArrivalFailsIsDeletedAndTheAttachmentStaysItsSource() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    failArrival(copy);
+    sourceNode(systemSession, "upload", folder(PERSONAL_DOCUMENTS));
+    Attachment pick = attachment("pick");
+    pick.setEXoDrive(true);
+    List<Attachment> attachments = new ArrayList<>(Arrays.asList(pick, attachment("upload")));
+
+    processesAttachmentService.moveAttachmentsToEntity(attachments,
+                                                       REQUESTER_ID,
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       TASK_ID,
+                                                       "task",
+                                                       PROJECT_ID);
+
+    InOrder order = inOrder(copy.arrivalCopy, copy.arrivalSession);
+    order.verify(copy.arrivalCopy).remove();
+    order.verify(copy.arrivalSession).save();
+    verify(systemSession, never()).getItem(copy.copyPath);
+    verify(attachmentService, never()).getAttachmentById(COPY_ID);
+    verify(arrivalFailureRecorder, never()).record(any());
+    assertEquals(Arrays.asList("pick", "upload"), ids(attachments));
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", "pick");
+    verify(attachmentService, never()).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", COPY_ID);
+    verify(copy.workspace).move("/source/upload", TASK_FOLDER + "/upload");
+  }
+
+  /**
+   * A copy whose arrival failed and whose deletion fails too keeps what the
+   * arrival left and is recorded for the retry, with its drive and its folder
+   * and no list; the attachment stays its source document. Mutation: drop the
+   * record and this test fails.
+   */
+  @Test
+  public void aCopyWhoseDeletionFailsIsRecordedForTheRetry() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    failArrival(copy);
+    doThrow(new RepositoryException("locked")).when(copy.arrivalSession).save();
+
+    List<Attachment> attachments = copyToTheRequest("pick");
+
+    verify(arrivalFailureRecorder).record(ArrivalFailureRecord.arrival(COPY_ID, WORKSPACE, SPACE_DRIVE, TASK_FOLDER_ID, null));
+    assertEquals(Collections.singletonList("pick"), ids(attachments));
+  }
+
+  /**
+   * A copy whose space cannot be read is deleted, and the attachment stays its
+   * source document; a copy that cannot be read at all is left as it is, its
+   * id unknown, nothing recorded. Mutation: keep the undecided copy, or delete
+   * by an unknown id, and this test fails.
+   */
+  @Test
+  public void anUndecidedCopyIsDeletedAndAnUnidentifiedOneLeft() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    when(documentArrival.getArrivalSpace(copy.sourcePath, copy.arrivalFolder)).thenThrow(new RepositoryException("space"));
+
+    assertEquals(Collections.singletonList("pick"), ids(copyToTheRequest("pick")));
+    verify(copy.arrivalCopy).remove();
+    verify(copy.arrivalSession).save();
+
+    copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    when(copy.arrivalSession.getItem(copy.copyPath)).thenThrow(new RepositoryException("read"));
+
+    assertEquals(Collections.singletonList("pick"), ids(copyToTheRequest("pick")));
+    verify(copy.arrivalSession, never()).getNodeByIdentifier(nullable(String.class));
+    verify(copy.arrivalSession, never()).save();
+    verify(arrivalFailureRecorder, never()).record(any());
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class));
+  }
+
+  /**
+   * A copied shortcut named as a PDF is renamed like a copied file: its link
+   * node holds no content whose type the copy sets. A copied PDF file gets the
+   * form's type. Mutation: read the content whatever the node, or never, and
+   * this test fails.
+   */
+  @Test
+  public void aCopiedPdfTakesTheFormTypeAndACopiedShortcutIsRenamedWithoutContent() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/Shared/form.pdf");
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
+    when(copy.sessionCopy.hasNode(NodetypeConstant.JCR_CONTENT)).thenReturn(false);
+    when(copy.sessionCopy.getNode(NodetypeConstant.JCR_CONTENT)).thenThrow(new PathNotFoundException(NodetypeConstant.JCR_CONTENT));
+    when(copy.sessionCopy.hasProperty(NodetypeConstant.EXO_TITLE)).thenReturn(true);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("pick")));
+    verify(copy.sessionCopy).setProperty(NodetypeConstant.EXO_TITLE, "form.pdf");
+    verify(copy.sessionCopy).save();
+
+    copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/form.pdf");
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
+    Node content = mock(Node.class);
+    when(copy.sessionCopy.hasNode(NodetypeConstant.JCR_CONTENT)).thenReturn(true);
+    when(copy.sessionCopy.getNode(NodetypeConstant.JCR_CONTENT)).thenReturn(content);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("pick")));
+    verify(content).setProperty(NodetypeConstant.JCR_MIME_TYPE, "application/pdf");
+    verify(copy.sessionCopy).save();
+  }
+
+  /**
+   * Sets the repository side of a copy into the request's folder in the
+   * process space's drive, after which {@link #copyToTheRequest} copies the
+   * attachment: the source node the platform's session reads by its id, the
+   * copy that session reads at its path, the copy and its folder the arrival's
+   * own session reads, and a space the helper resolves.
+   */
+  private CopyFixture copyIntoTheRequestFolder(String id, String sourcePath) throws Exception {
+    mockRequesterSessions();
+    CopyFixture copy = new CopyFixture();
+    copy.workspace = mockEntityFolder("task", TASK_ID);
+    when(copy.workspace.getName()).thenReturn(WORKSPACE);
+    String name = sourcePath.substring(sourcePath.lastIndexOf('/') + 1);
+    copy.sourcePath = sourcePath;
+    copy.copyPath = TASK_FOLDER + "/" + name;
+    ExtendedNode source = mock(ExtendedNode.class);
+    when(source.getName()).thenReturn(name);
+    when(source.getPath()).thenReturn(sourcePath);
+    Node sourceFolder = pathNode(sourcePath.substring(0, sourcePath.lastIndexOf('/')));
+    when(source.getParent()).thenReturn(sourceFolder);
+    when(systemSession.getNodeByIdentifier(id)).thenReturn(source);
+    copy.sessionCopy = mock(ExtendedNode.class);
+    when(copy.sessionCopy.getName()).thenReturn(name);
+    when(copy.sessionCopy.getIdentifier()).thenReturn(COPY_ID);
+    when(systemSession.getItem(copy.copyPath)).thenReturn(copy.sessionCopy);
+    when(attachmentService.getAttachmentById(COPY_ID)).thenReturn(attachment(COPY_ID));
+    when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(SPACE_DRIVE);
+    copy.arrivalSession = mock(ExtendedSession.class);
+    when(arrivalSessionProvider.getSession(eq(WORKSPACE), any())).thenReturn(copy.arrivalSession);
+    copy.arrivalCopy = mock(ExtendedNode.class);
+    copy.arrivalFolder = mock(ExtendedNode.class);
+    when(copy.arrivalCopy.getIdentifier()).thenReturn(COPY_ID);
+    when(copy.arrivalCopy.getParent()).thenReturn(copy.arrivalFolder);
+    when(copy.arrivalFolder.getIdentifier()).thenReturn(TASK_FOLDER_ID);
+    when(copy.arrivalSession.getItem(copy.copyPath)).thenReturn(copy.arrivalCopy);
+    when(copy.arrivalSession.getNodeByIdentifier(COPY_ID)).thenReturn(copy.arrivalCopy);
+    copy.space = new Space();
+    copy.space.setId("3");
+    copy.space.setGroupId(SPACE_GROUP);
+    when(documentArrival.getArrivalSpace(sourcePath, copy.arrivalFolder)).thenReturn(copy.space);
+    return copy;
+  }
+
+  /**
+   * Copies an attachment picked from a drive into the request's folder.
+   *
+   * @return the attachment list once copied
+   */
+  private List<Attachment> copyToTheRequest(String id) {
+    Attachment pick = attachment(id);
+    pick.setEXoDrive(true);
+    List<Attachment> attachments = new ArrayList<>(Collections.singletonList(pick));
+    processesAttachmentService.moveAttachmentsToEntity(attachments,
+                                                       REQUESTER_ID,
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       TASK_ID,
+                                                       "task",
+                                                       PROJECT_ID);
+    return attachments;
+  }
+
+  private void failArrival(CopyFixture copy) {
+    ArrivalOutcome failed = mock(ArrivalOutcome.class);
+    when(failed.isComplete()).thenReturn(false);
+    when(failed.getFailedNodeIds()).thenReturn(Collections.singletonList(COPY_ID));
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(failed);
+  }
+
+  /** The nodes and the space of a copy into the request's folder. */
+  private static final class CopyFixture {
+    private Workspace       workspace;
+
+    private String          sourcePath;
+
+    private String          copyPath;
+
+    private ExtendedNode    sessionCopy;
+
+    private ExtendedSession arrivalSession;
+
+    private ExtendedNode    arrivalCopy;
+
+    private ExtendedNode    arrivalFolder;
+
+    private Space           space;
   }
 
   private void mockRequesterSessions() throws Exception {
@@ -1203,12 +1528,12 @@ public class ProcessesAttachmentServiceImplTest {
     return folder;
   }
 
-  private void sourceNode(Session session, String id, Node parent) throws Exception {
+  private void sourceNode(ExtendedSession session, String id, Node parent) throws Exception {
     Node node = mock(Node.class);
     when(node.getName()).thenReturn(id);
     when(node.getPath()).thenReturn("/source/" + id);
     when(node.getParent()).thenReturn(parent);
-    when(session.getNodeByUUID(id)).thenReturn(node);
+    when(session.getNodeByIdentifier(id)).thenReturn(node);
   }
 
   private List<Attachment> attachments(String... ids) {
