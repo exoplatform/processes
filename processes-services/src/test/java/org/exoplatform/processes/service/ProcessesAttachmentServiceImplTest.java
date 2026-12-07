@@ -273,6 +273,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(node.addNode("workdraft", NodetypeConstant.NT_FOLDER)).thenReturn(node);
     when(node.addNode("1", NodetypeConstant.NT_FOLDER)).thenReturn(node);
     when(session.getNodeByIdentifier("1")).thenReturn(node);
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     UTILS.when(() -> Utils.getParentFolderNode(session,
                                    this.manageDriveService,
                                    this.nodeHierarchyCreator,
@@ -394,6 +395,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(manageDriveService.getGroupDrive("/spaces/processes_space")).thenReturn(driveData);
     when(session.getItem("path")).thenReturn(driveRoot);
     when(session.getNodeByIdentifier("1")).thenReturn(attachmentNode);
+    when(attachmentNode.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     ExtendedNode destNode = mock(ExtendedNode.class);
     when(destNode.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
     when(destNode.getPath()).thenReturn("destPath");
@@ -412,6 +414,7 @@ public class ProcessesAttachmentServiceImplTest {
       when(pickedNode.getName()).thenReturn("picked.pdf");
       when(pickedNode.getPath()).thenReturn("drivePath/picked.pdf");
       when(session.getNodeByIdentifier("2")).thenReturn(pickedNode);
+      when(pickedNode.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
       ExtendedNode copiedNode = mock(ExtendedNode.class);
       when(copiedNode.getName()).thenReturn("picked.pdf");
       when(copiedNode.getIdentifier()).thenReturn("3");
@@ -469,6 +472,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(node.addNode("work", NodetypeConstant.NT_FOLDER)).thenReturn(node);
     when(node.addNode("1", NodetypeConstant.NT_FOLDER)).thenReturn(node);
     when(session.getNodeByIdentifier("1")).thenReturn(node);
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     UTILS.when(() -> Utils.getParentFolderNode(session,
             this.manageDriveService,
             this.nodeHierarchyCreator,
@@ -503,6 +507,7 @@ public class ProcessesAttachmentServiceImplTest {
             userDriveData.getName(),
             "work/1")).thenReturn(extendedNode);
     when(session.getNodeByIdentifier("2")).thenReturn(node);
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     when(node.getName()).thenReturn("test.docxf");
     when(session.getItem("destPath/test.docxf")).thenReturn(node);
     Node content = mock(Node.class);
@@ -806,6 +811,7 @@ public class ProcessesAttachmentServiceImplTest {
   @Test
   public void requestFromADraftCopiesAShortcutOfItsProcessAsItsLinkNode() throws Exception {
     CopyFixture copy = copyIntoTheRequestFolder("shortcut", "/Users/e___/editor/Private/Documents/Shared/report.docx");
+    linkNode(copy.source);
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
     when(copy.sessionCopy.getUUID()).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
     when(requesterSession.getNodeByIdentifier("shortcut")).thenThrow(new AccessDeniedException("no read"));
@@ -1007,7 +1013,7 @@ public class ProcessesAttachmentServiceImplTest {
   @Test
   public void selectAttachmentsTakesAReadableShortcut() throws Exception {
     mockRequesterSessions();
-    readableNode("shortcut", "/Users/r___/requester/Private/Documents/Shared", false);
+    linkNode(readableNode("shortcut", "/Users/r___/requester/Private/Documents/Shared", false));
     UnsupportedRepositoryOperationException notReferenceable = new UnsupportedRepositoryOperationException("not referenceable");
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(notReferenceable);
     when(requesterSession.getNodeByUUID("shortcut")).thenThrow(notReferenceable);
@@ -1144,7 +1150,7 @@ public class ProcessesAttachmentServiceImplTest {
   public void aShortcutIsMovedAsItsLinkNode() throws Exception {
     mockRequesterSessions();
     Workspace workspace = mockEntityFolder("task", TASK_ID);
-    sourceNode(systemSession, "shortcut", folder(PERSONAL_DOCUMENTS));
+    linkNode(sourceNode(systemSession, "shortcut", folder(PERSONAL_DOCUMENTS)));
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
 
     processesAttachmentService.moveAttachmentsToEntity(attachments("shortcut"),
@@ -1310,6 +1316,7 @@ public class ProcessesAttachmentServiceImplTest {
   @Test
   public void aCopiedPdfTakesTheFormTypeAndACopiedShortcutIsRenamedWithoutContent() throws Exception {
     CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/Shared/form.pdf");
+    linkNode(copy.source);
     when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
     when(copy.sessionCopy.hasNode(NodetypeConstant.JCR_CONTENT)).thenReturn(false);
     when(copy.sessionCopy.getNode(NodetypeConstant.JCR_CONTENT)).thenThrow(new PathNotFoundException(NodetypeConstant.JCR_CONTENT));
@@ -1331,6 +1338,75 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A folder the user reads, sent as an attachment of a process, is refused
+   * before anything is written: the platform's session would move or copy it
+   * with every node below it, nodes the user can't read included, and the
+   * arrival would give them the destination folder's entries. A request's
+   * draft is refused the same way; that half pins a guard ecms' attachment
+   * listing does not reach today, since it leaves out a node without content.
+   * Mutation: drop the refusal and this test fails.
+   */
+  @Test
+  public void aFolderSentAsAnAttachmentIsRefusedBeforeAnythingIsWritten() throws Exception {
+    mockRequesterSessions();
+    folderNode(readableNode("folder", PERSONAL_DOCUMENTS, true));
+    Attachment folder = attachment("folder");
+    folder.setEXoDrive(true);
+
+    IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
+                                                    () -> processesAttachmentService.selectProcessAttachments(REQUESTER_ID,
+                                                                                                              WORKFLOW_ID,
+                                                                                                              PROJECT_ID,
+                                                                                                              new Attachment[] {
+                                                                                                                  folder }));
+    assertEquals("attachment_is_not_a_document", refusal.getMessage());
+
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("folder"));
+    refusal = assertThrows(IllegalArgumentException.class,
+                           () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
+                                                                                     DRAFT_ID,
+                                                                                     WORKFLOW_ID,
+                                                                                     PROJECT_ID,
+                                                                                     Collections.emptyList()));
+    assertEquals("attachment_is_not_a_document", refusal.getMessage());
+  }
+
+  /**
+   * A folder that reaches the move or the copy is neither moved nor copied, so
+   * no arrival runs on what it holds; the next attachment of the list is still
+   * handled. It reaches them when its process holds it and the requester
+   * can't read it, since ecms lists it by its id alone and the request's
+   * selection keeps a process attachment without the check, when it lies in
+   * the process's folder, or at a draft's first save, which has no selection.
+   * Mutation: drop the skip and this test fails.
+   */
+  @Test
+  public void aFolderReachingTheMoveOrTheCopyIsLeftWhereItIs() throws Exception {
+    mockRequesterSessions();
+    Workspace workspace = mockEntityFolder("task", TASK_ID);
+    folderNode(sourceNode(systemSession, "pickedFolder", folder(PERSONAL_DOCUMENTS)));
+    folderNode(sourceNode(systemSession, "folder", folder(PERSONAL_DOCUMENTS)));
+    sourceNode(systemSession, "upload", folder(PERSONAL_DOCUMENTS));
+    Attachment pickedFolder = attachment("pickedFolder");
+    pickedFolder.setEXoDrive(true);
+    List<Attachment> attachments = new ArrayList<>(Arrays.asList(pickedFolder, attachment("folder"), attachment("upload")));
+
+    processesAttachmentService.moveAttachmentsToEntity(attachments,
+                                                       REQUESTER_ID,
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       TASK_ID,
+                                                       "task",
+                                                       PROJECT_ID);
+
+    verify(workspace, never()).copy(nullable(String.class), nullable(String.class));
+    verify(workspace, never()).move(eq("/source/folder"), nullable(String.class));
+    verify(workspace).move("/source/upload", TASK_FOLDER + "/upload");
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class));
+    assertEquals(Arrays.asList("pickedFolder", "folder", "upload"), ids(attachments));
+  }
+
+  /**
    * Sets the repository side of a copy into the request's folder in the
    * process space's drive, after which {@link #copyToTheRequest} copies the
    * attachment: the source node the platform's session reads by its id, the
@@ -1346,6 +1422,8 @@ public class ProcessesAttachmentServiceImplTest {
     copy.sourcePath = sourcePath;
     copy.copyPath = TASK_FOLDER + "/" + name;
     ExtendedNode source = mock(ExtendedNode.class);
+    copy.source = source;
+    when(source.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     when(source.getName()).thenReturn(name);
     when(source.getPath()).thenReturn(sourcePath);
     Node sourceFolder = pathNode(sourcePath.substring(0, sourcePath.lastIndexOf('/')));
@@ -1406,6 +1484,8 @@ public class ProcessesAttachmentServiceImplTest {
     private String          sourcePath;
 
     private String          copyPath;
+
+    private ExtendedNode    source;
 
     private ExtendedNode    sessionCopy;
 
@@ -1482,13 +1562,32 @@ public class ProcessesAttachmentServiceImplTest {
     return workspace;
   }
 
-  private void readableNode(String id, String parentPath, boolean removable) throws Exception {
+  private ExtendedNode readableNode(String id, String parentPath, boolean removable) throws Exception {
     systemNode(id, parentPath);
     ExtendedNode node = mock(ExtendedNode.class);
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     if (!removable) {
       doThrow(new AccessControlException("no remove")).when(node).checkPermission(PermissionType.REMOVE);
     }
     when(requesterSession.getNodeByIdentifier(id)).thenReturn(node);
+    return node;
+  }
+
+  /**
+   * Makes a node a shortcut's link node rather than a file.
+   */
+  private void linkNode(Node node) throws Exception {
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(false);
+    when(node.isNodeType(NodetypeConstant.EXO_SYMLINK)).thenReturn(true);
+  }
+
+  /**
+   * Makes a node a folder, neither a file nor a shortcut.
+   */
+  private void folderNode(Node node) throws Exception {
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(false);
+    when(node.isNodeType(NodetypeConstant.EXO_SYMLINK)).thenReturn(false);
+    when(node.isNodeType(NodetypeConstant.NT_FOLDER)).thenReturn(true);
   }
 
   private void unreadableNode(String id, String parentPath) throws Exception {
@@ -1528,12 +1627,14 @@ public class ProcessesAttachmentServiceImplTest {
     return folder;
   }
 
-  private void sourceNode(ExtendedSession session, String id, Node parent) throws Exception {
+  private Node sourceNode(ExtendedSession session, String id, Node parent) throws Exception {
     Node node = mock(Node.class);
     when(node.getName()).thenReturn(id);
     when(node.getPath()).thenReturn("/source/" + id);
     when(node.getParent()).thenReturn(parent);
+    when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
     when(session.getNodeByIdentifier(id)).thenReturn(node);
+    return node;
   }
 
   private List<Attachment> attachments(String... ids) {

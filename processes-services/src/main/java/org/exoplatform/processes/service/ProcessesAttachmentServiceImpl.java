@@ -92,6 +92,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   private static final String          GROUP_ID_PARAMETER   = "${groupId}";
 
+  private static final String          NOT_A_DOCUMENT       = "attachment_is_not_a_document";
+
   private static DateTimeFormatter     formatter            = DateTimeFormatter.ofPattern("yyyyMMdd");
 
   public ProcessesAttachmentServiceImpl(AttachmentService attachmentService,
@@ -227,6 +229,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         String newPath = destEntityType.concat("/").concat(String.valueOf(destEntityId));
         // An attachment's id is a node identifier: a shortcut isn't referenceable and has no UUID
         Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
+        if (!isDocument(attachmentNode)) {
+          // A folder would be moved or copied with everything below it, nodes its sender can't read included
+          LOG.warn("Attachment {} is neither a file nor a shortcut: it is neither moved nor copied", attachmentId);
+          return;
+        }
         Node destNode = Utils.getParentFolderNode(session,
                                                   this.manageDriveService,
                                                   this.nodeHierarchyCreator,
@@ -423,14 +430,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * Keeps an attachment whose id is in {@code copiedIds}, marked to be copied,
    * then one in the entity's folder in the process space's drive, or for a
    * draft in its folder at the root of the drive of any existing space, marked
-   * to be moved, and any other one only when the user's own session reads it:
-   * one the user may remove is marked to be moved, unless picked from a drive,
-   * and every other one to be copied. The platform's session moves or copies
-   * them afterwards, so the user's rights are checked here, before anything is
-   * written.
+   * to be moved, and any other one only when the user's own session reads it
+   * and it is a document, a file or a shortcut: one the user may remove is
+   * marked to be moved, unless picked from a drive, and every other one to be
+   * copied. The platform's session moves or copies them afterwards, so the
+   * user's rights are checked here, before anything is written.
    *
    * @param copiedIds ids kept without the user's read check, and marked to be
    *          copied
+   * @throws IllegalArgumentException when the user reads an attachment that
+   *           is not a document, a folder for instance, which the platform's
+   *           session would move or copy with every node below it
    */
   private List<Attachment> selectAttachments(long userId,
                                              List<Attachment> attachments,
@@ -464,6 +474,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node node = getReadableNode(userSession, attachmentId);
           if (node == null) {
             throw new IllegalAccessException("User " + userId + " can't read the attachment " + attachmentId);
+          }
+          if (!isDocument(node)) {
+            throw new IllegalArgumentException(NOT_A_DOCUMENT);
           }
           attachment.setEXoDrive(drivePickIds.contains(attachmentId) || !PermissionUtil.canRemoveNode(node));
           selected.add(attachment);
@@ -502,6 +515,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       throw new IllegalAccessException("User " + userId + " isn't the current user");
     }
     return Utils.getUserSessionProvider(repositoryService, aclIdentity);
+  }
+
+  /**
+   * @return true for a file or a shortcut, the nodes an attachment names
+   */
+  private boolean isDocument(Node node) throws RepositoryException {
+    return node.isNodeType(NodetypeConstant.NT_FILE) || node.isNodeType(NodetypeConstant.EXO_SYMLINK);
   }
 
   /**
@@ -646,8 +666,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * folder's entries are merged. It runs once the copy has committed, through
    * system sessions of its own. When the arrival fails on any node, or whether
    * the copy arrives in a space cannot be read, the copy is deleted by its id;
-   * a copy whose deletion fails keeps what the arrival left and is recorded
-   * for the retry, and one whose id cannot be read is left as it is, logged.
+   * a copy whose deletion fails is recorded for the retry, keeping what the
+   * arrival left, or its source's access lists when its space could not be
+   * read; a copy whose id cannot be read is left as it is, with its source's
+   * access lists, logged.
    *
    * @param workspace the copy's workspace
    * @param sourcePath the path the copy was made from
@@ -680,7 +702,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                   e);
       } else {
         LOG.error("Copy {} at {}: whether it arrives in a space could not be read", copyId, copyPath, e);
-        deleteCopy(workspace, copyId, drive, folderId, "whether it arrives in a space could not be read");
+        deleteCopy(workspace,
+                   copyId,
+                   drive,
+                   folderId,
+                   "whether it arrives in a space could not be read",
+                   "its source's access lists");
       }
       return false;
     } finally {
@@ -698,7 +725,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                drive,
                folderId,
                "its arrival in space " + space.getId() + " failed on nodes " + outcome.getFailedNodeIds() + ", undoing "
-                   + outcome.getRemovals() + " creator entry removals");
+                   + outcome.getRemovals() + " creator entry removals",
+               "what its arrival left");
     return false;
   }
 
@@ -707,8 +735,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * whose deletion fails is recorded for the retry.
    *
    * @param reason why the copy is deleted, for the log
+   * @param kept the access lists the copy keeps when its deletion fails, for
+   *          the log
    */
-  private void deleteCopy(String workspace, String copyId, String drive, String folderId, String reason) {
+  private void deleteCopy(String workspace, String copyId, String drive, String folderId, String reason, String kept) {
     SessionProvider systemProvider = createSystemProvider();
     try {
       Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
@@ -716,7 +746,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       systemSession.save();
       LOG.error("Copy {} deleted, the attachment staying its source document: {}", copyId, reason);
     } catch (Exception e) {
-      LOG.error("Copy {} could not be deleted ({}): it keeps what its arrival left", copyId, reason, e);
+      LOG.error("Copy {} could not be deleted ({}): it keeps {}", copyId, reason, kept, e);
       getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
     } finally {
       systemProvider.close();
