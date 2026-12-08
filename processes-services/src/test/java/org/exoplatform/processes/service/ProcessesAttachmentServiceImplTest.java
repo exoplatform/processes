@@ -1228,6 +1228,25 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A copy made from a drive whose name extends the destination drive's, from
+   * space hr2 into space hr, comes from another drive and takes the arrival:
+   * the drive is compared by path segment. Mutation: compare the source path
+   * with the drive root as a plain prefix and the copy keeps its source's
+   * access lists, so this test fails.
+   */
+  @Test
+  public void aCopyFromADriveWhoseNameExtendsTheDestinationDriveArrives() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", SPACE_DRIVE + "2/Documents/report.docx");
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
+
+    List<Attachment> attachments = copyToTheRequest("pick");
+
+    verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space);
+    assertEquals(Collections.singletonList(COPY_ID), ids(attachments));
+    verify(copy.arrivalCopy, never()).remove();
+  }
+
+  /**
    * A copy whose arrival fails on any node is deleted by its id through a
    * session of its own, and the attachment stays its source document, linked
    * to the request as for a copy that fails: the platform's session never
