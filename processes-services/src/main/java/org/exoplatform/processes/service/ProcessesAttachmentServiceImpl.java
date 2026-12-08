@@ -11,6 +11,11 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -87,6 +92,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   private static final String          GROUP_ID_PARAMETER   = "${groupId}";
 
+  private static final String          NOT_A_DOCUMENT       = "attachment_is_not_a_document";
+
   private static DateTimeFormatter     formatter            = DateTimeFormatter.ofPattern("yyyyMMdd");
 
   public ProcessesAttachmentServiceImpl(AttachmentService attachmentService,
@@ -158,7 +165,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                              Long projectId) {
     Map<String, String[]> permissions = new HashMap<>();
     Map<Integer, Attachment> updatedAttachments = new HashMap<>();
-    String currentUser = ConversationState.getCurrent().getIdentity().getUserId();
+    Identity actingIdentity = ConversationState.getCurrent().getIdentity();
+    String currentUser = actingIdentity.getUserId();
     permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
     permissions.put(GROUP_PROCESSES, PermissionType.ALL);
     permissions.put(currentUser, PermissionType.ALL);
@@ -220,7 +228,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           destEntityNode.addNode(String.valueOf(destEntityId), NodetypeConstant.NT_FOLDER);
         }
         String newPath = destEntityType.concat("/").concat(String.valueOf(destEntityId));
-        Node attachmentNode = session.getNodeByUUID(attachmentId);
+        // An attachment's id is a node identifier: a shortcut isn't referenceable and has no UUID
+        Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
+        if (!isDocument(attachmentNode)) {
+          // A folder would be moved or copied with everything below it, nodes its sender can't read included
+          LOG.warn("Attachment {} is neither a file nor a shortcut: it is neither moved nor copied", attachmentId);
+          return;
+        }
         Node destNode = Utils.getParentFolderNode(session,
                                                   this.manageDriveService,
                                                   this.nodeHierarchyCreator,
@@ -249,11 +263,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         } else {
           session.save();
           Workspace workspace = session.getWorkspace();
-          workspace.copy(attachmentNode.getPath(), destPath);
+          String sourcePath = attachmentNode.getPath();
+          workspace.copy(sourcePath, destPath);
+          // Before this session reads the copy, so that its own writes start from the list the arrival left
+          if (!arriveOrDeleteCopy(workspace.getName(), attachmentId, sourcePath, destPath, actingIdentity)) {
+            // The attachment stays its source document, as for a copy that fails
+            return;
+          }
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           processDocument(copyNode, currentUser);
-          Attachment copyAttachment = attachmentService.getAttachmentById(copyNode.getUUID());
+          Attachment copyAttachment = attachmentService.getAttachmentById(((ExtendedNode) copyNode).getIdentifier());
           updatedAttachments.put(index, copyAttachment);
         }
       } catch (Exception e) {
@@ -411,14 +431,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * Keeps an attachment whose id is in {@code copiedIds}, marked to be copied,
    * then one in the entity's folder in the process space's drive, or for a
    * draft in its folder at the root of the drive of any existing space, marked
-   * to be moved, and any other one only when the user's own session reads it:
-   * one the user may remove is marked to be moved, unless picked from a drive,
-   * and every other one to be copied. The platform's session moves or copies
-   * them afterwards, so the user's rights are checked here, before anything is
-   * written.
+   * to be moved, and any other one only when the user's own session reads it
+   * and it is a document, a file or a shortcut: one the user may remove is
+   * marked to be moved, unless picked from a drive, and every other one to be
+   * copied. The platform's session moves or copies them afterwards, so the
+   * user's rights are checked here, before anything is written.
    *
    * @param copiedIds ids kept without the user's read check, and marked to be
    *          copied
+   * @throws IllegalArgumentException when the user reads an attachment that
+   *           is not a document, a folder for instance, which the platform's
+   *           session would move or copy with every node below it
    */
   private List<Attachment> selectAttachments(long userId,
                                              List<Attachment> attachments,
@@ -452,6 +475,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node node = getReadableNode(userSession, attachmentId);
           if (node == null) {
             throw new IllegalAccessException("User " + userId + " can't read the attachment " + attachmentId);
+          }
+          if (!isDocument(node)) {
+            throw new IllegalArgumentException(NOT_A_DOCUMENT);
           }
           attachment.setEXoDrive(drivePickIds.contains(attachmentId) || !PermissionUtil.canRemoveNode(node));
           selected.add(attachment);
@@ -490,6 +516,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       throw new IllegalAccessException("User " + userId + " isn't the current user");
     }
     return Utils.getUserSessionProvider(repositoryService, aclIdentity);
+  }
+
+  /**
+   * @return true for a file or a shortcut, the nodes an attachment names
+   */
+  private boolean isDocument(Node node) throws RepositoryException {
+    return node.isNodeType(NodetypeConstant.NT_FILE) || node.isNodeType(NodetypeConstant.EXO_SYMLINK);
   }
 
   /**
@@ -627,6 +660,140 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         && node.getPrimaryNodeType().isNodeType(NodetypeConstant.NT_FOLDER);
   }
 
+  /**
+   * Gives a copy that arrives in a space's drive from outside that drive the
+   * space's access, through ecms' arrival helper: the creator's entries are
+   * removed but for what the folder the copy lies in names them for, and that
+   * folder's entries are merged. A copy keeps the access lists it was copied
+   * with: its source's own list when the source holds one, its folder's when it
+   * holds none. A copy whose source the acting user cannot read takes no
+   * arrival, whose folder's entries would give that user and the space a
+   * document they cannot read at its source: the copy is kept with the lists it
+   * was copied with. It runs once the copy has committed, through system
+   * sessions of its own, the source read with the acting user's session. When
+   * the arrival fails on any node, or whether the copy arrives in a space cannot
+   * be read, the copy is deleted by its id; a copy whose deletion fails is
+   * recorded for the retry, keeping what the arrival left, or the lists it was
+   * copied with when its space could not be read; a copy whose id cannot be
+   * read is left as it is, with the lists it was copied with, logged.
+   *
+   * @param workspace the copy's workspace
+   * @param attachmentId the identifier of the node the copy was made from
+   * @param sourcePath the path the copy was made from
+   * @param copyPath the copy's path
+   * @param actingIdentity the user the copy is made for
+   * @return true when the copy is kept as the attachment, false when it was
+   *         not given the space's access
+   */
+  private boolean arriveOrDeleteCopy(String workspace,
+                                     String attachmentId,
+                                     String sourcePath,
+                                     String copyPath,
+                                     Identity actingIdentity) {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    String drive = guard.getDriveRootOf(copyPath);
+    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return true;
+    }
+    DocumentArrival arrival = getDocumentArrival();
+    String copyId = null;
+    String folderId = null;
+    boolean sourceReadable;
+    Space space;
+    SessionProvider systemProvider = createSystemProvider();
+    SessionProvider userProvider = Utils.getUserSessionProvider(repositoryService, actingIdentity);
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      Node copy = (Node) systemSession.getItem(copyPath);
+      copyId = ((ExtendedNode) copy).getIdentifier();
+      Node folder = copy.getParent();
+      folderId = ((ExtendedNode) folder).getIdentifier();
+      Session userSession = userProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      sourceReadable = getReadableNode(userSession, attachmentId) != null;
+      space = sourceReadable ? arrival.getArrivalSpace(sourcePath, folder) : null;
+    } catch (Exception e) {
+      if (copyId == null) {
+        LOG.error("Copy at {} not identified: whether it arrives in a space could not be read, it keeps the access lists it was copied with",
+                  copyPath,
+                  e);
+      } else {
+        LOG.error("Copy {} at {}: whether it arrives in a space could not be read", copyId, copyPath, e);
+        deleteCopy(workspace,
+                   copyId,
+                   drive,
+                   folderId,
+                   "whether it arrives in a space could not be read",
+                   "the access lists it was copied with");
+      }
+      return false;
+    } finally {
+      systemProvider.close();
+      userProvider.close();
+    }
+    if (!sourceReadable) {
+      LOG.info("Copy {} at {} takes no arrival: {} can't read its source {}, it keeps the access lists it was copied with",
+               copyId,
+               copyPath,
+               actingIdentity.getUserId(),
+               attachmentId);
+      return true;
+    }
+    if (space == null) {
+      return true;
+    }
+    ArrivalOutcome outcome = arrival.arrive(workspace, copyId, space);
+    if (outcome.isComplete()) {
+      return true;
+    }
+    deleteCopy(workspace,
+               copyId,
+               drive,
+               folderId,
+               "its arrival in space " + space.getId() + " failed on nodes " + outcome.getFailedNodeIds() + ", undoing "
+                   + outcome.getRemovals() + " creator entry removals",
+               "what its arrival left");
+    return false;
+  }
+
+  /**
+   * Deletes a copy by its id through a system session of its own; a copy
+   * whose deletion fails is recorded for the retry.
+   *
+   * @param reason why the copy is deleted, for the log
+   * @param kept the access lists the copy keeps when its deletion fails, for
+   *          the log
+   */
+  private void deleteCopy(String workspace, String copyId, String drive, String folderId, String reason, String kept) {
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      ((ExtendedSession) systemSession).getNodeByIdentifier(copyId).remove();
+      systemSession.save();
+      LOG.error("Copy {} deleted, the attachment staying its source document: {}", copyId, reason);
+    } catch (Exception e) {
+      LOG.error("Copy {} could not be deleted ({}): it keeps {}", copyId, reason, kept, e);
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  protected DocumentArrival getDocumentArrival() {
+    return DocumentArrival.getInstance();
+  }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+    return ArrivalFailureRecorder.getInstance();
+  }
+
+  protected SessionProvider createSystemProvider() {
+    return SessionProvider.createSystemProvider();
+  }
+
   private void processDocument(Node node, String currentUser) {
     try {
       org.exoplatform.social.core.identity.model.Identity identity =
@@ -643,8 +810,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       String newName = pointIndex != -1 ? name.substring(0, pointIndex).concat(newNameSuffix) : name.concat(newNameSuffix);
       if (name.endsWith(DOCXF_EXTENSION)) {
         newName = newName.concat(OFORM_EXTENSION);
-        Node content = node.getNode(NodetypeConstant.JCR_CONTENT);
-        content.setProperty(NodetypeConstant.JCR_MIME_TYPE, DOC_OFORM_MIMETYPE);
+        // A shortcut's link node holds no content of its own
+        if (node.hasNode(NodetypeConstant.JCR_CONTENT)) {
+          Node content = node.getNode(NodetypeConstant.JCR_CONTENT);
+          content.setProperty(NodetypeConstant.JCR_MIME_TYPE, DOC_OFORM_MIMETYPE);
+        }
       } else {
         newName = newName.concat(extension);
       }
