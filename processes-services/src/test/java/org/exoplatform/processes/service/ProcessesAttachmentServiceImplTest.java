@@ -1362,6 +1362,25 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A copy whose space cannot be read and whose deletion fails too is
+   * recorded for the retry, with its drive, its folder, no list, and the
+   * requester and the source's path, from which the retry decides again; the
+   * attachment stays its source document. Mutation: record it without its
+   * origin, or with another one, and this test fails.
+   */
+  @Test
+  public void anUndecidedCopyWhoseDeletionFailsIsRecordedWithItsOrigin() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/report.docx");
+    when(documentArrival.getArrivalSpace(copy.sourcePath, copy.arrivalFolder)).thenThrow(new RepositoryException("space"));
+    doThrow(new RepositoryException("locked")).when(copy.arrivalSession).save();
+
+    List<Attachment> attachments = copyToTheRequest("pick");
+
+    verify(arrivalFailureRecorder).record(ArrivalFailureRecord.arrival(COPY_ID, WORKSPACE, SPACE_DRIVE, TASK_FOLDER_ID, null, origin(copy)));
+    assertEquals(Collections.singletonList("pick"), ids(attachments));
+  }
+
+  /**
    * A copied shortcut named as a PDF is renamed like a copied file: its link
    * node holds no content whose type the copy sets. A copied PDF file gets the
    * form's type. Mutation: read the content whatever the node, or never, and
