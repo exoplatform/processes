@@ -77,8 +77,9 @@ public interface ProcessesAttachmentService {
      * {@code workdraft/<draftId>} at the root of the drive of an existing
      * space, where the processes place the draft's copies of the process
      * attachments, is kept and moved.
-     * Any other one must be readable by the user, and is moved only when the
-     * user may remove it and didn't pick it from a drive, otherwise copied.
+     * Any other one must be readable by the user and a document, a file or a
+     * shortcut, and is moved only when the user may remove it and didn't pick
+     * it from a drive, otherwise copied.
      * Nothing is written.
      *
      * @param userId identity id of the user creating the request, the current
@@ -93,6 +94,8 @@ public interface ProcessesAttachmentService {
      * @throws IllegalAccessException when the user can't read one of the
      *           draft's attachments the process doesn't hold, or isn't the
      *           current user while the draft has one
+     * @throws IllegalArgumentException when one of those the user reads is not
+     *           a document, a folder for instance
      */
     List<Attachment> selectRequestAttachments(long userId,
                                               long draftId,
@@ -103,8 +106,9 @@ public interface ProcessesAttachmentService {
     /**
      * Selects, among the attachments sent for a process, the ones to link to
      * it. An attachment the processes placed in the process folder is kept;
-     * any other one must be readable by the user, and is moved only when the
-     * user may remove it and didn't pick it from a drive, otherwise copied. On
+     * any other one must be readable by the user and a document, a file or a
+     * shortcut, and is moved only when the user may remove it and didn't pick
+     * it from a drive, otherwise copied. On
      * an update, an attachment the process's attachment list already holds is
      * left as it is, whatever the user's rights on it: it is neither linked
      * again, nor moved, nor copied. A linked attachment that list leaves out,
@@ -123,6 +127,8 @@ public interface ProcessesAttachmentService {
      * @throws IllegalAccessException when the user can't read an attachment
      *           the process's attachment list doesn't hold, or isn't the current
      *           user while such an attachment is sent
+     * @throws IllegalArgumentException when such an attachment the user reads
+     *           is not a document, a folder for instance
      */
     Attachment[] selectProcessAttachments(long userId,
                                           long workflowId,
