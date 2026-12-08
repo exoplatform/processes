@@ -13,6 +13,7 @@ import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -266,7 +267,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           String sourcePath = attachmentNode.getPath();
           workspace.copy(sourcePath, destPath);
           // Before this session reads the copy, so that its own writes start from the list the arrival left
-          if (!arriveOrDeleteCopy(workspace.getName(), attachmentId, sourcePath, destPath, actingIdentity)) {
+          if (!arriveOrDeleteCopy(workspace.getName(), sourcePath, destPath, actingIdentity)) {
             // The attachment stays its source document, as for a copy that fails
             return;
           }
@@ -664,53 +665,47 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * Gives a copy that arrives in a space's drive from outside that drive the
    * space's access, through ecms' arrival helper: the creator's entries are
    * removed but for what the folder the copy lies in names them for, and that
-   * folder's entries are merged. A copy keeps the access lists it was copied
-   * with: its source's own list when the source holds one, its folder's when it
-   * holds none. A copy whose source the acting user cannot read takes no
-   * arrival, whose folder's entries would give that user and the space a
-   * document they cannot read at its source: the copy is kept with the lists it
-   * was copied with. It runs once the copy has committed, through system
-   * sessions of its own, the source read with the acting user's session. When
-   * the arrival fails on any node, or whether the copy arrives in a space cannot
-   * be read, the copy is deleted by its id; a copy whose deletion fails is
-   * recorded for the retry, keeping what the arrival left, or the lists it was
-   * copied with when its space could not be read; a copy whose id cannot be
-   * read is left as it is, with the lists it was copied with, logged.
+   * folder's entries are merged, only when the acting user could read the
+   * copy's source where it lies: a copy of a source they could not read keeps
+   * the access lists it was copied with, its creator's entries removed, and
+   * takes none of the folder's, which would give that user and the space a
+   * document they cannot read at its source. A copy keeps the access lists it
+   * was copied with: its source's own list when the source holds one, its
+   * folder's when it holds none. It runs once the copy has committed, through
+   * system sessions of its own. When the arrival fails on any node, or whether
+   * the copy arrives in a space cannot be read, the copy is deleted by its id;
+   * a copy whose deletion fails is recorded for the retry, with the acting
+   * user and the source's path, keeping what the arrival left, or the lists
+   * it was copied with when its space could not be read; a copy whose id
+   * cannot be read is left as it is, with the lists it was copied with,
+   * logged.
    *
    * @param workspace the copy's workspace
-   * @param attachmentId the identifier of the node the copy was made from
    * @param sourcePath the path the copy was made from
    * @param copyPath the copy's path
    * @param actingIdentity the user the copy is made for
    * @return true when the copy is kept as the attachment, false when it was
    *         not given the space's access
    */
-  private boolean arriveOrDeleteCopy(String workspace,
-                                     String attachmentId,
-                                     String sourcePath,
-                                     String copyPath,
-                                     Identity actingIdentity) {
+  private boolean arriveOrDeleteCopy(String workspace, String sourcePath, String copyPath, Identity actingIdentity) {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     String drive = guard.getDriveRootOf(copyPath);
     if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
       return true;
     }
     DocumentArrival arrival = getDocumentArrival();
+    ArrivalOrigin origin = ArrivalOrigin.of(actingIdentity, workspace, sourcePath);
     String copyId = null;
     String folderId = null;
-    boolean sourceReadable;
     Space space;
     SessionProvider systemProvider = createSystemProvider();
-    SessionProvider userProvider = Utils.getUserSessionProvider(repositoryService, actingIdentity);
     try {
       Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
       Node copy = (Node) systemSession.getItem(copyPath);
       copyId = ((ExtendedNode) copy).getIdentifier();
       Node folder = copy.getParent();
       folderId = ((ExtendedNode) folder).getIdentifier();
-      Session userSession = userProvider.getSession(workspace, repositoryService.getCurrentRepository());
-      sourceReadable = getReadableNode(userSession, attachmentId) != null;
-      space = sourceReadable ? arrival.getArrivalSpace(sourcePath, folder) : null;
+      space = arrival.getArrivalSpace(sourcePath, folder);
     } catch (Exception e) {
       if (copyId == null) {
         LOG.error("Copy at {} not identified: whether it arrives in a space could not be read, it keeps the access lists it was copied with",
@@ -722,26 +717,18 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                    copyId,
                    drive,
                    folderId,
+                   origin,
                    "whether it arrives in a space could not be read",
                    "the access lists it was copied with");
       }
       return false;
     } finally {
       systemProvider.close();
-      userProvider.close();
-    }
-    if (!sourceReadable) {
-      LOG.info("Copy {} at {} takes no arrival: {} can't read its source {}, it keeps the access lists it was copied with",
-               copyId,
-               copyPath,
-               actingIdentity.getUserId(),
-               attachmentId);
-      return true;
     }
     if (space == null) {
       return true;
     }
-    ArrivalOutcome outcome = arrival.arrive(workspace, copyId, space);
+    ArrivalOutcome outcome = arrival.arrive(workspace, copyId, space, origin);
     if (outcome.isComplete()) {
       return true;
     }
@@ -749,6 +736,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                copyId,
                drive,
                folderId,
+               origin,
                "its arrival in space " + space.getId() + " failed on nodes " + outcome.getFailedNodeIds() + ", undoing "
                    + outcome.getRemovals() + " creator entry removals",
                "what its arrival left");
@@ -757,13 +745,21 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   /**
    * Deletes a copy by its id through a system session of its own; a copy
-   * whose deletion fails is recorded for the retry.
+   * whose deletion fails is recorded for the retry, with its origin.
    *
+   * @param origin the acting user and the source's path, which the retry
+   *          decides from again
    * @param reason why the copy is deleted, for the log
    * @param kept the access lists the copy keeps when its deletion fails, for
    *          the log
    */
-  private void deleteCopy(String workspace, String copyId, String drive, String folderId, String reason, String kept) {
+  private void deleteCopy(String workspace,
+                          String copyId,
+                          String drive,
+                          String folderId,
+                          ArrivalOrigin origin,
+                          String reason,
+                          String kept) {
     SessionProvider systemProvider = createSystemProvider();
     try {
       Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
@@ -772,7 +768,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       LOG.error("Copy {} deleted, the attachment staying its source document: {}", copyId, reason);
     } catch (Exception e) {
       LOG.error("Copy {} could not be deleted ({}): it keeps {}", copyId, reason, kept, e);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
     } finally {
       systemProvider.close();
     }
