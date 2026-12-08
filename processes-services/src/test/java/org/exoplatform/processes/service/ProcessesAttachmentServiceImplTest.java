@@ -172,6 +172,8 @@ public class ProcessesAttachmentServiceImplTest {
 
   private ExtendedSession            requesterSession;
 
+  private SessionProvider            requesterSessionProvider;
+
   @AfterClass
   public static void afterRunBare() throws Exception { // NOSONAR
     COMMONS_UTILS.close();
@@ -802,8 +804,9 @@ public class ProcessesAttachmentServiceImplTest {
    * shortcut as its link node into the request's folder, as any process
    * attachment: the platform's session reads it by its identifier, since a
    * shortcut isn't referenceable and has no UUID, and the request is linked to
-   * the copy, read back by its identifier too. The selection goes through the
-   * copy to the request as the request storage passes it. Mutation: read the
+   * the copy, read back by its identifier too. The requester can't read the
+   * editor's shortcut, so the copy takes no arrival. The selection goes through
+   * the copy to the request as the request storage passes it. Mutation: read the
    * attachment or the copy by UUID and the shortcut is left, the request
    * linked to it; drop the process attachment's exemption and this test fails
    * on the requester's read check.
@@ -815,7 +818,6 @@ public class ProcessesAttachmentServiceImplTest {
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
     when(copy.sessionCopy.getUUID()).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
     when(requesterSession.getNodeByIdentifier("shortcut")).thenThrow(new AccessDeniedException("no read"));
-    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space)).thenReturn(new ArrivalOutcome());
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("shortcut"));
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shortcut"));
 
@@ -836,6 +838,7 @@ public class ProcessesAttachmentServiceImplTest {
     verify(copy.workspace, never()).move(nullable(String.class), nullable(String.class));
     verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", COPY_ID);
     verify(attachmentService, never()).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", "shortcut");
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class));
   }
 
   /**
@@ -1207,6 +1210,31 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A copy of a document its process links that the requester cannot read, an
+   * editor's personal document for instance, takes no arrival: the request
+   * folder's entries would give the requester and the space a document they
+   * cannot read at its source. The copy is kept as the attachment with the
+   * access lists it was copied with; the requester's session is closed.
+   * Mutation: drop
+   * the requester's read, or read the source with the platform's session, and
+   * the arrival runs; delete the copy or let the attachment stay its source,
+   * or leave the requester's session open, and this test fails.
+   */
+  @Test
+  public void aCopyOfADocumentTheRequesterCantReadTakesNoArrival() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", "/Users/e___/editor/Private/Documents/report.docx");
+    when(requesterSession.getNodeByIdentifier("pick")).thenThrow(new AccessDeniedException("no read"));
+
+    List<Attachment> attachments = copyToTheRequest("pick");
+
+    verify(documentArrival, never()).getArrivalSpace(nullable(String.class), nullable(Node.class));
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class));
+    assertEquals(Collections.singletonList(COPY_ID), ids(attachments));
+    verify(copy.arrivalCopy, never()).remove();
+    verify(requesterSessionProvider).close();
+  }
+
+  /**
    * A copy made from the same space's drive, a process's own attachment for
    * instance, and a copy outside every space drive, made for a process with no
    * space, take no arrival: neither opens a session for it. Mutation: drop
@@ -1231,8 +1259,8 @@ public class ProcessesAttachmentServiceImplTest {
    * A copy made from a drive whose name extends the destination drive's, from
    * space hr2 into space hr, comes from another drive and takes the arrival:
    * the drive is compared by path segment. Mutation: compare the source path
-   * with the drive root as a plain prefix and the copy keeps its source's
-   * access lists, so this test fails.
+   * with the drive root as a plain prefix and the copy takes no arrival, so
+   * this test fails.
    */
   @Test
   public void aCopyFromADriveWhoseNameExtendsTheDestinationDriveArrives() throws Exception {
@@ -1428,9 +1456,9 @@ public class ProcessesAttachmentServiceImplTest {
   /**
    * Sets the repository side of a copy into the request's folder in the
    * process space's drive, after which {@link #copyToTheRequest} copies the
-   * attachment: the source node the platform's session reads by its id, the
-   * copy that session reads at its path, the copy and its folder the arrival's
-   * own session reads, and a space the helper resolves.
+   * attachment: the source node the platform's session and the requester's
+   * read by its id, the copy that session reads at its path, the copy and its
+   * folder the arrival's own session reads, and a space the helper resolves.
    */
   private CopyFixture copyIntoTheRequestFolder(String id, String sourcePath) throws Exception {
     mockRequesterSessions();
@@ -1448,6 +1476,7 @@ public class ProcessesAttachmentServiceImplTest {
     Node sourceFolder = pathNode(sourcePath.substring(0, sourcePath.lastIndexOf('/')));
     when(source.getParent()).thenReturn(sourceFolder);
     when(systemSession.getNodeByIdentifier(id)).thenReturn(source);
+    when(requesterSession.getNodeByIdentifier(id)).thenReturn(source);
     copy.sessionCopy = mock(ExtendedNode.class);
     when(copy.sessionCopy.getName()).thenReturn(name);
     when(copy.sessionCopy.getIdentifier()).thenReturn(COPY_ID);
@@ -1528,7 +1557,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(requesterState.getIdentity()).thenReturn(requesterAclIdentity);
     CONVERSATION_STATE.when(ConversationState::getCurrent).thenReturn(requesterState);
     requesterSession = mock(ExtendedSession.class);
-    SessionProvider requesterSessionProvider = mock(SessionProvider.class);
+    requesterSessionProvider = mock(SessionProvider.class);
     ManageableRepository repository = mock(ManageableRepository.class);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
     UTILS.when(() -> Utils.getCurrentWorkspace(repositoryService)).thenReturn(WORKSPACE);

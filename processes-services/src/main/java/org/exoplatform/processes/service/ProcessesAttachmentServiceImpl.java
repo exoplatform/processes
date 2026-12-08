@@ -165,7 +165,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                              Long projectId) {
     Map<String, String[]> permissions = new HashMap<>();
     Map<Integer, Attachment> updatedAttachments = new HashMap<>();
-    String currentUser = ConversationState.getCurrent().getIdentity().getUserId();
+    Identity actingIdentity = ConversationState.getCurrent().getIdentity();
+    String currentUser = actingIdentity.getUserId();
     permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
     permissions.put(GROUP_PROCESSES, PermissionType.ALL);
     permissions.put(currentUser, PermissionType.ALL);
@@ -265,7 +266,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           String sourcePath = attachmentNode.getPath();
           workspace.copy(sourcePath, destPath);
           // Before this session reads the copy, so that its own writes start from the list the arrival left
-          if (!arriveOrDeleteCopy(workspace.getName(), sourcePath, destPath)) {
+          if (!arriveOrDeleteCopy(workspace.getName(), attachmentId, sourcePath, destPath, actingIdentity)) {
             // The attachment stays its source document, as for a copy that fails
             return;
           }
@@ -663,21 +664,32 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * Gives a copy that arrives in a space's drive from outside that drive the
    * space's access, through ecms' arrival helper: the creator's entries are
    * removed but for what the folder the copy lies in names them for, and that
-   * folder's entries are merged. It runs once the copy has committed, through
-   * system sessions of its own. When the arrival fails on any node, or whether
-   * the copy arrives in a space cannot be read, the copy is deleted by its id;
-   * a copy whose deletion fails is recorded for the retry, keeping what the
-   * arrival left, or its source's access lists when its space could not be
-   * read; a copy whose id cannot be read is left as it is, with its source's
-   * access lists, logged.
+   * folder's entries are merged. A copy keeps the access lists it was copied
+   * with: its source's own list when the source holds one, its folder's when it
+   * holds none. A copy whose source the acting user cannot read takes no
+   * arrival, whose folder's entries would give that user and the space a
+   * document they cannot read at its source: the copy is kept with the lists it
+   * was copied with. It runs once the copy has committed, through system
+   * sessions of its own, the source read with the acting user's session. When
+   * the arrival fails on any node, or whether the copy arrives in a space cannot
+   * be read, the copy is deleted by its id; a copy whose deletion fails is
+   * recorded for the retry, keeping what the arrival left, or the lists it was
+   * copied with when its space could not be read; a copy whose id cannot be
+   * read is left as it is, with the lists it was copied with, logged.
    *
    * @param workspace the copy's workspace
+   * @param attachmentId the identifier of the node the copy was made from
    * @param sourcePath the path the copy was made from
    * @param copyPath the copy's path
+   * @param actingIdentity the user the copy is made for
    * @return true when the copy is kept as the attachment, false when it was
    *         not given the space's access
    */
-  private boolean arriveOrDeleteCopy(String workspace, String sourcePath, String copyPath) {
+  private boolean arriveOrDeleteCopy(String workspace,
+                                     String attachmentId,
+                                     String sourcePath,
+                                     String copyPath,
+                                     Identity actingIdentity) {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     String drive = guard.getDriveRootOf(copyPath);
     if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
@@ -686,18 +698,22 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     DocumentArrival arrival = getDocumentArrival();
     String copyId = null;
     String folderId = null;
+    boolean sourceReadable;
     Space space;
     SessionProvider systemProvider = createSystemProvider();
+    SessionProvider userProvider = Utils.getUserSessionProvider(repositoryService, actingIdentity);
     try {
       Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
       Node copy = (Node) systemSession.getItem(copyPath);
       copyId = ((ExtendedNode) copy).getIdentifier();
       Node folder = copy.getParent();
       folderId = ((ExtendedNode) folder).getIdentifier();
-      space = arrival.getArrivalSpace(sourcePath, folder);
+      Session userSession = userProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      sourceReadable = getReadableNode(userSession, attachmentId) != null;
+      space = sourceReadable ? arrival.getArrivalSpace(sourcePath, folder) : null;
     } catch (Exception e) {
       if (copyId == null) {
-        LOG.error("Copy at {} not identified: whether it arrives in a space could not be read, it keeps its source's access lists",
+        LOG.error("Copy at {} not identified: whether it arrives in a space could not be read, it keeps the access lists it was copied with",
                   copyPath,
                   e);
       } else {
@@ -707,11 +723,20 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                    drive,
                    folderId,
                    "whether it arrives in a space could not be read",
-                   "its source's access lists");
+                   "the access lists it was copied with");
       }
       return false;
     } finally {
       systemProvider.close();
+      userProvider.close();
+    }
+    if (!sourceReadable) {
+      LOG.info("Copy {} at {} takes no arrival: {} can't read its source {}, it keeps the access lists it was copied with",
+               copyId,
+               copyPath,
+               actingIdentity.getUserId(),
+               attachmentId);
+      return true;
     }
     if (space == null) {
       return true;
