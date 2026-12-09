@@ -102,4 +102,12 @@
             </init-params>
         </component-plugin>
     </external-component-plugins>
+    <external-component-plugins>
+        <target-component>org.exoplatform.services.attachments.service.AttachmentService</target-component>
+        <component-plugin>
+            <name>WorkflowAttachmentACLPlugin</name>
+            <set-method>addACLPlugin</set-method>
+            <type>org.exoplatform.processes.plugin.WorkflowAttachmentACLPlugin</type>
+        </component-plugin>
+    </external-component-plugins>
 </configuration>
