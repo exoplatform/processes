@@ -200,6 +200,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     }
     final Session session = jcrSession;
     final ProjectDto project = projectDto;
+    // A process's own document, copied into a request, was linked to the process by an editor: the link checked their
+    // right to edit the process (WorkflowAttachmentACLPlugin) and their read of the document (D-42); links stored before
+    // these checks are trusted alike (ArrivalOrigin#linked)
+    final boolean linkedByEditor = copy && WORKFLOW_ENTITY_TYPE.equals(sourceEntityType);
     // The source entity folder a moved attachment left, removed once every attachment is processed
     AtomicReference<Node> sourceEntityFolder = new AtomicReference<>();
     IntStream.range(0, attachments.size()).forEach(index -> {
@@ -267,7 +271,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           String sourcePath = attachmentNode.getPath();
           workspace.copy(sourcePath, destPath);
           // Before this session reads the copy, so that its own writes start from the list the arrival left
-          if (!arriveOrDeleteCopy(workspace.getName(), sourcePath, destPath, actingIdentity)) {
+          if (!arriveOrDeleteCopy(workspace.getName(), sourcePath, destPath, actingIdentity, linkedByEditor)) {
             // The attachment stays its source document, as for a copy that fails
             return;
           }
@@ -669,7 +673,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * copy's source where it lies: a copy of a source they could not read keeps
    * the access lists it was copied with, its creator's entries removed, and
    * takes none of the folder's, which would give that user and the space a
-   * document they cannot read at its source. A copy keeps the access lists it
+   * document they cannot read at its source. A process's own document copied
+   * into a request merges whoever creates the request: the link to the process
+   * checked that its user may edit the process and could read the document
+   * (D-42), links stored before these checks being trusted alike
+   * ({@link ArrivalOrigin#linked}). A copy keeps the access lists it
    * was copied with: its source's own list when the source holds one, its
    * folder's when it holds none. It runs once the copy has committed, through
    * system sessions of its own. When the arrival fails on any node, or whether
@@ -684,17 +692,25 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @param sourcePath the path the copy was made from
    * @param copyPath the copy's path
    * @param actingIdentity the user the copy is made for
+   * @param linkedByEditor true for a process's own document copied into a
+   *          request, whose link checked an editor's right and read, links
+   *          stored before these checks being trusted alike
    * @return true when the copy is kept as the attachment, false when it was
    *         not given the space's access
    */
-  private boolean arriveOrDeleteCopy(String workspace, String sourcePath, String copyPath, Identity actingIdentity) {
+  private boolean arriveOrDeleteCopy(String workspace,
+                                     String sourcePath,
+                                     String copyPath,
+                                     Identity actingIdentity,
+                                     boolean linkedByEditor) {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     String drive = guard.getDriveRootOf(copyPath);
     if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
       return true;
     }
     DocumentArrival arrival = getDocumentArrival();
-    ArrivalOrigin origin = ArrivalOrigin.of(actingIdentity, workspace, sourcePath);
+    ArrivalOrigin origin = linkedByEditor ? ArrivalOrigin.linked(actingIdentity, workspace, sourcePath)
+                                          : ArrivalOrigin.of(actingIdentity, workspace, sourcePath);
     String copyId = null;
     String folderId = null;
     Space space;
