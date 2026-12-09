@@ -1217,9 +1217,9 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A copy of a document its process links that the requester cannot read, an
-   * editor's personal document for instance, arrives like any other, for the
-   * requester, from the source's path: ecms' arrival reads whether they could
+   * A copy into the request of a document the requester cannot read, an
+   * editor's personal document the draft holds for instance, arrives like any
+   * other, for the requester, from the source's path: ecms' arrival reads whether they could
    * read it there, and gives a copy of a source they could not read none of
    * the request folder's entries, its creator's removed. Nothing is read with
    * the requester's session here, and the copy is kept as the attachment.
@@ -1237,6 +1237,49 @@ public class ProcessesAttachmentServiceImplTest {
     verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space, origin(copy));
     verify(requesterSession, never()).getNodeByIdentifier(nullable(String.class));
     assertEquals(Collections.singletonList(COPY_ID), ids(attachments));
+    verify(copy.arrivalCopy, never()).remove();
+  }
+
+  /**
+   * A document an editor picks from a drive outside the process space, linked
+   * to the process, is copied into the process's folder for that editor (the
+   * thread's user), from the source's path, their read of it deciding the
+   * merge as for any copy: the read the link checked counts only for the copy
+   * of a process's document into a request (D-42). Mutation: the linked
+   * origin for every copy from a process, and this test fails.
+   */
+  @Test
+  public void aDocumentLinkedToTheProcessIsCopiedForItsEditorsRead() throws Exception {
+    CopyFixture copy = copyIntoTheEntityFolder("workflow", WORKFLOW_ID, "pick", PERSONAL_DOCUMENTS + "/report.docx");
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space, origin(copy))).thenReturn(new ArrivalOutcome());
+    Attachment pick = attachment("pick");
+    pick.setEXoDrive(true);
+
+    processesAttachmentService.linkAttachmentsToEntity(new Attachment[] { pick }, REQUESTER_ID, WORKFLOW_ID, "workflow", PROJECT_ID);
+
+    verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space, origin(copy));
+    verify(copy.arrivalCopy, never()).remove();
+  }
+
+  /**
+   * A process's own document copied into a new request's draft merges the
+   * request folder's entries whoever creates the request: an editor linked it
+   * to the process, and the link checked their read (D-42). Its arrival names
+   * the requester and the source's path, the read marked as checked; nothing
+   * is read with the requester's session. Mutation: the copy arriving for the
+   * requester's read alone, and this test fails.
+   */
+  @Test
+  public void aProcessDocumentCopiedIntoARequestArrivesAsLinkedByItsEditor() throws Exception {
+    CopyFixture copy = copyIntoTheEntityFolder("workdraft", DRAFT_ID, "pick", "/Users/e___/editor/Private/Documents/report.docx");
+    ArrivalOrigin linked = ArrivalOrigin.linked(requesterAclIdentity, WORKSPACE, copy.sourcePath);
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space, linked)).thenReturn(new ArrivalOutcome());
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("pick"));
+
+    processesAttachmentService.copyAttachmentsToEntity(REQUESTER_ID, WORKFLOW_ID, "workflow", DRAFT_ID, "workdraft", PROJECT_ID);
+
+    verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space, linked);
+    verify(requesterSession, never()).getNodeByIdentifier(nullable(String.class));
     verify(copy.arrivalCopy, never()).remove();
   }
 
@@ -1487,13 +1530,21 @@ public class ProcessesAttachmentServiceImplTest {
    * folder the arrival's own session reads, and a space the helper resolves.
    */
   private CopyFixture copyIntoTheRequestFolder(String id, String sourcePath) throws Exception {
+    return copyIntoTheEntityFolder("task", TASK_ID, id, sourcePath);
+  }
+
+  /**
+   * Sets the repository side of a copy into an entity's folder in the process
+   * space's drive, as {@link #copyIntoTheRequestFolder} does for the request.
+   */
+  private CopyFixture copyIntoTheEntityFolder(String entityType, long entityId, String id, String sourcePath) throws Exception {
     mockRequesterSessions();
     CopyFixture copy = new CopyFixture();
-    copy.workspace = mockEntityFolder("task", TASK_ID);
+    copy.workspace = mockEntityFolder(entityType, entityId);
     when(copy.workspace.getName()).thenReturn(WORKSPACE);
     String name = sourcePath.substring(sourcePath.lastIndexOf('/') + 1);
     copy.sourcePath = sourcePath;
-    copy.copyPath = TASK_FOLDER + "/" + name;
+    copy.copyPath = DRIVE_HOME + "/" + entityType + "/" + entityId + "/" + name;
     ExtendedNode source = mock(ExtendedNode.class);
     copy.source = source;
     when(source.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
