@@ -23,6 +23,19 @@ import org.exoplatform.social.core.identity.model.Profile;
     @TemplateConfig(pluginId = CancelRequestPlugin.ID, template = "war:/notification/templates/push/CancelRequestPlugin.gtmpl"),
     @TemplateConfig(pluginId = RequestCommentPlugin.ID, template = "war:/notification/templates/push/RequestCommentPlugin.gtmpl"),})
 public class PushTemplateProvider extends TemplateProvider {
+
+  /**
+   * The key of the {@link TemplateContext} entry naming the user a rendered
+   * notification is addressed to. The content links of the rich text a template
+   * renders show the title of their target only for that user, and a restricted
+   * label when the context names none. It holds the value of
+   * {@code MailTemplateContentTransformerService.RECIPIENT_KEY}
+   * (social-component-notification), which the transformer reads; it is a
+   * literal so that this module compiles against a social release that does
+   * not declare that constant.
+   */
+  private static final String RECIPIENT_KEY = "RECIPIENT";
+
   public PushTemplateProvider(InitParams initParams) {
     super(initParams);
     this.templateBuilders.put(PluginKey.key(CreateRequestPlugin.ID), new TemplateBuilder());
@@ -37,7 +50,7 @@ public class PushTemplateProvider extends TemplateProvider {
       NotificationInfo notificationInfo = notificationContext.getNotificationInfo();
       String pluginId = notificationInfo.getKey().getId();
       String language = getLanguage(notificationInfo);
-      TemplateContext templateContext = TemplateContext.newChannelInstance(getChannelKey(), pluginId, language);
+      TemplateContext templateContext = newTemplateContext(pluginId, notificationInfo, language);
       String requester = notificationInfo.getValueOwnerParameter(NotificationArguments.REQUEST_CREATOR.getKey());
       String processTitle = notificationInfo.getValueOwnerParameter(NotificationArguments.REQUEST_PROCESS.getKey());
 
@@ -58,5 +71,22 @@ public class PushTemplateProvider extends TemplateProvider {
       MessageInfo messageInfo = new MessageInfo();
       return messageInfo.body(body).end();
     }
+  }
+
+  /**
+   * Creates the template context of a push notification, naming the user it is
+   * addressed to so that the content links of the rich text it renders are
+   * resolved for that user.
+   *
+   * @param pluginId the id of the plugin whose template is processed
+   * @param notificationInfo the notification the message is built for
+   * @param language the language of the recipient
+   * @return a new {@link TemplateContext} on the channel of this provider naming
+   *         the notification's recipient
+   */
+  private TemplateContext newTemplateContext(String pluginId, NotificationInfo notificationInfo, String language) {
+    TemplateContext templateContext = TemplateContext.newChannelInstance(getChannelKey(), pluginId, language);
+    templateContext.put(RECIPIENT_KEY, notificationInfo.getTo());
+    return templateContext;
   }
 }
