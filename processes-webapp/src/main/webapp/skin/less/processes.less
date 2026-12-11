@@ -535,6 +535,37 @@
   }
 }
 
+// The request editor's toolbar in dark, as the rich editor's (platform-ui CKEditor/Style.less). Its icons are dark
+// images drawn for a light toolbar: inverted, their hue kept, they read on the dark surface as they do in light, at the
+// same opacities. A pressed button has no background in any state, only its border. A rule keyed on the document's
+// mode, written so it never reaches a light scope
+.processes-dark-request-editor() {
+  .ProcessesApplication .work-message {
+    .cke_bottom, .cke_top {
+      .cke_button_icon:not([data-display-mode="light"] *) {
+        filter: invert(1) hue-rotate(180deg) opacity(0.2);
+      }
+      a.cke_button_on:not([data-display-mode="light"] *) {
+        &, &:hover, &:focus, &:active {
+          background-color: transparent;
+        }
+      }
+    }
+    .cke_focus .cke_button_icon:not([data-display-mode="light"] *) {
+      filter: invert(1) hue-rotate(180deg) opacity(0.4);
+    }
+  }
+}
+
+:root[data-display-mode="dark"] {
+  .processes-dark-request-editor();
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-display-mode="auto"] {
+    .processes-dark-request-editor();
+  }
+}
+
 .processes-work-menu-icon {
   margin-bottom: 5px;
 }
