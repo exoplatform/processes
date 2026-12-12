@@ -1,0 +1,250 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License
+ * as published by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <gnu.org/licenses>.
+ */
+package org.exoplatform.processes.alert;
+
+import java.time.Clock;
+import java.time.DayOfWeek;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import org.exoplatform.processes.dao.RequestDAO;
+import org.exoplatform.processes.model.WorkFlow;
+import org.exoplatform.processes.notification.utils.NotificationUtils;
+import org.exoplatform.processes.service.ProcessesService;
+import org.exoplatform.services.listener.ListenerService;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
+import org.exoplatform.task.dao.TaskQuery;
+import org.exoplatform.task.dao.condition.PredicateCondition;
+import org.exoplatform.task.domain.Task;
+import org.exoplatform.task.dto.TaskDto;
+import org.exoplatform.task.service.TaskService;
+
+/**
+ * Tells EVA's alerts (EXO-97365) which process requests wait too long: an
+ * open request made between two weeks and two working days ago is a
+ * candidate for its assignee and each coworker, the people who decide it.
+ * Rules only, no model. The alerts belong to the AI add-on, which this one
+ * does not depend on: each candidate is handed over through the
+ * {@value #CANDIDATE_EVENT} event as a plain map. The working days are
+ * counted Monday to Friday in the server's time zone; EVA retires the alert
+ * once the request is closed.
+ */
+@Service
+public class ProcessesRequestAlertService {
+
+  /** The event EVA's alerts listen to, with a {@code Map<String, String>} as its data. */
+  public static final String CANDIDATE_EVENT = "ai.alert.candidate";
+
+  /** The kind of the alerts this service hands over. */
+  static final String        KIND            = "APPROVAL_WAITING";
+
+  /** The prefix of a request's item key. */
+  static final String        ITEM_PREFIX     = "request:";
+
+  /** The most requests read by one sweep, oldest first by the query's order. */
+  static final int           MAX_READ        = 500;
+
+  private static final Log   LOG             = ExoLogger.getLogger(ProcessesRequestAlertService.class);
+
+  @Autowired
+  private TaskService        taskService;
+
+  @Autowired
+  private ProcessesService   processesService;
+
+  @Autowired
+  private ListenerService    listenerService;
+
+  @Value("${meeds.processes.alerts.workingDays:2}")
+  private int                workingDays = 2;
+
+  @Value("${meeds.processes.alerts.lookBackDays:14}")
+  private int                lookBackDays = 14;
+
+  private Clock              clock       = Clock.systemDefaultZone();
+
+  /**
+   * Hands EVA the requests that wait too long.
+   *
+   * @return how many candidates were handed over
+   */
+  public int sweep() {
+    Instant now = clock.instant();
+    List<TaskDto> requests;
+    try {
+      requests = taskService.findTasks(openRequestsCreatedBetween(Date.from(now.minusSeconds(lookBackDays * 86_400L)),
+                                                                  Date.from(now.minusSeconds(workingDays * 86_400L))),
+                                       0,
+                                       MAX_READ);
+    } catch (Exception e) { // NOSONAR the task service declares Exception
+      LOG.warn("The process requests waiting for a decision can't be read", e);
+      return 0;
+    }
+    int candidates = 0;
+    for (TaskDto request : requests) {
+      if (request.getCreatedTime() == null || !hasWaitedWorkingDays(request.getCreatedTime().toInstant(), now)) {
+        continue;
+      }
+      Map<String, String> payload = payload(request);
+      for (String userName : deciders(request)) {
+        Map<String, String> candidate = new HashMap<>(payload);
+        candidate.put("user", userName);
+        broadcast(candidate);
+        candidates++;
+      }
+    }
+    return candidates;
+  }
+
+  /**
+   * @param from the first creation instant, included
+   * @param to the creation instant after the range, excluded
+   * @return the query of the open requests made in the range that their
+   *         requester did not archive
+   */
+  static TaskQuery openRequestsCreatedBetween(Date from, Date to) {
+    TaskQuery query = new TaskQuery();
+    query.setCompleted(false);
+    query.add(new PredicateCondition<Task>((cb, criteria, root) -> cb.and(cb.greaterThanOrEqualTo(root.<Date> get("createdTime"), from),
+                                                                         cb.lessThan(root.<Date> get("createdTime"), to),
+                                                                         RequestDAO.isRequest(cb,
+                                                                                              criteria,
+                                                                                              root.<Long> get("id"),
+                                                                                              Boolean.FALSE))));
+    return query;
+  }
+
+  /**
+   * @param since when the wait started
+   * @param now the current instant
+   * @return true when the wait has lasted the working days, Monday to Friday
+   *         in the server's time zone, a wait started on a weekend starting on
+   *         the next Monday
+   */
+  boolean hasWaitedWorkingDays(Instant since, Instant now) {
+    ZonedDateTime date = since.atZone(clock.getZone());
+    if (isDayOff(date.getDayOfWeek())) {
+      do {
+        date = date.plusDays(1);
+      } while (isDayOff(date.getDayOfWeek()));
+      date = date.toLocalDate().atStartOfDay(date.getZone());
+    }
+    int added = 0;
+    while (added < workingDays) {
+      date = date.plusDays(1);
+      if (!isDayOff(date.getDayOfWeek())) {
+        added++;
+      }
+    }
+    return !date.toInstant().isAfter(now);
+  }
+
+  /**
+   * @param day a day of the week
+   * @return true on Saturday and Sunday
+   */
+  private static boolean isDayOff(DayOfWeek day) {
+    return day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY;
+  }
+
+  /**
+   * @param request a request
+   * @return what EVA says of it, without its user
+   */
+  private Map<String, String> payload(TaskDto request) {
+    Map<String, String> payload = new HashMap<>();
+    payload.put("kind", KIND);
+    payload.put("item", ITEM_PREFIX + request.getId());
+    payload.put("state", "waiting");
+    payload.put("approvalType", "request");
+    payload.put("title", StringUtils.defaultString(request.getTitle()));
+    payload.put("processTitle", processTitle(request));
+    payload.put("waitingSince", request.getCreatedTime().toInstant().toString());
+    payload.put("link", NotificationUtils.getRequestLink(request.getId()));
+    return payload;
+  }
+
+  /**
+   * @param request a request
+   * @return the title of its process, empty when unknown
+   */
+  private String processTitle(TaskDto request) {
+    if (request.getStatus() == null || request.getStatus().getProject() == null) {
+      return "";
+    }
+    try {
+      WorkFlow workFlow = processesService.getWorkFlowByProjectId(request.getStatus().getProject().getId());
+      return workFlow == null ? "" : StringUtils.defaultString(workFlow.getTitle());
+    } catch (RuntimeException e) {
+      LOG.debug("The process of request {} can't be read", request.getId(), e);
+      return "";
+    }
+  }
+
+  /**
+   * @param request a request
+   * @return its assignee and coworkers, each once
+   */
+  static Set<String> deciders(TaskDto request) {
+    Set<String> deciders = new LinkedHashSet<>();
+    if (StringUtils.isNotBlank(request.getAssignee())) {
+      deciders.add(request.getAssignee());
+    }
+    if (request.getCoworker() != null) {
+      request.getCoworker().stream().filter(StringUtils::isNotBlank).forEach(deciders::add);
+    }
+    return deciders;
+  }
+
+  /**
+   * @param data the map EVA's alerts read
+   */
+  private void broadcast(Map<String, String> data) {
+    try {
+      listenerService.broadcast(CANDIDATE_EVENT, null, data);
+    } catch (Exception e) { // NOSONAR the listener service declares Exception
+      LOG.warn("A waiting request couldn't be handed to EVA's alerts", e);
+    }
+  }
+
+  /**
+   * @param clock the clock the sweep reads, for tests
+   */
+  void setClock(Clock clock) {
+    this.clock = clock;
+  }
+
+  /**
+   * @param workingDays how many working days a request may wait, for tests
+   */
+  void setWorkingDays(int workingDays) {
+    this.workingDays = workingDays;
+  }
+
+}

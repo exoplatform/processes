@@ -47,6 +47,7 @@ import io.meeds.spring.kernel.PortalApplicationContextInitializer;
 @SpringBootApplication(scanBasePackages = {
   ProcessesApplication.MODULE_NAME,
   ProcessesApplication.CATEGORY_MODULE,
+  ProcessesApplication.ALERT_MODULE,
   AvailableIntegration.KERNEL_MODULE,
   AvailableIntegration.WEB_MODULE,
 }, exclude = {
@@ -67,5 +68,11 @@ public class ProcessesApplication extends PortalApplicationContextInitializer {
    * categories, which registers itself with social's categories once built.
    */
   public static final String CATEGORY_MODULE = "org.exoplatform.processes.category";
+
+  /**
+   * The package of the hourly sweep that tells EVA's alerts which requests
+   * wait too long (EXO-97365).
+   */
+  public static final String ALERT_MODULE    = "org.exoplatform.processes.alert";
 
 }
