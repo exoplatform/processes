@@ -241,6 +241,34 @@ class ProcessesRequestAlertServiceTest {
   }
 
   /**
+   * A request whose task is completed has every alert on it resolved; an
+   * update that completes nothing, or completes a task that is not a request,
+   * resolves nothing. Mutants: no resolution; any update resolving; any task
+   * resolving.
+   *
+   * @throws Exception never: the services declare it
+   */
+  @Test
+  void aClosedRequestHasItsAlertsResolved() throws Exception {
+    TaskDto open = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john"));
+    TaskDto renamed = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john"));
+    TaskDto closed = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john"));
+    closed.setCompleted(true);
+
+    assertFalse(service.resolveClosed(open, renamed));
+    verify(processesService, never()).getWorkFlowByProjectId(anyLong());
+
+    when(processesService.getWorkFlowByProjectId(3L)).thenReturn(null, new WorkFlow());
+    assertFalse(service.resolveClosed(open, closed));
+    verify(listenerService, never()).broadcast(any(String.class), any(), any());
+
+    assertTrue(service.resolveClosed(open, closed));
+    verify(listenerService).broadcast(ProcessesRequestAlertService.CANDIDATE_EVENT,
+                                      null,
+                                      Map.of("kind", "APPROVAL_WAITING", "resolve", "request:7"));
+  }
+
+  /**
    * A task service that fails hands over nothing and throws nothing.
    *
    * @throws Exception never: the services declare it

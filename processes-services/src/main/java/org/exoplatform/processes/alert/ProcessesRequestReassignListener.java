@@ -30,8 +30,8 @@ import jakarta.annotation.PostConstruct;
 
 /**
  * Hands Task's task updates to {@link ProcessesRequestAlertService}, so that
- * the people who no longer decide a reassigned request lose its alert
- * (EXO-97365). Glue only: the service tells which update matters. Task
+ * the people who no longer decide a reassigned request lose its alert, and a
+ * closed request's alerts show as resolved (EXO-97365). Glue only: the service tells which update matters. Task
  * broadcasts its update synchronously, on the thread that wrote the task;
  * the service reads nothing unless a decider changed.
  */
@@ -62,13 +62,19 @@ public class ProcessesRequestReassignListener extends Listener<Object, TaskPaylo
    */
   @Override
   public void onEvent(Event<Object, TaskPayload> event) {
+    TaskPayload payload = event.getData();
+    if (payload == null) {
+      return;
+    }
     try {
-      TaskPayload payload = event.getData();
-      if (payload != null) {
-        alertService.retireFormerDeciders(payload.before(), payload.after());
-      }
+      alertService.retireFormerDeciders(payload.before(), payload.after());
     } catch (RuntimeException e) {
       LOG.warn("The alerts of a reassigned request couldn't be retired", e);
+    }
+    try {
+      alertService.resolveClosed(payload.before(), payload.after());
+    } catch (RuntimeException e) {
+      LOG.warn("The alerts of a closed request couldn't be resolved", e);
     }
   }
 

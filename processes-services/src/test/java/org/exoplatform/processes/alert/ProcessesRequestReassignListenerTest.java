@@ -50,6 +50,21 @@ class ProcessesRequestReassignListenerTest {
   private ProcessesRequestReassignListener listener;
 
   /**
+   * An update reaches both rules: a former decider's retirement and a closed
+   * request's resolution. Mutant: the resolution not called.
+   */
+  @Test
+  void anUpdateReachesBothRules() {
+    TaskDto before = new TaskDto();
+    TaskDto after = new TaskDto();
+
+    listener.onEvent(new Event<>("exo.task.taskUpdate", null, new TaskPayload(before, after)));
+
+    verify(alertService).retireFormerDeciders(before, after);
+    verify(alertService).resolveClosed(before, after);
+  }
+
+  /**
    * It listens to Task's updates once its bean is built. Mutant: the
    * registration not run at start-up.
    *
@@ -64,7 +79,8 @@ class ProcessesRequestReassignListenerTest {
 
   /**
    * An update reaches the service with the task before and after, and a
-   * failure there never reaches Task's writer. Mutant: the failure thrown.
+   * failure of one rule neither reaches Task's writer nor stops the other.
+   * Mutants: the failure thrown; the second rule skipped.
    */
   @Test
   void anUpdateReachesTheServiceAndItsFailureStaysHere() {
@@ -75,6 +91,7 @@ class ProcessesRequestReassignListenerTest {
     listener.onEvent(new Event<>("exo.task.taskUpdate", null, new TaskPayload(before, after)));
 
     verify(alertService).retireFormerDeciders(before, after);
+    verify(alertService).resolveClosed(before, after);
   }
 
 }

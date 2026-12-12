@@ -64,8 +64,9 @@ import io.meeds.social.timezone.service.UserTimeZoneService;
  * {@value #CANDIDATE_EVENT} event as a plain map. The working days are
  * counted Monday to Friday in each decider's own time zone. An alert not
  * sent yet is dropped once the request is closed; one already sent stays in
- * the user's list. Someone who no longer decides a request, once it is
- * reassigned, has its alert retired.
+ * the user's list until the request is closed, then shows as resolved.
+ * Someone who no longer decides a request, once it is reassigned, has its
+ * alert retired.
  */
 @Service
 public class ProcessesRequestAlertService {
@@ -232,6 +233,27 @@ public class ProcessesRequestAlertService {
       broadcast(retire);
     }
     return former.size();
+  }
+
+  /**
+   * Resolves every alert on a request once its task is completed, whether it
+   * was decided, cancelled or closed otherwise: one not sent yet is never
+   * sent, one sent shows as resolved and leaves the unread count. An update
+   * that completes nothing, or of a task that is not a request, does nothing.
+   *
+   * @param before the task before its update
+   * @param after the task after its update
+   * @return true when the request's alerts were resolved
+   */
+  public boolean resolveClosed(TaskDto before, TaskDto after) {
+    if (before == null || after == null || before.isCompleted() || !after.isCompleted() || !isRequest(after)) {
+      return false;
+    }
+    Map<String, String> resolve = new HashMap<>();
+    resolve.put("kind", KIND);
+    resolve.put("resolve", ITEM_PREFIX + after.getId());
+    broadcast(resolve);
+    return true;
   }
 
   /**
