@@ -33,6 +33,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import jakarta.persistence.criteria.CommonAbstractCriteria;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Predicate;
+
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.processes.notification.utils.NotificationUtils;
@@ -54,8 +59,9 @@ import org.exoplatform.task.service.TaskService;
  * Rules only, no model. The alerts belong to the AI add-on, which this one
  * does not depend on: each candidate is handed over through the
  * {@value #CANDIDATE_EVENT} event as a plain map. The working days are
- * counted Monday to Friday in the server's time zone; EVA retires the alert
- * once the request is closed.
+ * counted Monday to Friday in the server's time zone. An alert not sent yet
+ * is dropped once the request is closed; one already sent stays in the
+ * user's list.
  */
 @Service
 public class ProcessesRequestAlertService {
@@ -144,13 +150,34 @@ public class ProcessesRequestAlertService {
     TaskQuery query = new TaskQuery();
     query.setCompleted(false);
     query.setOrderBy(List.of(new OrderBy.ASC("id")));
-    query.add(new PredicateCondition<Task>((cb, criteria, root) -> cb.and(cb.greaterThanOrEqualTo(root.<Date> get("createdTime"), from),
-                                                                         cb.lessThan(root.<Date> get("createdTime"), to),
-                                                                         RequestDAO.isRequest(cb,
-                                                                                              criteria,
-                                                                                              root.<Long> get("id"),
-                                                                                              Boolean.FALSE))));
+    query.add(new PredicateCondition<Task>((cb, criteria, root) -> openRequestCreatedBetween(cb,
+                                                                                            criteria,
+                                                                                            root.<Date> get("createdTime"),
+                                                                                            root.<Long> get("id"),
+                                                                                            from,
+                                                                                            to)));
     return query;
+  }
+
+  /**
+   * @param cb the criteria builder of the query
+   * @param query the query, to create the request subquery from
+   * @param createdTime the task's creation date
+   * @param taskId the task's id
+   * @param from the first creation instant, included
+   * @param to the creation instant after the range, excluded
+   * @return the restriction to the requests made in the range that their
+   *         requester did not archive
+   */
+  static Predicate openRequestCreatedBetween(CriteriaBuilder cb,
+                                             CommonAbstractCriteria query,
+                                             Expression<Date> createdTime,
+                                             Expression<Long> taskId,
+                                             Date from,
+                                             Date to) {
+    return cb.and(cb.greaterThanOrEqualTo(createdTime, from),
+                  cb.lessThan(createdTime, to),
+                  RequestDAO.isRequest(cb, query, taskId, Boolean.FALSE));
   }
 
   /**
