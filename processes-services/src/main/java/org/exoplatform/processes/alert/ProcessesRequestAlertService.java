@@ -334,7 +334,7 @@ public class ProcessesRequestAlertService {
     payload.put("title", StringUtils.defaultString(request.getTitle()));
     payload.put("processTitle", processTitle(request));
     payload.put("waitingSince", request.getCreatedTime().toInstant().toString());
-    payload.put("link", NotificationUtils.getRequestLink(request.getId()));
+    payload.put("link", NotificationUtils.getRequestPath(request.getId()));
     return payload;
   }
 

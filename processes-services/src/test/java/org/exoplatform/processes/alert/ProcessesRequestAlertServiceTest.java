@@ -97,7 +97,7 @@ class ProcessesRequestAlertServiceTest {
     service.setClock(Clock.fixed(NOW, ZoneOffset.UTC));
     service.setWorkingDays(2);
     notificationUtils = mockStatic(NotificationUtils.class);
-    notificationUtils.when(() -> NotificationUtils.getRequestLink(anyLong()))
+    notificationUtils.when(() -> NotificationUtils.getRequestPath(anyLong()))
                      .thenAnswer(invocation -> "/tasks/taskDetail/" + invocation.getArgument(0));
   }
 
