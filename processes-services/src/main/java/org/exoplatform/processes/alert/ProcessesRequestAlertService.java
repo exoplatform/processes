@@ -19,6 +19,7 @@ package org.exoplatform.processes.alert;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Date;
@@ -52,6 +53,8 @@ import org.exoplatform.task.domain.Task;
 import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.service.TaskService;
 
+import io.meeds.social.timezone.service.UserTimeZoneService;
+
 /**
  * Tells EVA's alerts (EXO-97365) which process requests wait too long: an
  * open request made between two weeks and two working days ago is a
@@ -59,9 +62,10 @@ import org.exoplatform.task.service.TaskService;
  * Rules only, no model. The alerts belong to the AI add-on, which this one
  * does not depend on: each candidate is handed over through the
  * {@value #CANDIDATE_EVENT} event as a plain map. The working days are
- * counted Monday to Friday in the server's time zone. An alert not sent yet
- * is dropped once the request is closed; one already sent stays in the
- * user's list.
+ * counted Monday to Friday in each decider's own time zone. An alert not
+ * sent yet is dropped once the request is closed; one already sent stays in
+ * the user's list. Someone who no longer decides a request, once it is
+ * reassigned, has its alert retired.
  */
 @Service
 public class ProcessesRequestAlertService {
@@ -91,6 +95,9 @@ public class ProcessesRequestAlertService {
 
   @Autowired
   private ListenerService    listenerService;
+
+  @Autowired
+  private UserTimeZoneService userTimeZoneService;
 
   @Value("${meeds.processes.alerts.workingDays:2}")
   private int                workingDays = 2;
@@ -125,12 +132,20 @@ public class ProcessesRequestAlertService {
       return 0;
     }
     int candidates = 0;
+    Map<String, ZoneId> zones = new HashMap<>();
     for (TaskDto request : requests) {
-      if (request.getCreatedTime() == null || !hasWaitedWorkingDays(request.getCreatedTime().toInstant(), now)) {
+      if (request.getCreatedTime() == null) {
         continue;
       }
-      Map<String, String> payload = payload(request);
+      Instant since = request.getCreatedTime().toInstant();
+      Map<String, String> payload = null;
       for (String userName : deciders(request)) {
+        if (!hasWaitedWorkingDays(since, now, zones.computeIfAbsent(userName, this::zone))) {
+          continue;
+        }
+        if (payload == null) {
+          payload = payload(request);
+        }
         Map<String, String> candidate = new HashMap<>(payload);
         candidate.put("user", userName);
         broadcast(candidate);
@@ -181,14 +196,75 @@ public class ProcessesRequestAlertService {
   }
 
   /**
+   * Retires the alerts of the people who no longer decide a request once it
+   * is reassigned: the former assignee, or a coworker removed. An update that
+   * changes none of them, or of a task that is not a request, does nothing.
+   *
+   * @param before the task before its update
+   * @param after the task after its update
+   * @return how many people had their alert retired
+   */
+  public int retireFormerDeciders(TaskDto before, TaskDto after) {
+    if (before == null || after == null) {
+      return 0;
+    }
+    Set<String> former = deciders(before);
+    former.removeAll(deciders(after));
+    if (former.isEmpty() || !isRequest(after)) {
+      return 0;
+    }
+    for (String userName : former) {
+      Map<String, String> retire = new HashMap<>();
+      retire.put("kind", KIND);
+      retire.put("user", userName);
+      retire.put("scope", ITEM_PREFIX + after.getId());
+      retire.put("keep", "");
+      broadcast(retire);
+    }
+    return former.size();
+  }
+
+  /**
+   * @param task a task
+   * @return true when it is a request: a task of a process's project
+   */
+  private boolean isRequest(TaskDto task) {
+    if (task.getStatus() == null || task.getStatus().getProject() == null) {
+      return false;
+    }
+    try {
+      return processesService.getWorkFlowByProjectId(task.getStatus().getProject().getId()) != null;
+    } catch (RuntimeException e) {
+      LOG.debug("The process of task {} can't be read", task.getId(), e);
+      return false;
+    }
+  }
+
+  /**
+   * @param userName a user
+   * @return the time zone of the user's profile, the server's when none or
+   *         unreadable
+   */
+  private ZoneId zone(String userName) {
+    try {
+      String zone = userTimeZoneService.getUserTimeZone(userName);
+      return StringUtils.isBlank(zone) ? clock.getZone() : ZoneId.of(zone.trim());
+    } catch (RuntimeException e) { // NOSONAR an unknown zone is a DateTimeException, a RuntimeException
+      LOG.debug("The time zone of user {} can't be read, the server's is used", userName, e);
+      return clock.getZone();
+    }
+  }
+
+  /**
    * @param since when the wait started
    * @param now the current instant
+   * @param zone the time zone of the one who decides
    * @return true when the wait has lasted the working days, Monday to Friday
-   *         in the server's time zone, a wait started on a weekend starting on
-   *         the next Monday
+   *         in that time zone, a wait started on a weekend starting on the
+   *         next Monday
    */
-  boolean hasWaitedWorkingDays(Instant since, Instant now) {
-    ZonedDateTime date = since.atZone(clock.getZone());
+  boolean hasWaitedWorkingDays(Instant since, Instant now, ZoneId zone) {
+    ZonedDateTime date = since.atZone(zone);
     if (isDayOff(date.getDayOfWeek())) {
       do {
         date = date.plusDays(1);

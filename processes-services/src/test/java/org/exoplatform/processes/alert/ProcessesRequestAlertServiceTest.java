@@ -59,11 +59,13 @@ import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.service.TaskService;
 
 import io.meeds.common.ContainerTransactional;
+import io.meeds.social.timezone.service.UserTimeZoneService;
 
 /**
  * The requests waiting too long, handed to EVA's alerts (EXO-97365): an
- * open request made two working days ago or more, for its assignee and
- * each coworker.
+ * open request made two working days ago or more, in each one's time zone,
+ * for its assignee and each coworker; retired for whoever no longer decides
+ * it.
  */
 @ExtendWith(MockitoExtension.class)
 class ProcessesRequestAlertServiceTest {
@@ -79,6 +81,9 @@ class ProcessesRequestAlertServiceTest {
 
   @Mock
   private ListenerService                listenerService;
+
+  @Mock
+  private UserTimeZoneService            userTimeZoneService;
 
   @InjectMocks
   private ProcessesRequestAlertService   service;
@@ -109,10 +114,10 @@ class ProcessesRequestAlertServiceTest {
    */
   @Test
   void twoWorkingDaysAreCountedMondayToFriday() {
-    assertTrue(service.hasWaitedWorkingDays(Instant.parse("2027-03-05T10:00:00Z"), NOW));
-    assertFalse(service.hasWaitedWorkingDays(Instant.parse("2027-03-05T10:01:00Z"), NOW));
-    assertFalse(service.hasWaitedWorkingDays(Instant.parse("2027-03-06T10:00:00Z"), Instant.parse("2027-03-09T23:59:59Z")));
-    assertTrue(service.hasWaitedWorkingDays(Instant.parse("2027-03-06T10:00:00Z"), Instant.parse("2027-03-10T00:00:00Z")));
+    assertTrue(service.hasWaitedWorkingDays(Instant.parse("2027-03-05T10:00:00Z"), NOW, ZoneOffset.UTC));
+    assertFalse(service.hasWaitedWorkingDays(Instant.parse("2027-03-05T10:01:00Z"), NOW, ZoneOffset.UTC));
+    assertFalse(service.hasWaitedWorkingDays(Instant.parse("2027-03-06T10:00:00Z"), Instant.parse("2027-03-09T23:59:59Z"), ZoneOffset.UTC));
+    assertTrue(service.hasWaitedWorkingDays(Instant.parse("2027-03-06T10:00:00Z"), Instant.parse("2027-03-10T00:00:00Z"), ZoneOffset.UTC));
   }
 
   /**
@@ -146,6 +151,74 @@ class ProcessesRequestAlertServiceTest {
     assertEquals("Holidays", first.get("processTitle"));
     assertEquals("2027-03-05T09:00:00Z", first.get("waitingSince"));
     assertEquals("/tasks/taskDetail/7", first.get("link"));
+  }
+
+  /**
+   * The working days are counted in each decider's own time zone: a request
+   * made on Saturday 06:00 UTC has waited two working days on Wednesday
+   * 03:00 UTC for mary, in UTC, while for john, in Los Angeles, it was made
+   * on Friday 22:00 and waits until Tuesday 22:00 there. Mutant: the
+   * server's time zone used for everyone.
+   *
+   * @throws Exception never: the services declare it
+   */
+  @Test
+  void theWorkingDaysAreCountedInEachDecidersTimeZone() throws Exception {
+    service.setClock(Clock.fixed(Instant.parse("2027-03-10T03:00:00Z"), ZoneOffset.UTC));
+    TaskDto waiting = request(7L, Instant.parse("2027-03-06T06:00:00Z"), "mary", Set.of("john"));
+    when(taskService.findTasks(any(), eq(0), anyInt())).thenReturn(List.of(waiting));
+    when(userTimeZoneService.getUserTimeZone("mary")).thenReturn("UTC");
+    when(userTimeZoneService.getUserTimeZone("john")).thenReturn("America/Los_Angeles");
+
+    assertEquals(1, service.sweep());
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> data = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService).broadcast(eq(ProcessesRequestAlertService.CANDIDATE_EVENT), eq(null), data.capture());
+    assertEquals("mary", data.getValue().get("user"));
+  }
+
+  /**
+   * A request reassigned from mary to john retires mary's alert on it, and
+   * only hers: john, its coworker before and after, keeps his. Mutants: the
+   * former deciders not retired; the current ones retired too.
+   *
+   * @throws Exception never: the services declare it
+   */
+  @Test
+  void aReassignedRequestRetiresTheFormerAssigneesAlert() throws Exception {
+    TaskDto before = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john"));
+    TaskDto after = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "john", Set.of("john"));
+    when(processesService.getWorkFlowByProjectId(3L)).thenReturn(new WorkFlow());
+
+    assertEquals(1, service.retireFormerDeciders(before, after));
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> data = ArgumentCaptor.forClass(Map.class);
+    verify(listenerService).broadcast(eq(ProcessesRequestAlertService.CANDIDATE_EVENT), eq(null), data.capture());
+    assertEquals(Map.of("kind", "APPROVAL_WAITING", "user", "mary", "scope", "request:7", "keep", ""), data.getValue());
+  }
+
+  /**
+   * An update that changes no decider reads nothing and retires nothing, nor
+   * a reassigned task that is not a request. Mutants: every update read;
+   * any task's alert retired.
+   *
+   * @throws Exception never: the services declare it
+   */
+  @Test
+  void anUpdateKeepingTheDecidersOrOfAnotherTaskRetiresNothing() throws Exception {
+    TaskDto request = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john"));
+    TaskDto renamed = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john"));
+    renamed.setTitle("Leave, two days");
+
+    assertEquals(0, service.retireFormerDeciders(request, renamed));
+    verify(processesService, never()).getWorkFlowByProjectId(anyLong());
+
+    TaskDto reassigned = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "paul", Set.of("john"));
+    when(processesService.getWorkFlowByProjectId(3L)).thenReturn(null);
+    assertEquals(0, service.retireFormerDeciders(request, reassigned));
+    verify(listenerService, never()).broadcast(any(String.class), any(), any());
   }
 
   /**
