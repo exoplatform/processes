@@ -32,6 +32,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.List;
@@ -118,6 +119,24 @@ class ProcessesRequestAlertServiceTest {
     assertFalse(service.hasWaitedWorkingDays(Instant.parse("2027-03-05T10:01:00Z"), NOW, ZoneOffset.UTC));
     assertFalse(service.hasWaitedWorkingDays(Instant.parse("2027-03-06T10:00:00Z"), Instant.parse("2027-03-09T23:59:59Z"), ZoneOffset.UTC));
     assertTrue(service.hasWaitedWorkingDays(Instant.parse("2027-03-06T10:00:00Z"), Instant.parse("2027-03-10T00:00:00Z"), ZoneOffset.UTC));
+  }
+
+  /**
+   * Across a clock change on a working day, two working days can last 47
+   * hours: in Jerusalem, where clocks move forward on Friday 26 March 2027
+   * at 02:00, a request made on Wednesday at 10:00 has waited two working
+   * days on Friday at 10:00, and the sweep's query still reads it. Mutant:
+   * the query bounded at two full days.
+   */
+  @Test
+  void aClockChangeOnAWorkingDayIsCountedAndRead() {
+    Instant made = Instant.parse("2027-03-24T08:00:00Z");
+    Instant twoDaysLater = Instant.parse("2027-03-26T07:00:00Z");
+    ZoneId jerusalem = ZoneId.of("Asia/Jerusalem");
+
+    assertTrue(service.hasWaitedWorkingDays(made, twoDaysLater, jerusalem));
+    assertFalse(service.hasWaitedWorkingDays(made, twoDaysLater.minusSeconds(1), jerusalem));
+    assertTrue(made.isBefore(service.latestCreation(twoDaysLater).toInstant()));
   }
 
   /**

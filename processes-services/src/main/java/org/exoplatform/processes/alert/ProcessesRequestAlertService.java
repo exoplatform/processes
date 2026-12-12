@@ -114,8 +114,7 @@ public class ProcessesRequestAlertService {
    */
   public int sweep() {
     Instant now = clock.instant();
-    TaskQuery query = openRequestsCreatedBetween(Date.from(now.minusSeconds(lookBackDays * 86_400L)),
-                                                 Date.from(now.minusSeconds(workingDays * 86_400L)));
+    TaskQuery query = openRequestsCreatedBetween(Date.from(now.minusSeconds(lookBackDays * 86_400L)), latestCreation(now));
     List<TaskDto> requests = new ArrayList<>();
     try {
       for (int page = 0; page < MAX_PAGES; page++) {
@@ -153,6 +152,17 @@ public class ProcessesRequestAlertService {
       }
     }
     return candidates;
+  }
+
+  /**
+   * @param now the current instant
+   * @return the creation instant after the requests that may have waited the
+   *         working days somewhere: a day less than the working days, since a
+   *         clock change on a working day makes one of them 23 hours long in
+   *         a decider's time zone
+   */
+  Date latestCreation(Instant now) {
+    return Date.from(now.minusSeconds(Math.max(0, workingDays - 1) * 86_400L));
   }
 
   /**
