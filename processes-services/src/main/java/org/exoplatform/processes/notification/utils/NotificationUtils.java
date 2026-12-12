@@ -88,6 +88,17 @@ public class NotificationUtils {
     return stringBuilder.toString();
   }
 
+  /**
+   * @param taskId the task of a request
+   * @return the path of the request's task on the current site, with no
+   *         domain: a link followed in the page the user is on, whatever the
+   *         host they reached it by, unlike {@link #getRequestLink(Long)}
+   *         which a mail carries
+   */
+  public static String getRequestPath(Long taskId) {
+    return "/" + LinkProvider.getPortalName(null) + "/" + CommonsUtils.getCurrentPortalOwner() + "/tasks/taskDetail/" + taskId;
+  }
+
   public static String getRequestLink(Long taskId) {
     StringBuilder stringBuilder = new StringBuilder();
     String portalOwner = CommonsUtils.getCurrentPortalOwner();
