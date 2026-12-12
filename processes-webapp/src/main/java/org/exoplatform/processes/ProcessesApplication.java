@@ -49,6 +49,7 @@ import io.meeds.spring.kernel.PortalApplicationContextInitializer;
   ProcessesApplication.MODULE_NAME,
   ProcessesApplication.CATEGORY_MODULE,
   ProcessesApplication.JOB_MODULE,
+  ProcessesApplication.ALERT_MODULE,
   AvailableIntegration.KERNEL_MODULE,
   AvailableIntegration.WEB_MODULE,
 }, exclude = {
@@ -72,5 +73,11 @@ public class ProcessesApplication extends PortalApplicationContextInitializer {
 
   /** The package of the scheduled job that runs the moves of requests between task projects. */
   public static final String JOB_MODULE      = "org.exoplatform.processes.job";
+
+  /**
+   * The package of the hourly sweep that tells EVA's alerts which requests
+   * wait too long (EXO-97365).
+   */
+  public static final String ALERT_MODULE    = "org.exoplatform.processes.alert";
 
 }
