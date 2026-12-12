@@ -127,6 +127,7 @@ class ProcessesRequestAlertServiceTest {
     TaskDto waiting = request(7L, Instant.parse("2027-03-05T09:00:00Z"), "mary", Set.of("john", "mary"));
     TaskDto recent = request(8L, Instant.parse("2027-03-08T09:00:00Z"), "mary", Set.of());
     when(taskService.findTasks(any(), eq(0), anyInt())).thenReturn(List.of(waiting, recent));
+    // a short page ends the read
     WorkFlow holidays = new WorkFlow();
     holidays.setTitle("Holidays");
     when(processesService.getWorkFlowByProjectId(3L)).thenReturn(holidays);

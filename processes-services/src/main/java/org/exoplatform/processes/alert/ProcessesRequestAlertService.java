@@ -20,6 +20,7 @@ import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -39,6 +40,7 @@ import org.exoplatform.processes.service.ProcessesService;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.task.dao.OrderBy;
 import org.exoplatform.task.dao.TaskQuery;
 import org.exoplatform.task.dao.condition.PredicateCondition;
 import org.exoplatform.task.domain.Task;
@@ -67,8 +69,11 @@ public class ProcessesRequestAlertService {
   /** The prefix of a request's item key. */
   static final String        ITEM_PREFIX     = "request:";
 
-  /** The most requests read by one sweep, oldest first by the query's order. */
+  /** How many requests one page of a sweep reads, in the order of their ids. */
   static final int           MAX_READ        = 500;
+
+  /** How many pages one sweep reads at most. */
+  static final int           MAX_PAGES       = 10;
 
   private static final Log   LOG             = ExoLogger.getLogger(ProcessesRequestAlertService.class);
 
@@ -96,12 +101,19 @@ public class ProcessesRequestAlertService {
    */
   public int sweep() {
     Instant now = clock.instant();
-    List<TaskDto> requests;
+    TaskQuery query = openRequestsCreatedBetween(Date.from(now.minusSeconds(lookBackDays * 86_400L)),
+                                                 Date.from(now.minusSeconds(workingDays * 86_400L)));
+    List<TaskDto> requests = new ArrayList<>();
     try {
-      requests = taskService.findTasks(openRequestsCreatedBetween(Date.from(now.minusSeconds(lookBackDays * 86_400L)),
-                                                                  Date.from(now.minusSeconds(workingDays * 86_400L))),
-                                       0,
-                                       MAX_READ);
+      for (int page = 0; page < MAX_PAGES; page++) {
+        List<TaskDto> read = taskService.findTasks(query, page * MAX_READ, MAX_READ);
+        requests.addAll(read);
+        if (read.size() < MAX_READ) {
+          break;
+        } else if (page == MAX_PAGES - 1) {
+          LOG.warn("More than {} requests wait for a decision; the ones past them wait for the next sweep", MAX_PAGES * MAX_READ);
+        }
+      }
     } catch (Exception e) { // NOSONAR the task service declares Exception
       LOG.warn("The process requests waiting for a decision can't be read", e);
       return 0;
@@ -126,11 +138,12 @@ public class ProcessesRequestAlertService {
    * @param from the first creation instant, included
    * @param to the creation instant after the range, excluded
    * @return the query of the open requests made in the range that their
-   *         requester did not archive
+   *         requester did not archive, in the order of their ids
    */
   static TaskQuery openRequestsCreatedBetween(Date from, Date to) {
     TaskQuery query = new TaskQuery();
     query.setCompleted(false);
+    query.setOrderBy(List.of(new OrderBy.ASC("id")));
     query.add(new PredicateCondition<Task>((cb, criteria, root) -> cb.and(cb.greaterThanOrEqualTo(root.<Date> get("createdTime"), from),
                                                                          cb.lessThan(root.<Date> get("createdTime"), to),
                                                                          RequestDAO.isRequest(cb,
