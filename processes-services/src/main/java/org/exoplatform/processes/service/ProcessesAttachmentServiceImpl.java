@@ -7,6 +7,7 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
@@ -359,7 +360,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     }
   }
 
+  /**
+   * {@inheritDoc}
+   */
   @Override
+  @Deprecated(forRemoval = true)
   public void copyAttachmentsToEntity(Long userId,
                                       Long sourceEntityId,
                                       String sourceEntityType,
@@ -376,6 +381,75 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       moveOrCopyAttachmentsJcrNodes(attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true, projectId);
       linkFromEntityToEntity(userId, attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, false);
     }
+  }
+
+  @Override
+  public void copyAttachmentsToEntity(List<Attachment> attachments,
+                                      Long userId,
+                                      Long sourceEntityId,
+                                      String sourceEntityType,
+                                      Long destEntityId,
+                                      String destEntityType,
+                                      Long projectId) {
+    if (attachments != null && !attachments.isEmpty()) {
+      moveOrCopyAttachmentsJcrNodes(attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true, projectId);
+      linkFromEntityToEntity(userId, attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, false);
+    }
+  }
+
+  @Override
+  public List<Attachment> selectDraftAttachments(long userId,
+                                                 long workflowId,
+                                                 long projectId,
+                                                 List<SkippedAttachment> skippedAttachments) throws IllegalAccessException {
+    List<Attachment> attachments = attachmentService.getAttachmentsByEntity(userId, workflowId, WORKFLOW_ENTITY_TYPE);
+    if (attachments.isEmpty()) {
+      return attachments;
+    }
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
+                                                        repositoryService.getCurrentRepository());
+      return decideRequesterAttachments(userId, projectId, attachments, systemSession, skippedAttachments);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't check the documents of the process " + workflowId + " a draft copies", e);
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  @Override
+  public List<Attachment> checkRequestAttachments(long userId,
+                                                  long draftId,
+                                                  long projectId,
+                                                  List<Attachment> selectedAttachments,
+                                                  List<SkippedAttachment> skippedAttachments) throws IllegalAccessException {
+    if (selectedAttachments == null || selectedAttachments.isEmpty()) {
+      return selectedAttachments;
+    }
+    List<Node> skippedDraftCopies = new ArrayList<>();
+    List<Attachment> requestAttachments;
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
+                                                        repositoryService.getCurrentRepository());
+      List<SkippedAttachment> skipped = new ArrayList<>();
+      requestAttachments = decideRequesterAttachments(userId, projectId, selectedAttachments, systemSession, skipped);
+      String draftFolderPath = skipped.isEmpty() ? null : getEntityFolderPath(projectId, WORK_DRAFT_ENTITY_TYPE, draftId);
+      for (SkippedAttachment skippedAttachment : skipped) {
+        String attachmentId = skippedAttachment.getAttachmentId();
+        if (isInEntityFolder(systemSession, attachmentId, draftFolderPath, WORK_DRAFT_ENTITY_TYPE, draftId)) {
+          skippedDraftCopies.add(((ExtendedSession) systemSession).getNodeByIdentifier(attachmentId));
+        }
+      }
+      deleteSkippedDraftCopies(systemSession, skippedDraftCopies, draftId);
+      skippedAttachments.addAll(skipped);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't check the documents of the request draft " + draftId, e);
+    } finally {
+      systemProvider.close();
+    }
+    return requestAttachments;
   }
 
   @Override
@@ -575,6 +649,87 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       userSessionProvider.close();
     }
     return selected;
+  }
+
+  /**
+   * Decides the attachments a requester's draft or request takes under "Keep
+   * documents inside the space": a document of a space keeping its documents
+   * inside may go only to the drive of the process's own space, and only for
+   * a requester who is a member of that space now; for any other requester it
+   * is left out and added to {@code skippedAttachments}. The process's space
+   * and the requester's membership are read only when such a document comes.
+   *
+   * @return the attachments taken, in their order, an attachment whose node
+   *         no longer exists included, which the move or the copy logs
+   * @throws DocumentKeptInsideRefusedException when a document would leave its
+   *           space
+   * @throws IllegalAccessException when the requester isn't the current user
+   * @throws RepositoryException when a document's space can't be read
+   */
+  private List<Attachment> decideRequesterAttachments(long userId,
+                                                      long projectId,
+                                                      List<Attachment> attachments,
+                                                      Session systemSession,
+                                                      List<SkippedAttachment> skippedAttachments) throws IllegalAccessException,
+                                                                                                  RepositoryException {
+    List<Attachment> taken = new ArrayList<>();
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Map<String, Boolean> keptInsideBySpace = new HashMap<>();
+    Space processSpace = null;
+    Boolean member = null;
+    for (Attachment attachment : attachments) {
+      Node node = attachment == null || StringUtils.isBlank(attachment.getId()) ? null
+                                                                                 : getNodeOrNull(systemSession,
+                                                                                                 attachment.getId());
+      Space space = node == null ? null : getKeptInsideSpace(guard, node, keptInsideBySpace);
+      if (space == null) {
+        taken.add(attachment);
+        continue;
+      }
+      if (processSpace == null) {
+        processSpace = projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
+      }
+      if (processSpace == null || !space.getId().equals(processSpace.getId())) {
+        throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                     space.getSpaceId(),
+                                                     guard.getDocumentIdentifier(node),
+                                                     ATTACH_TO_PROCESS_ACTION);
+      }
+      if (member == null) {
+        member = spaceService.isMember(space, getActingAclIdentity(userId).getUserId());
+      }
+      if (Boolean.TRUE.equals(member)) {
+        taken.add(attachment);
+      } else {
+        skippedAttachments.add(new SkippedAttachment(attachment.getId(), space.getSpaceId(), guard.getDocumentIdentifier(node)));
+      }
+    }
+    return taken;
+  }
+
+  /**
+   * Deletes the draft's copies of process documents its requester may no
+   * longer take, rather than moving them into the request; one whose deletion
+   * fails stays in the draft's folder, in the process's space, logged.
+   */
+  private void deleteSkippedDraftCopies(Session systemSession, List<Node> draftCopies, long draftId) {
+    for (Node draftCopy : draftCopies) {
+      try {
+        draftCopy.remove();
+        systemSession.save();
+      } catch (RepositoryException e) {
+        LOG.error("A copy the requester may no longer take stays in the folder of the request draft {}", draftId, e);
+        discardChanges(systemSession);
+      }
+    }
+  }
+
+  private void discardChanges(Session session) {
+    try {
+      session.refresh(false);
+    } catch (RepositoryException e) {
+      LOG.warn("The session's pending changes could not be discarded", e);
+    }
   }
 
   /**

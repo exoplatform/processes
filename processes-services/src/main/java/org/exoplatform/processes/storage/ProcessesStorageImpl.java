@@ -532,7 +532,9 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       workEntity.setCreatedDate(new Date());
       workEntity.setCreatorId(userId);
       workEntity = workDraftDAO.create(workEntity);
-      processesAttachmentService.copyAttachmentsToEntity(userId,
+      // The process's attachments the service selected for the requester
+      processesAttachmentService.copyAttachmentsToEntity(work.getAttachments(),
+                                                         userId,
                                                          work.getWorkFlow().getId(),
                                                          WORKFLOW_ENTITY_TYPE,
                                                          workEntity.getId(),

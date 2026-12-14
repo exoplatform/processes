@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -506,10 +507,24 @@ public class ProcessesStorageImplTest {
     ENTITY_MAPPER.when(() -> EntityMapper.toEntity(work)).thenReturn(workEntity);
     when(identityManager.getIdentity(1)).thenReturn(identity);
     work.setWorkFlow(workFlow);
+    // The process's attachments the service selected for the requester: the draft copies that list
+    List<Attachment> selectedAttachments = new ArrayList<>(List.of(new Attachment()));
+    work.setAttachments(selectedAttachments);
     when(workDraftDAO.create(workEntity)).thenReturn(workEntity);
     processesStorage.saveWorkDraft(work, 1L);
-    verify(processesAttachmentService,
-           times(1)).copyAttachmentsToEntity(1L, work.getWorkFlow().getId(), "workflow", workEntity.getId(), "workdraft", 1L);
+    verify(processesAttachmentService, times(1)).copyAttachmentsToEntity(selectedAttachments,
+                                                                         1L,
+                                                                         work.getWorkFlow().getId(),
+                                                                         "workflow",
+                                                                         workEntity.getId(),
+                                                                         "workdraft",
+                                                                         1L);
+    verify(processesAttachmentService, never()).copyAttachmentsToEntity(nullable(Long.class),
+                                                                        nullable(Long.class),
+                                                                        nullable(String.class),
+                                                                        nullable(Long.class),
+                                                                        nullable(String.class),
+                                                                        nullable(Long.class));
     verify(workDraftDAO, times(1)).create(workEntity);
     work.setId(1L);
     processesStorage.saveWorkDraft(work, 1L);
