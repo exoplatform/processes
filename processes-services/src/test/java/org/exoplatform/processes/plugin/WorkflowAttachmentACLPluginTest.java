@@ -125,6 +125,17 @@ class WorkflowAttachmentACLPluginTest {
     assertEquals(1, plugins.getLength());
   }
 
+  /**
+   * A link to a process counts no platform administrators' entry as its
+   * user's read (D-45): the attachment service's link and update endpoints
+   * learn it from this answer, for the entity type workflow only. Mutant: the
+   * answer left to the base class, false.
+   */
+  @Test
+  void aLinkToAProcessCountsNoAdministratorsEntry() {
+    assertTrue(plugin.readsWithoutAdministrators());
+  }
+
   private static WorkFlow workFlow(ProcessPermission permission) {
     WorkFlow workFlow = new WorkFlow();
     workFlow.setAcl(permission);

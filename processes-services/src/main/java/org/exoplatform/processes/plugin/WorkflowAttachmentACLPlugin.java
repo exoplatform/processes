@@ -32,7 +32,9 @@ import org.exoplatform.services.log.Log;
  * user. A process that does not exist, one the user may not see, or an id
  * that is not a number grants nothing. Linking a process's document thus
  * proves an editor whose read of it the link also checks, which a request's
- * copy of it relies on (D-42).
+ * copy of it relies on (D-42). That read counts no *:/platform/administrators
+ * entry (D-45): a platform administrator attaches a document to a process only
+ * when they read it as a member or through a share, like any other editor.
  */
 public class WorkflowAttachmentACLPlugin extends AttachmentACLPlugin {
 
@@ -66,6 +68,15 @@ public class WorkflowAttachmentACLPlugin extends AttachmentACLPlugin {
   @Override
   public boolean canDetach(long identityId, String entityType, String entityId) {
     return canEdit(identityId, entityType, entityId);
+  }
+
+  /**
+   * @return true: a document is linked to a process only when its user reads
+   *         it without the platform administrators' entry
+   */
+  @Override
+  public boolean readsWithoutAdministrators() {
+    return true;
   }
 
   /**

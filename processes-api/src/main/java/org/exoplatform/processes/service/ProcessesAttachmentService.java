@@ -10,7 +10,9 @@ public interface ProcessesAttachmentService {
      * Links a list of attachments to entity, moving or copying their files
      * with the platform's rights: the caller passes only attachments selected
      * by {@link #selectProcessAttachments(long, long, long, Attachment[])}, or
-     * a document the user has just created
+     * a document the user has just created. Only the attachments whose link is
+     * stored are moved or copied; one whose link is refused, or fails, stays
+     * where it is.
      *
      * @param attachments list of attachments
      * @param userId user identity id
@@ -106,9 +108,11 @@ public interface ProcessesAttachmentService {
     /**
      * Selects, among the attachments sent for a process, the ones to link to
      * it. An attachment the processes placed in the process folder is kept;
-     * any other one must be readable by the user and a document, a file or a
-     * shortcut, and is moved only when the user may remove it and didn't pick
-     * it from a drive, otherwise copied. On
+     * any other one must be readable by the user without the platform
+     * administrators' entry, which gives access for administering, not for the
+     * process's use (a shortcut read as its own link node), and a document, a
+     * file or a shortcut, and is moved only when the user may remove it and
+     * didn't pick it from a drive, otherwise copied. On
      * an update, an attachment the process's attachment list already holds is
      * left as it is, whatever the user's rights on it: it is neither linked
      * again, nor moved, nor copied. A linked attachment that list leaves out,
@@ -125,8 +129,9 @@ public interface ProcessesAttachmentService {
      * @return the attachments to link, move or copy, a copy being marked by
      *         {@link Attachment#isEXoDrive()}
      * @throws IllegalAccessException when the user can't read an attachment
-     *           the process's attachment list doesn't hold, or isn't the current
-     *           user while such an attachment is sent
+     *           the process's attachment list doesn't hold, or reads it only
+     *           through the platform administrators' entry, or isn't the
+     *           current user while such an attachment is sent
      * @throws IllegalArgumentException when such an attachment the user reads
      *           is not a document, a folder for instance
      */
