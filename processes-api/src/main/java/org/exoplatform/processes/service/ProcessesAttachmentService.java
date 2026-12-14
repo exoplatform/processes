@@ -274,7 +274,15 @@ public interface ProcessesAttachmentService {
                                  Attachment[] selectedAttachments) throws IllegalAccessException;
 
     /**
-     * Creates a new onlyoffice document form
+     * Creates a new onlyoffice document form. For a process, the document is
+     * created in the folder the user chose then moved into the process's
+     * folder: under "Keep documents inside the space", a folder of a space
+     * keeping its documents inside takes it only when the process is in that
+     * space and its requesters are all members of it, as
+     * {@link #checkProcessAttachments(long, long, long, String, java.util.Set, Attachment[])}
+     * decides a document the process holds; otherwise the document is refused
+     * before it exists, by a {@code DocumentKeptInsideRefusedException} naming
+     * the space and the folder.
      *
      * @param userIdentityId user identity id
      * @param title document title

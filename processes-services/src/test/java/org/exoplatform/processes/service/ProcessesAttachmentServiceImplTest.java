@@ -542,6 +542,76 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A form document created for a process, then moved into the process's
+   * folder, may be created in a folder of a space keeping its documents
+   * inside only when the process is in that space and its requesters are all
+   * members of it: a process of another space, or of none, or a requester
+   * beyond the space's members refuses it before it exists, naming the
+   * folder. A folder of a space that doesn't keep them inside, or of no
+   * space, takes it anyway. Mutation: drop the check, compare another space,
+   * accept a process with no space, or skip the requester rule, and this test
+   * fails.
+   */
+  @Test
+  public void createNewFormDocumentIsRefusedInAKeptInsideFolderBeyondTheProcessSpaceOrItsMembers() throws Exception {
+    Space hr = space("3", SPACE_GROUP);
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setProjectId(PROJECT_ID);
+    workFlow.setAcl(new ProcessPermission(true, true, false, false));
+    workFlow.setManager(Collections.singleton(SPACE_GROUP));
+    ProcessesService processesService = mock(ProcessesService.class);
+    COMMONS_UTILS.when(() -> CommonsUtils.getService(ProcessesService.class)).thenReturn(processesService);
+    when(processesService.getWorkFlow(WORKFLOW_ID, REQUESTER_ID)).thenReturn(workFlow);
+    when(attachmentService.createNewDocument(any(), any(), any(), any(), any())).thenReturn(attachment("created"));
+    when(attachmentService.linkAttachmentToEntity(anyLong(), anyLong(), anyString(), anyString()))
+        .thenThrow(new IllegalAccessException("not linked here"));
+    Session userSession = mock(Session.class);
+    UTILS.when(() -> Utils.getSession(sessionProviderService, repositoryService)).thenReturn(userSession);
+    ExtendedNode hrFolder = mock(ExtendedNode.class);
+    UTILS.when(() -> Utils.getParentFolderNode(userSession, manageDriveService, nodeHierarchyCreator, nodeFinder, "hrDrive", "forms"))
+         .thenReturn(hrFolder);
+    when(documentSpaceGuard.getDocumentSpace(hrFolder)).thenReturn(hr);
+    when(documentSpaceGuard.isDocumentsKeptInside(hr)).thenReturn(true);
+    when(documentSpaceGuard.getDocumentIdentifier(hrFolder)).thenReturn("formsFolder");
+    ExtendedNode personalFolder = mock(ExtendedNode.class);
+    UTILS.when(() -> Utils.getParentFolderNode(userSession, manageDriveService, nodeHierarchyCreator, nodeFinder, "personal", "forms"))
+         .thenReturn(personalFolder);
+
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
+    processesAttachmentService.createNewFormDocument(REQUESTER_ID, "form", "forms", "hrDrive", "template", "workflow", WORKFLOW_ID);
+    verify(attachmentService, times(1)).createNewDocument(any(), any(), any(), any(), any());
+
+    workFlow.setManager(Set.of(SPACE_GROUP, "/platform/users"));
+    assertFormRefused(hr);
+    workFlow.setManager(Collections.singleton(SPACE_GROUP));
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID))
+                   .thenReturn(space("4", "/spaces/sales"));
+    assertFormRefused(hr);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(null);
+    assertFormRefused(hr);
+    verify(attachmentService, times(1)).createNewDocument(any(), any(), any(), any(), any());
+
+    processesAttachmentService.createNewFormDocument(REQUESTER_ID, "form", "forms", "personal", "template", "workflow", WORKFLOW_ID);
+    when(documentSpaceGuard.isDocumentsKeptInside(hr)).thenReturn(false);
+    processesAttachmentService.createNewFormDocument(REQUESTER_ID, "form", "forms", "hrDrive", "template", "workflow", WORKFLOW_ID);
+    verify(attachmentService, times(3)).createNewDocument(any(), any(), any(), any(), any());
+  }
+
+  private void assertFormRefused(Space space) {
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> processesAttachmentService.createNewFormDocument(REQUESTER_ID,
+                                                                                                                   "form",
+                                                                                                                   "forms",
+                                                                                                                   "hrDrive",
+                                                                                                                   "template",
+                                                                                                                   "workflow",
+                                                                                                                   WORKFLOW_ID));
+    assertEquals(space.getSpaceId(), refusal.getSpaceId());
+    assertEquals("formsFolder", refusal.getDocumentId());
+  }
+
+  /**
    * A document is created in a process only by a user who can edit it, and the
    * refusal comes before the document exists. Mutation: drop the canEdit guard,
    * or resolve the workflow with a null user, and this test fails.

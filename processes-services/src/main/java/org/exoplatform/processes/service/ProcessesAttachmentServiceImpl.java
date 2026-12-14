@@ -561,6 +561,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       if (workFlow.getAcl() == null || !workFlow.getAcl().isCanEdit()) {
         throw new IllegalAccessException("User " + userIdentityId + " isn't allowed to edit the process " + entityId);
       }
+      checkFormDocumentFolder(workFlow, path, pathDrive);
     }
     Identity identity = ConversationState.getCurrent().getIdentity();
     Attachment attachment = attachmentService.createNewDocument(identity, title, path, pathDrive, templateName);
@@ -572,6 +573,41 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                               workFlow.getProjectId());
     }
     return attachmentService.getAttachmentById(attachment.getId());
+  }
+
+  /**
+   * Decides, under "Keep documents inside the space", a form document to
+   * create for a process before it exists: created in the folder the user
+   * chose, found as the attachment service finds it, then moved into the
+   * process's folder, it may be created in a folder of a space keeping its
+   * documents inside only when the process is in that space and its stored
+   * requester entries grant the right to submit a request to members of that
+   * space only. A refusal names the folder, the document not existing yet.
+   * Nothing is written.
+   *
+   * @throws DocumentKeptInsideRefusedException when the document would leave
+   *           its space or reach requesters who aren't members of it
+   */
+  private void checkFormDocumentFolder(WorkFlow workFlow, String path, String pathDrive) throws Exception {
+    if (StringUtils.isBlank(path) || StringUtils.isBlank(pathDrive)) {
+      // The attachment service refuses the document
+      return;
+    }
+    Session userSession = Utils.getSession(sessionProviderService, repositoryService);
+    Node folder = Utils.getParentFolderNode(userSession, manageDriveService, nodeHierarchyCreator, nodeFinder, pathDrive, path);
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Space space = guard.getDocumentSpace(folder);
+    if (space == null || !guard.isDocumentsKeptInside(space)) {
+      return;
+    }
+    Space processSpace = ProcessesUtils.getProjectParentSpace(projectService, spaceService, workFlow.getProjectId());
+    if (processSpace == null || !space.getId().equals(processSpace.getId())
+        || !isGrantedToMembersOnly(space, workFlow.getManager())) {
+      throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                   space.getSpaceId(),
+                                                   guard.getDocumentIdentifier(folder),
+                                                   ATTACH_TO_PROCESS_ACTION);
+    }
   }
 
   /**
