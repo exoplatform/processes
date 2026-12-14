@@ -84,7 +84,12 @@ export function addNewWorkFlow(workflow) {
       if (value !== null) { return value; }
     }),
   }).then(resp => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // The body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error while adding a new workflow');
     } else {
       return resp.json();
@@ -103,7 +108,12 @@ export function addWork(work) {
       if (value !== null) { return value; }
     }),
   }).then(resp => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // The body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error while adding a new work');
     } else {
       return resp.json();
@@ -169,7 +179,12 @@ export function updateWorkflow(workflow) {
       }
     }),
   }).then(resp => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // The body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error while updating a workflow');
     } else {
       return resp.text();
@@ -278,7 +293,12 @@ export function createWorkDraft(workDraft) {
       if (value !== null) { return value; }
     }),
   }).then(resp => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // The body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       throw new Error('Error while creating a new work draft');
     } else {
       return resp.json();

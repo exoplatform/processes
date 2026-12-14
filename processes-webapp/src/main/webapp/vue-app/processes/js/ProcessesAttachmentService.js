@@ -44,7 +44,12 @@ export function createNewFormDoc(title, templateName, pathDrive, path, entityTyp
     },
     body: new URLSearchParams(formData).toString(),
   }).then((resp) => {
-    if (!resp || !resp.ok) {
+    if (resp?.status === 403) {
+      // The body names the refusal: the caller shows the label of a rule's code
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
+    } else if (!resp || !resp.ok) {
       if (resp.status === 409) {
         return resp;
       }

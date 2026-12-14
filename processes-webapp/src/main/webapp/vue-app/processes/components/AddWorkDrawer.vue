@@ -199,6 +199,9 @@ export default {
       this.resetInputs();
       this.close();
     });
+    this.$root.$on('work-add-failed', () => {
+      this.saving = false;
+    });
     this.$root.$on('work-draft-added', () => {
       this.savingDraft = false;
       this.resetInputs();
@@ -287,6 +290,7 @@ export default {
       this.showEditor = !this.showEditor;
     },
     open(object, mode, isDraft, allowSave) {
+      this.saving = false;
       if (mode === 'create_work') {
         this.work = {};
         this.work.workFlow = object;
