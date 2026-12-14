@@ -62,6 +62,7 @@ import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
@@ -1642,6 +1643,225 @@ public class ProcessesAttachmentServiceImplTest {
     verify(workspace).move("/source/upload", TASK_FOLDER + "/upload");
     verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class), nullable(ArrivalOrigin.class));
     assertEquals(Arrays.asList("pickedFolder", "folder", "upload"), ids(attachments));
+  }
+
+  /**
+   * A process may hold a document of a space keeping its documents inside
+   * only when the process is in that space: a process in another space, or
+   * in none, is refused, naming the space, the document and the action, while
+   * a document of a space that doesn't keep them inside, or of no space, is
+   * held anywhere. Mutation: compare another space than the document's,
+   * accept a process with no space, or ignore the setting, and this test
+   * fails.
+   */
+  @Test
+  public void checkProcessAttachmentsRefusesAKeptInsideDocumentOfAnotherSpace() throws Exception {
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    Space sales = space("4", "/spaces/sales");
+    when(spaceService.getSpaceById("4")).thenReturn(sales);
+    spaceDocument(session, "kept", hr, true);
+    spaceDocument(session, "open", sales, false);
+    spaceDocument(session, "personal", null, false);
+
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                                                                                     0,
+                                                                                                                     0,
+                                                                                                                     "4",
+                                                                                                                     Collections.emptySet(),
+                                                                                                                     attachments("open", "kept").toArray(new Attachment[0])));
+    assertEquals(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT, refusal.getMessage());
+    assertEquals(3L, refusal.getSpaceId());
+    assertEquals("kept", refusal.getDocumentId());
+    assertEquals("attachToProcess", refusal.getAction());
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                                          0,
+                                                                          0,
+                                                                          null,
+                                                                          Collections.emptySet(),
+                                                                          attachments("kept").toArray(new Attachment[0])));
+    processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                       0,
+                                                       0,
+                                                       null,
+                                                       Collections.singleton("/platform/users"),
+                                                       attachments("open", "personal").toArray(new Attachment[0]));
+  }
+
+  /**
+   * In the document's own space, a process may hold it only while its
+   * requesters are members of that space: the space's group under any
+   * membership type, or the user name of a member, passes, and an empty
+   * list too; another space, a group such as all the platform's users, a
+   * membership of another group or a user who isn't a member refuses.
+   * Mutation: compare the entry's text rather than its group, let a group
+   * entry or a user name pass unchecked, or refuse an empty list, and this
+   * test fails.
+   */
+  @Test
+  public void checkProcessAttachmentsLetsAProcessOfTheDocumentsSpaceHoldItOnlyForItsMembers() throws Exception {
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    when(spaceService.getSpaceById("3")).thenReturn(hr);
+    when(spaceService.isMember(hr, "john")).thenReturn(true);
+    spaceDocument(session, "kept", hr, true);
+    Attachment[] kept = attachments("kept").toArray(new Attachment[0]);
+
+    for (Set<String> passing : List.of(Collections.<String> emptySet(),
+                                       Set.of(SPACE_GROUP),
+                                       Set.of("manager:" + SPACE_GROUP),
+                                       Set.of("*:" + SPACE_GROUP),
+                                       Set.of("john", SPACE_GROUP, ""))) {
+      processesAttachmentService.checkProcessAttachments(REQUESTER_ID, 0, 0, "3", passing, kept);
+    }
+    for (Set<String> refusing : List.of(Set.of("/spaces/sales"),
+                                        Set.of(SPACE_GROUP, "/platform/users"),
+                                        Set.of("member:/spaces/sales"),
+                                        Set.of(SPACE_GROUP + "/sub"),
+                                        Set.of("john", "mary"))) {
+      assertThrows(String.valueOf(refusing),
+                   DocumentKeptInsideRefusedException.class,
+                   () -> processesAttachmentService.checkProcessAttachments(REQUESTER_ID, 0, 0, "3", refusing, kept));
+    }
+  }
+
+  /**
+   * A process that exists is decided on every document it holds, not only
+   * those sent with the save: one linked while it is edited, already linked
+   * when it is saved, refuses the save; a process to create holds none yet.
+   * Mutation: decide the sent documents only and this test fails.
+   */
+  @Test
+  public void checkProcessAttachmentsDecidesTheDocumentsTheProcessAlreadyHolds() throws Exception {
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    when(spaceService.getSpaceById("4")).thenReturn(space("4", "/spaces/sales"));
+    spaceDocument(session, "linked", hr, true);
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("linked"));
+
+    processesAttachmentService.checkProcessAttachments(REQUESTER_ID, 0, 0, "4", Collections.emptySet(), new Attachment[0]);
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                                          WORKFLOW_ID,
+                                                                          PROJECT_ID,
+                                                                          "4",
+                                                                          Collections.emptySet(),
+                                                                          new Attachment[0]));
+  }
+
+  /**
+   * A process updated without a space sent stays in its project's space, the
+   * one its documents are decided against. Mutation: decide against no space
+   * when none is sent, or against the space sent when there is one, and this
+   * test fails.
+   */
+  @Test
+  public void checkProcessAttachmentsDecidesAgainstTheProjectsSpaceWhenNoneIsSent() throws Exception {
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    spaceDocument(session, "kept", hr, true);
+    when(spaceService.getSpaceById("4")).thenReturn(space("4", "/spaces/sales"));
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
+    Attachment[] kept = attachments("kept").toArray(new Attachment[0]);
+    Set<String> members = Collections.singleton(SPACE_GROUP);
+
+    processesAttachmentService.checkProcessAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, null, members, kept);
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                                          WORKFLOW_ID,
+                                                                          PROJECT_ID,
+                                                                          "4",
+                                                                          members,
+                                                                          kept));
+  }
+
+  /**
+   * Whether a space keeps its documents inside is read once per check,
+   * however many of its documents the process holds; a document removed
+   * meanwhile holds nothing, and the check's session is closed. Mutation:
+   * read the setting for each document, or leave the session open, and this
+   * test fails.
+   */
+  @Test
+  public void checkProcessAttachmentsReadsTheSettingOncePerSpace() throws Exception {
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    when(spaceService.getSpaceById("3")).thenReturn(hr);
+    spaceDocument(session, "first", hr, true);
+    spaceDocument(session, "second", hr, true);
+    when(session.getNodeByIdentifier("removed")).thenThrow(new ItemNotFoundException("removed"));
+
+    processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                       0,
+                                                       0,
+                                                       "3",
+                                                       Collections.singleton(SPACE_GROUP),
+                                                       attachments("first", "removed", "second").toArray(new Attachment[0]));
+
+    verify(documentSpaceGuard, times(1)).isDocumentsKeptInside(hr);
+    verify(arrivalSessionProvider).close();
+  }
+
+  /**
+   * A document whose space can't be read refuses the save, which writes
+   * nothing, and the check's session is closed. Mutation: take an unread
+   * space as no space and this test fails.
+   */
+  @Test
+  public void checkProcessAttachmentsFailsClosedWhenADocumentsSpaceCantBeRead() throws Exception {
+    ExtendedSession session = mockCheckSession();
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(session.getNodeByIdentifier("unread")).thenReturn(node);
+    when(documentSpaceGuard.getDocumentSpace(node)).thenThrow(new RepositoryException("unread"));
+
+    assertThrows(IllegalStateException.class,
+                 () -> processesAttachmentService.checkProcessAttachments(REQUESTER_ID,
+                                                                          0,
+                                                                          0,
+                                                                          "3",
+                                                                          Collections.emptySet(),
+                                                                          attachments("unread").toArray(new Attachment[0])));
+    verify(arrivalSessionProvider).close();
+  }
+
+  /**
+   * Lets the check of the documents a process will hold read them through its
+   * own system session.
+   *
+   * @return the check's session
+   */
+  private ExtendedSession mockCheckSession() throws Exception {
+    ManageableRepository repository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    UTILS.when(() -> Utils.getCurrentWorkspace(repositoryService)).thenReturn(WORKSPACE);
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(arrivalSessionProvider.getSession(WORKSPACE, repository)).thenReturn(session);
+    return session;
+  }
+
+  private Space space(String id, String groupId) {
+    Space space = new Space();
+    space.setId(id);
+    space.setGroupId(groupId);
+    return space;
+  }
+
+  /**
+   * A document the guard reads in the space, which keeps its documents inside
+   * or not; null for a document of no space.
+   */
+  private ExtendedNode spaceDocument(ExtendedSession session, String id, Space space, boolean keptInside) throws Exception {
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(session.getNodeByIdentifier(id)).thenReturn(node);
+    when(documentSpaceGuard.getDocumentSpace(node)).thenReturn(space);
+    when(documentSpaceGuard.getDocumentIdentifier(node)).thenReturn(id);
+    if (space != null) {
+      when(documentSpaceGuard.isDocumentsKeptInside(space)).thenReturn(keptInside);
+    }
+    return node;
   }
 
   /**

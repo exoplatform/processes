@@ -58,9 +58,15 @@ public class ProcessesUtilsTest {
     assertEquals(Set.of("/spaces/hr", "/platform/users", "john"), entries);
   }
 
+  /**
+   * A process saved without a requester list stores no entry, as one saved
+   * with an empty list, and its documents are checked against no entry.
+   * Mutation: drop the null guard and this test fails.
+   */
   @Test
-  public void getRequesterEntriesOfAnEmptyListIsEmpty() {
+  public void getRequesterEntriesOfNoListIsEmpty() {
     assertTrue(ProcessesUtils.getRequesterEntries(mock(SpaceService.class), List.of()).isEmpty());
+    assertTrue(ProcessesUtils.getRequesterEntries(mock(SpaceService.class), null).isEmpty());
   }
 
   private CreatorIdentityEntity requester(String remoteId, String providerId) {

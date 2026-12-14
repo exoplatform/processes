@@ -3,6 +3,7 @@ package org.exoplatform.processes.service;
 import org.exoplatform.services.attachments.model.Attachment;
 
 import java.util.List;
+import java.util.Set;
 
 public interface ProcessesAttachmentService {
 
@@ -139,6 +140,45 @@ public interface ProcessesAttachmentService {
                                           long workflowId,
                                           long projectId,
                                           Attachment[] sentAttachments) throws IllegalAccessException;
+
+    /**
+     * Decides, under "Keep documents inside the space", the documents a process
+     * will hold once saved: the attachments selected for the save and, for a
+     * process that exists, every attachment linked to it, those linked while
+     * the process is being edited included. A document of a space that keeps
+     * its documents inside, a shortcut deciding as its target, may be held
+     * only by a process of that same space whose requesters are all members of
+     * it: a requester entry passes when it is the space's group, under any
+     * membership type, or the user name of one of its members; any other one,
+     * another space, a group or a user who isn't a member, refuses the save.
+     * Whether a space keeps its documents inside is read once per space.
+     * Nothing is written.
+     *
+     * @param userId identity id of the user saving the process, the current
+     *          user
+     * @param workflowId id of the process, 0 for a process to create
+     * @param projectId task project id of the process, 0 for a process to
+     *          create
+     * @param spaceId id of the space the process will be in once saved; null
+     *          for the space of its project, none for a process to create
+     * @param requesterEntries the requester entries the save stores, as
+     *          {@code ProcessesUtils#getRequesterEntries} converts the
+     *          requester list
+     * @param selectedAttachments the attachments selected for the save, as
+     *          {@link #selectProcessAttachments(long, long, long, Attachment[])}
+     *          returns them
+     * @throws IllegalAccessException a {@code DocumentKeptInsideRefusedException}
+     *           naming the space and the document, when the process may not
+     *           hold one of them
+     * @throws IllegalStateException when the space of one of them can't be
+     *           read
+     */
+    void checkProcessAttachments(long userId,
+                                 long workflowId,
+                                 long projectId,
+                                 String spaceId,
+                                 Set<String> requesterEntries,
+                                 Attachment[] selectedAttachments) throws IllegalAccessException;
 
     /**
      * Creates a new onlyoffice document form
