@@ -15,6 +15,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
+import static org.exoplatform.services.cms.documents.security.DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT;
 
 import java.util.ArrayList;
 import java.util.Date;
@@ -43,6 +44,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -55,10 +57,13 @@ import org.exoplatform.processes.service.ProcessesAttachmentService;
 import org.exoplatform.processes.service.ProcessesService;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.rest.model.AttachmentEntity;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.rest.impl.RuntimeDelegateImpl;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesRestTest {
@@ -582,6 +587,94 @@ public class ProcessesRestTest {
     doThrow(new RuntimeException()).when(processesService).createWorkDraft(work, 1L);
     Response response3 = processesRest.createWorkDraft(WorkEntity);
     assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response3.getStatus());
+  }
+
+  /**
+   * A save, a draft, a request or a form document refused under "Keep
+   * documents inside the space" answers 403 with the refusal's message code,
+   * the label the client shows, and the refusal is logged once, for the
+   * current user, on the REST channel. Mutation: let the refusal fall into
+   * the generic 403 of any endpoint, or drop its log, and this test fails.
+   */
+  @Test
+  public void aKeptInsideRefusalAnswersItsCodeAndIsLoggedOnEachEndpoint() throws Exception {
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    REST_UTILS.when(RestUtils::getCurrentUser).thenReturn("john");
+    DocumentKeptInsideRefusedException refusal = new DocumentKeptInsideRefusedException(KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                                        3L,
+                                                                                        "kept",
+                                                                                        "attachToProcess");
+    WorkFlowEntity workFlowEntity = new WorkFlowEntity();
+    WorkFlow workFlow = new WorkFlow();
+    ENTITY_BUILDER.when(() -> EntityBuilder.fromEntity(workFlowEntity)).thenReturn(workFlow);
+    when(processesService.createWorkFlow(workFlow, 1L)).thenThrow(refusal);
+    when(processesService.updateWorkFlow(workFlow, 1L)).thenThrow(refusal);
+    WorkEntity workEntity = new WorkEntity();
+    workEntity.setProjectId(1L);
+    Work work = new Work();
+    ENTITY_BUILDER.when(() -> EntityBuilder.toWork(processesService, workEntity)).thenReturn(work);
+    ENTITY_BUILDER.when(() -> EntityBuilder.fromEntity(workEntity)).thenReturn(work);
+    when(processesService.createWork(work, 1L)).thenThrow(refusal);
+    when(processesService.createWorkDraft(work, 1L)).thenThrow(refusal);
+    when(processesAttachmentService.createNewFormDocument(1L, "form", "forms", "drive", "template", "workflow", 7L))
+        .thenThrow(refusal);
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      for (Response response : List.of(processesRest.createWorkFlow(workFlowEntity),
+                                        processesRest.updateWorkFlow(workFlowEntity),
+                                        processesRest.createWork(workEntity),
+                                        processesRest.createWorkDraft(workEntity),
+                                        processesRest.createNewFormDocument("form", "forms", "drive", "template", "workflow", 7L))) {
+        assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+        assertEquals(KEPT_INSIDE_COPY_MOVE_SHORTCUT, response.getEntity());
+      }
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(3L, "kept", "attachToProcess", "john", "REST"), times(5));
+    }
+  }
+
+  /**
+   * A draft or a request that left attachments out under "Keep documents
+   * inside the space" answers with the refusal's message code, and each one
+   * left out is logged for the current user on the REST channel; one that
+   * left none out answers no code and logs nothing. Mutation: drop the code
+   * or the log of either endpoint, or answer a code with nothing left out,
+   * and this test fails.
+   */
+  @Test
+  public void aDraftOrARequestAnswersTheCodeOfTheAttachmentsLeftOutAndLogsEachOne() throws Exception {
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    REST_UTILS.when(RestUtils::getCurrentUser).thenReturn("john");
+    WorkEntity workEntity = new WorkEntity();
+    workEntity.setProjectId(1L);
+    Work work = new Work();
+    ENTITY_BUILDER.when(() -> EntityBuilder.toWork(processesService, workEntity)).thenReturn(work);
+    ENTITY_BUILDER.when(() -> EntityBuilder.fromEntity(workEntity)).thenReturn(work);
+    Work created = new Work();
+    created.setSkippedAttachments(List.of(new SkippedAttachment("copy", 3L, "kept"),
+                                          new SkippedAttachment("original", 3L, "original")));
+    when(processesService.createWork(work, 1L)).thenReturn(created);
+    when(processesService.createWorkDraft(work, 1L)).thenReturn(created);
+    WorkEntity requestEntity = new WorkEntity();
+    WorkEntity draftEntity = new WorkEntity();
+    ENTITY_BUILDER.when(() -> EntityBuilder.toWorkEntity(processesService, created, "workFlow")).thenReturn(requestEntity);
+    ENTITY_BUILDER.when(() -> EntityBuilder.toEntity(created)).thenReturn(draftEntity);
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      assertEquals(requestEntity, processesRest.createWork(workEntity).getEntity());
+      assertEquals(KEPT_INSIDE_COPY_MOVE_SHORTCUT, requestEntity.getAttachmentRefusalCode());
+      assertEquals(draftEntity, processesRest.createWorkDraft(workEntity).getEntity());
+      assertEquals(KEPT_INSIDE_COPY_MOVE_SHORTCUT, draftEntity.getAttachmentRefusalCode());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(3L, "kept", "attachToProcess", "john", "REST"), times(2));
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(3L, "original", "attachToProcess", "john", "REST"), times(2));
+
+      created.setSkippedAttachments(new ArrayList<>());
+      WorkEntity fullRequestEntity = new WorkEntity();
+      ENTITY_BUILDER.when(() -> EntityBuilder.toWorkEntity(processesService, created, "workFlow")).thenReturn(fullRequestEntity);
+      processesRest.createWork(workEntity);
+      assertEquals(null, fullRequestEntity.getAttachmentRefusalCode());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), anyString(), anyString(), anyString(), anyString()),
+                   times(4));
+    }
   }
 
   @Test

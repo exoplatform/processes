@@ -45,10 +45,14 @@ import org.exoplatform.processes.rest.util.RestUtils;
 import org.exoplatform.processes.service.ProcessesAttachmentService;
 import org.exoplatform.processes.service.ProcessesService;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
 import org.exoplatform.social.core.manager.IdentityManager;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 
 @Path("/v1/processes")
@@ -76,6 +80,12 @@ public class ProcessesRest implements ResourceContainer {
   private static final String              ONLY_CURRENT_USER_MESSAGE = "Only the current user can be queried";
 
   private static final String              WORKFLOW_NOT_FOUND_MESSAGE = "Workflow not found";
+
+  /** The channel a refusal under "Keep documents inside the space" is logged with */
+  private static final String              REST_CHANNEL               = "REST";
+
+  /** The action a refusal to attach a document to a process is logged with */
+  private static final String              ATTACH_TO_PROCESS_ACTION   = "attachToProcess";
 
   static {
     ILLUSTRATION_CACHE_CONTROL.setMaxAge(CACHE_DURATION_SECONDS);
@@ -190,6 +200,8 @@ public class ProcessesRest implements ResourceContainer {
       WorkFlow newWorkFlow = processesService.createWorkFlow(EntityBuilder.fromEntity(workFlowEntity),
                                                                       currentIdentityId);
       return Response.ok(EntityBuilder.toEntity(newWorkFlow, "")).build();
+    } catch (DocumentKeptInsideRefusedException e) {
+      return keptInsideRefusal(e);
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to create a workflow", currentIdentityId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to create a workflow").build();
@@ -232,6 +244,8 @@ public class ProcessesRest implements ResourceContainer {
     } catch (ObjectNotFoundException e) {
       LOG.debug("User '{}' attempts to update a not existing work workFlow '{}'", currentIdentityId, e);
       return Response.status(Response.Status.NOT_FOUND).entity("Work workFlow not found").build();
+    } catch (DocumentKeptInsideRefusedException e) {
+      return keptInsideRefusal(e);
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to update the workflow", currentIdentityId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to update this workflow").build();
@@ -331,10 +345,14 @@ public class ProcessesRest implements ResourceContainer {
     }
     try {
       Work newWork = processesService.createWork(EntityBuilder.toWork(processesService,workEntity),currentIdentityId);
-      return Response.ok(EntityBuilder.toWorkEntity(processesService, newWork, "workFlow")).build();
+      WorkEntity newWorkEntity = EntityBuilder.toWorkEntity(processesService, newWork, "workFlow");
+      reportSkippedAttachments(newWork, newWorkEntity);
+      return Response.ok(newWorkEntity).build();
     } catch (ObjectNotFoundException e) {
       LOG.debug("User '{}' attempts to create a request on a not existing workflow", currentIdentityId, e);
       return Response.status(Response.Status.NOT_FOUND).entity(WORKFLOW_NOT_FOUND_MESSAGE).build();
+    } catch (DocumentKeptInsideRefusedException e) {
+      return keptInsideRefusal(e);
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to create a request", currentIdentityId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to add a request to this workflow").build();
@@ -610,9 +628,13 @@ public class ProcessesRest implements ResourceContainer {
     }
     try {
       Work newWork = processesService.createWorkDraft(EntityBuilder.fromEntity(workEntity), currentIdentityId);
-      return Response.ok(EntityBuilder.toEntity(newWork)).build();
+      WorkEntity draftEntity = EntityBuilder.toEntity(newWork);
+      reportSkippedAttachments(newWork, draftEntity);
+      return Response.ok(draftEntity).build();
     } catch (ObjectNotFoundException e) {
       return Response.status(Response.Status.NOT_FOUND).entity(WORKFLOW_NOT_FOUND_MESSAGE).build();
+    } catch (DocumentKeptInsideRefusedException e) {
+      return keptInsideRefusal(e);
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to create a request draft", currentIdentityId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to add a request to this workflow").build();
@@ -906,6 +928,8 @@ public class ProcessesRest implements ResourceContainer {
                      .build();
     } catch (ObjectNotFoundException e) {
       return Response.status(Response.Status.NOT_FOUND).entity(WORKFLOW_NOT_FOUND_MESSAGE).build();
+    } catch (DocumentKeptInsideRefusedException e) {
+      return keptInsideRefusal(e);
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to add a document to the workflow '{}'", currentIdentityId, entityId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to edit this workflow").build();
@@ -969,5 +993,35 @@ public class ProcessesRest implements ResourceContainer {
       LOG.error("An error occurred while getting image illustration", e);
       return Response.serverError().build();
     }
+  }
+
+  /**
+   * Answers a refusal under "Keep documents inside the space": logged as a
+   * refused action of the current user, then answered with its message code,
+   * the label the client shows.
+   */
+  private Response keptInsideRefusal(DocumentKeptInsideRefusedException refusal) {
+    refusal.audit(RestUtils.getCurrentUser(), REST_CHANNEL);
+    return Response.status(Response.Status.FORBIDDEN).entity(refusal.getMessageCode()).build();
+  }
+
+  /**
+   * Logs each attachment a draft or a request left out under "Keep documents
+   * inside the space" as a refused action of the current user, and answers
+   * with the message code of the label the client shows.
+   */
+  private void reportSkippedAttachments(Work work, WorkEntity workEntity) {
+    if (work == null || workEntity == null || work.getSkippedAttachments() == null || work.getSkippedAttachments().isEmpty()) {
+      return;
+    }
+    String currentUser = RestUtils.getCurrentUser();
+    for (SkippedAttachment skippedAttachment : work.getSkippedAttachments()) {
+      SpaceSecurityAudit.actionRefused(skippedAttachment.getSpaceId(),
+                                       skippedAttachment.getDocumentId(),
+                                       ATTACH_TO_PROCESS_ACTION,
+                                       currentUser,
+                                       REST_CHANNEL);
+    }
+    workEntity.setAttachmentRefusalCode(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT);
   }
 }
