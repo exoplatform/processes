@@ -80,7 +80,11 @@ public interface ProcessesAttachmentService {
     /**
      * Copies attachments from a source entity to a dest entity, with the
      * platform's rights: the caller passes only attachments selected by
-     * {@link #selectDraftAttachments(long, long, long, List)}.
+     * {@link #selectDraftAttachments(long, long, long, List)}. Each node is
+     * read again by its id and copied from where it lies then, without being
+     * decided again: a node moved into a space keeping its documents inside,
+     * or whose space turns that setting on, between the selection and the
+     * copy, within the same request, is copied as the selection saw it.
      *
      * @param attachments the attachments to copy
      * @param userId user identity id
@@ -106,7 +110,10 @@ public interface ProcessesAttachmentService {
      * a requester who is a member of that space when the draft is saved; for
      * any other requester it is left out and reported. A process of another
      * space, or of none, refuses the draft. Whether a space keeps its
-     * documents inside is read once per space. Nothing is written.
+     * documents inside is read once per space. Nothing is written: the draft's
+     * copy follows, as
+     * {@link #copyAttachmentsToEntity(List, Long, Long, String, Long, String, Long)}
+     * describes it.
      *
      * @param userId identity id of the requester, the current user
      * @param workflowId id of the process
@@ -175,7 +182,11 @@ public interface ProcessesAttachmentService {
      * A process of another space, or of none, refuses the request. Whether a
      * space keeps its documents inside is read once per space. Nothing is
      * written but those deletions, made only once every attachment is
-     * decided and none is refused.
+     * decided and none is refused. The request's save then moves or copies
+     * each attachment taken, read again by its id, without deciding it again:
+     * a node moved into a space keeping its documents inside, or whose space
+     * turns that setting on, between this decision and that move, within the
+     * same request, is moved or copied as this decision saw it.
      *
      * @param userId identity id of the requester, the current user
      * @param draftId id of the request draft
@@ -245,7 +256,11 @@ public interface ProcessesAttachmentService {
      * membership type, or the user name of one of its members; any other one,
      * another space, a group or a user who isn't a member, refuses the save.
      * Whether a space keeps its documents inside is read once per space.
-     * Nothing is written.
+     * Nothing is written: the save then links, moves or copies the attachments
+     * selected, read again by their ids, without deciding them again, so a
+     * node moved into a space keeping its documents inside, or whose space
+     * turns that setting on, between this check and the save, within the same
+     * request, is linked as this check saw it.
      *
      * @param userId identity id of the user saving the process, the current
      *          user
