@@ -16,15 +16,15 @@
  */
 package org.exoplatform.processes.Utils;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Set;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 import org.exoplatform.processes.model.CreatorIdentityEntity;
 import org.exoplatform.processes.model.IdentityEntity;
@@ -32,7 +32,7 @@ import org.exoplatform.processes.model.ProfileEntity;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 
-public class ProcessesUtilsTest {
+class ProcessesUtilsTest {
 
   /**
    * The requester list is stored as the entries that grant the right to
@@ -43,7 +43,7 @@ public class ProcessesUtilsTest {
    * pretty name, or keep a space that no longer exists, and this test fails.
    */
   @Test
-  public void getRequesterEntriesStoresASpaceAsItsGroupAndAnyOtherIdentityAsItsRemoteId() {
+  void getRequesterEntriesStoresASpaceAsItsGroupAndAnyOtherIdentityAsItsRemoteId() {
     SpaceService spaceService = mock(SpaceService.class);
     Space space = mock(Space.class);
     when(space.getGroupId()).thenReturn("/spaces/hr");
@@ -64,7 +64,7 @@ public class ProcessesUtilsTest {
    * Mutation: drop the null guard and this test fails.
    */
   @Test
-  public void getRequesterEntriesOfNoListIsEmpty() {
+  void getRequesterEntriesOfNoListIsEmpty() {
     assertTrue(ProcessesUtils.getRequesterEntries(mock(SpaceService.class), List.of()).isEmpty());
     assertTrue(ProcessesUtils.getRequesterEntries(mock(SpaceService.class), null).isEmpty());
   }

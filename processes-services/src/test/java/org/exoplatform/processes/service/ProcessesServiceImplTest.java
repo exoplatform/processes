@@ -40,6 +40,7 @@ import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessPermission;
 import org.exoplatform.processes.model.ProcessesFilter;
 import org.exoplatform.processes.model.ProfileEntity;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -830,9 +831,10 @@ public class ProcessesServiceImplTest {
 
   /**
    * A request created from a draft takes the attachments selected among the
-   * draft's stored ones for the draft's process, and never the list the
-   * client sent. Mutation: hand the storage the client's list, or select for
-   * another process id, and this test fails.
+   * draft's stored ones for the draft's process, those its requester may take
+   * now, and never the list the client sent. Mutation: hand the storage the
+   * client's list or the selection undecided, or select for another process
+   * id, and this test fails.
    */
   @Test
   public void createWorkFromDraftTakesTheSelectedDraftAttachments() throws Exception {
@@ -849,12 +851,18 @@ public class ProcessesServiceImplTest {
                                                              WORKFLOW_ID,
                                                              PROCESS_PROJECT_ID,
                                                              sentAttachments)).thenReturn(draftAttachments);
+    List<Attachment> decidedAttachments = new ArrayList<>(Collections.singletonList(attachment("decided")));
+    when(processesAttachmentService.checkRequestAttachments(eq(CREATOR_ID),
+                                                            eq(DRAFT_ID),
+                                                            eq(PROCESS_PROJECT_ID),
+                                                            eq(draftAttachments),
+                                                            any())).thenReturn(decidedAttachments);
 
     processesService.createWork(work, CREATOR_ID);
 
     ArgumentCaptor<Work> saved = ArgumentCaptor.forClass(Work.class);
     verify(processesStorage).saveWork(saved.capture(), eq(CREATOR_ID));
-    assertEquals(draftAttachments, saved.getValue().getAttachments());
+    assertEquals(decidedAttachments, saved.getValue().getAttachments());
   }
 
   /**
@@ -1247,6 +1255,80 @@ public class ProcessesServiceImplTest {
     sentWorkFlow.setId(UNKNOWN_ID);
     assertThrows(ObjectNotFoundException.class, () -> processesService.createWorkDraft(work, NON_MEMBER_ID));
     verify(processesStorage, never()).saveWorkDraft(any(), anyLong());
+  }
+
+  /**
+   * A new draft copies the process's attachments selected for its requester,
+   * never a list the client sends, and answers with the ones left out; one
+   * that would leave its space refuses the draft before it is saved.
+   * Mutation: hand the storage the client's list, drop the skipped ones from
+   * the answer, or save before the selection, and this test fails.
+   */
+  @Test
+  public void createWorkDraftCopiesTheAttachmentsSelectedForItsRequester() throws Exception {
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, CREATOR_ID)).thenReturn(requestableWorkFlow(true, true));
+    List<Attachment> selectedAttachments = new ArrayList<>(Collections.singletonList(attachment("taken")));
+    SkippedAttachment skipped = new SkippedAttachment("kept", 3L, "kept");
+    when(processesAttachmentService.selectDraftAttachments(eq(CREATOR_ID), eq(WORKFLOW_ID), eq(PROCESS_PROJECT_ID), any()))
+        .thenAnswer(invocation -> {
+          invocation.<List<SkippedAttachment>> getArgument(3).add(skipped);
+          return selectedAttachments;
+        });
+    when(processesStorage.saveWorkDraft(any(), eq(CREATOR_ID))).thenAnswer(invocation -> new Work());
+    Work work = new Work();
+    work.setWorkFlow(requestableWorkFlow(true, true));
+    work.setAttachments(Collections.singletonList(attachment("foreign")));
+
+    Work draft = processesService.createWorkDraft(work, CREATOR_ID);
+
+    ArgumentCaptor<Work> saved = ArgumentCaptor.forClass(Work.class);
+    verify(processesStorage).saveWorkDraft(saved.capture(), eq(CREATOR_ID));
+    assertEquals(selectedAttachments, saved.getValue().getAttachments());
+    assertEquals(Collections.singletonList(skipped), draft.getSkippedAttachments());
+
+    when(processesAttachmentService.selectDraftAttachments(anyLong(), anyLong(), anyLong(), any()))
+        .thenThrow(keptInsideRefusal());
+    Work refusedWork = new Work();
+    refusedWork.setWorkFlow(requestableWorkFlow(true, true));
+    assertThrows(DocumentKeptInsideRefusedException.class, () -> processesService.createWorkDraft(refusedWork, CREATOR_ID));
+    verify(processesStorage, times(1)).saveWorkDraft(any(), anyLong());
+  }
+
+  /**
+   * A request created from a draft answers with the attachments its
+   * requester could no longer take; one that would leave its space refuses
+   * the request before it is saved. Mutation: drop the skipped ones from the
+   * answer, or save before the decision, and this test fails.
+   */
+  @Test
+  public void createWorkFromDraftReportsTheAttachmentsLeftOut() throws Exception {
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, CREATOR_ID)).thenReturn(requestableWorkFlow(true, true));
+    when(processesStorage.getWorkDraftyId(DRAFT_ID)).thenReturn(storedDraft(CREATOR_ID));
+    SkippedAttachment skipped = new SkippedAttachment("copy", 3L, "kept");
+    when(processesAttachmentService.checkRequestAttachments(eq(CREATOR_ID),
+                                                            eq(DRAFT_ID),
+                                                            eq(PROCESS_PROJECT_ID),
+                                                            any(),
+                                                            any())).thenAnswer(invocation -> {
+                                                              invocation.<List<SkippedAttachment>> getArgument(4).add(skipped);
+                                                              return new ArrayList<Attachment>();
+                                                            });
+    when(processesStorage.saveWork(any(), eq(CREATOR_ID))).thenAnswer(invocation -> new Work());
+    Work work = new Work();
+    work.setProjectId(PROCESS_PROJECT_ID);
+    work.setDraftId(DRAFT_ID);
+
+    Work request = processesService.createWork(work, CREATOR_ID);
+
+    assertEquals(Collections.singletonList(skipped), request.getSkippedAttachments());
+
+    when(processesAttachmentService.checkRequestAttachments(anyLong(), anyLong(), anyLong(), any(), any()))
+        .thenThrow(keptInsideRefusal());
+    Work refusedWork = new Work();
+    refusedWork.setProjectId(PROCESS_PROJECT_ID);
+    refusedWork.setDraftId(DRAFT_ID);
+    assertThrows(DocumentKeptInsideRefusedException.class, () -> processesService.createWork(refusedWork, CREATOR_ID));
+    verify(processesStorage, times(1)).saveWork(any(), anyLong());
   }
 
   @Test

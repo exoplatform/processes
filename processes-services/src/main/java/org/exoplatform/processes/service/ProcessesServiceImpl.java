@@ -17,6 +17,7 @@
 package org.exoplatform.processes.service;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -222,12 +223,24 @@ public class ProcessesServiceImpl implements ProcessesService {
         throw new IllegalArgumentException("The request draft " + work.getDraftId() + " isn't a draft of the process "
             + workFlow.getId());
       }
-      // The request takes its draft's stored attachments, never the ones the client names
-      work.setAttachments(processesAttachmentService.selectRequestAttachments(userId,
-                                                                              work.getDraftId(),
-                                                                              workFlow.getId(),
-                                                                              workFlow.getProjectId(),
-                                                                              work.getAttachments()));
+      // The request takes its draft's stored attachments, never the ones the client names,
+      // those its requester may take now: one that would leave its space refuses it
+      List<Attachment> selectedAttachments = processesAttachmentService.selectRequestAttachments(userId,
+                                                                                                 work.getDraftId(),
+                                                                                                 workFlow.getId(),
+                                                                                                 workFlow.getProjectId(),
+                                                                                                 work.getAttachments());
+      List<SkippedAttachment> skippedAttachments = new ArrayList<>();
+      work.setAttachments(processesAttachmentService.checkRequestAttachments(userId,
+                                                                             work.getDraftId(),
+                                                                             workFlow.getProjectId(),
+                                                                             selectedAttachments,
+                                                                             skippedAttachments));
+      Work request = processesStorage.saveWork(work, userId);
+      if (request != null) {
+        request.setSkippedAttachments(skippedAttachments);
+      }
+      return request;
     }
     return processesStorage.saveWork(work, userId);
   }
@@ -394,8 +407,20 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalArgumentException("WorkDraft workflow is mandatory");
     }
     // The draft is attached to the stored process, never to the one the client sent
-    work.setWorkFlow(checkCanAddRequest(work.getWorkFlow().getId(), userId));
-    return processesStorage.saveWorkDraft(work, userId);
+    WorkFlow workFlow = checkCanAddRequest(work.getWorkFlow().getId(), userId);
+    work.setWorkFlow(workFlow);
+    // It copies the process's attachments its requester may take, never a list
+    // the client sends; one that would leave its space refuses it
+    List<SkippedAttachment> skippedAttachments = new ArrayList<>();
+    work.setAttachments(processesAttachmentService.selectDraftAttachments(userId,
+                                                                          workFlow.getId(),
+                                                                          workFlow.getProjectId(),
+                                                                          skippedAttachments));
+    Work draft = processesStorage.saveWorkDraft(work, userId);
+    if (draft != null) {
+      draft.setSkippedAttachments(skippedAttachments);
+    }
+    return draft;
   }
 
   /**

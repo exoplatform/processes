@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.services.attachments.model.Attachment;
 
 import java.util.List;
@@ -66,8 +67,64 @@ public interface ProcessesAttachmentService {
      * @param destEntityId target entity id
      * @param destEntityType target entity type
      * @param projectId task project id
+     * @deprecated use
+     *             {@link #copyAttachmentsToEntity(List, Long, Long, String, Long, String, Long)}
+     *             instead, with the attachments
+     *             {@link #selectDraftAttachments(long, long, long, List)}
+     *             selects, which this method doesn't decide under "Keep
+     *             documents inside the space". Since 7.3.0, for removal.
      */
+    @Deprecated(forRemoval = true)
     void copyAttachmentsToEntity(Long userId, Long sourceEntityId, String sourceEntityType, Long destEntityId, String destEntityType, Long projectId);
+
+    /**
+     * Copies attachments from a source entity to a dest entity, with the
+     * platform's rights: the caller passes only attachments selected by
+     * {@link #selectDraftAttachments(long, long, long, List)}.
+     *
+     * @param attachments the attachments to copy
+     * @param userId user identity id
+     * @param sourceEntityId source entity of attachments
+     * @param sourceEntityType source entity type
+     * @param destEntityId target entity id
+     * @param destEntityType target entity type
+     * @param projectId task project id
+     */
+    void copyAttachmentsToEntity(List<Attachment> attachments,
+                                 Long userId,
+                                 Long sourceEntityId,
+                                 String sourceEntityType,
+                                 Long destEntityId,
+                                 String destEntityType,
+                                 Long projectId);
+
+    /**
+     * Selects the process's attachments a new request draft copies, deciding
+     * them under "Keep documents inside the space": a document of a space
+     * keeping its documents inside, a shortcut deciding as its target, is
+     * copied only into a draft of a process of that same space, and only for
+     * a requester who is a member of that space when the draft is saved; for
+     * any other requester it is left out and reported. A process of another
+     * space, or of none, refuses the draft. Whether a space keeps its
+     * documents inside is read once per space. Nothing is written.
+     *
+     * @param userId identity id of the requester, the current user
+     * @param workflowId id of the process
+     * @param projectId task project id of the process
+     * @param skippedAttachments the list each attachment left out is added to
+     * @return the attachments the draft copies
+     * @throws IllegalAccessException a {@code DocumentKeptInsideRefusedException}
+     *           naming the space and the document, when the draft would take a
+     *           document out of its space; or when the requester isn't the
+     *           current user while the process holds a document of a space
+     *           keeping its documents inside
+     * @throws IllegalStateException when the space of one of them can't be
+     *           read
+     */
+    List<Attachment> selectDraftAttachments(long userId,
+                                            long workflowId,
+                                            long projectId,
+                                            List<SkippedAttachment> skippedAttachments) throws IllegalAccessException;
 
     /**
      * Selects the attachments a request created from a draft takes: the
@@ -105,6 +162,42 @@ public interface ProcessesAttachmentService {
                                               long workflowId,
                                               long projectId,
                                               List<Attachment> sentAttachments) throws IllegalAccessException;
+
+    /**
+     * Decides, under "Keep documents inside the space", the attachments
+     * selected for a request created from a draft: a document of a space
+     * keeping its documents inside, a shortcut deciding as its target, is
+     * taken only by a request of a process of that same space, and only for a
+     * requester who is a member of that space when the request is created.
+     * For any other requester it is left out and reported: one lying in the
+     * draft's folder, the draft's copy of a process document, is deleted
+     * rather than moved into the request, any other one is left where it is.
+     * A process of another space, or of none, refuses the request. Whether a
+     * space keeps its documents inside is read once per space. Nothing is
+     * written but those deletions, made only once every attachment is
+     * decided and none is refused.
+     *
+     * @param userId identity id of the requester, the current user
+     * @param draftId id of the request draft
+     * @param projectId task project id of the draft's process
+     * @param selectedAttachments the attachments
+     *          {@link #selectRequestAttachments(long, long, long, long, List)}
+     *          selected
+     * @param skippedAttachments the list each attachment left out is added to
+     * @return the attachments the request takes, in their order
+     * @throws IllegalAccessException a {@code DocumentKeptInsideRefusedException}
+     *           naming the space and the document, when the request would take
+     *           a document out of its space; or when the requester isn't the
+     *           current user while an attachment is a document of a space
+     *           keeping its documents inside
+     * @throws IllegalStateException when the space of one of them can't be
+     *           read
+     */
+    List<Attachment> checkRequestAttachments(long userId,
+                                             long draftId,
+                                             long projectId,
+                                             List<Attachment> selectedAttachments,
+                                             List<SkippedAttachment> skippedAttachments) throws IllegalAccessException;
 
     /**
      * Selects, among the attachments sent for a process, the ones to link to
