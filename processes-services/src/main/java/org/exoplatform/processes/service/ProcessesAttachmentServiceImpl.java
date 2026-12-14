@@ -119,17 +119,31 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     this.spaceService = spaceService;
   }
 
+  /**
+   * {@inheritDoc} Only an attachment whose link the attachment service
+   * stored is moved or copied: one whose link is refused, or fails, stays
+   * where it is. A link stored before the service fails to read it back stays
+   * linked to an attachment left where it is, as a document picked from a
+   * drive stays linked to its original.
+   */
   @Override
   public void linkAttachmentsToEntity(Attachment[] attachments, Long userId, Long entityId, String entityType, Long projectId) {
     if (attachments != null && attachments.length > 0) {
-      Arrays.stream(attachments).map(Attachment::getId).forEach(attachmentId -> {
+      List<Attachment> linkedAttachments = new ArrayList<>();
+      for (Attachment attachment : attachments) {
+        String attachmentId = attachment.getId();
         try {
           attachmentService.linkAttachmentToEntity(userId, entityId, entityType, attachmentId);
+          linkedAttachments.add(attachment);
+        } catch (IllegalAccessException | ObjectNotFoundException e) {
+          LOG.warn("Attachment {} isn't linked to {} {}: {}", attachmentId, entityType, entityId, e.getMessage());
         } catch (Exception e) {
           LOG.error("Error while attaching files to entity", e);
         }
-      });
-      moveOrCopyAttachmentsJcrNodes(Arrays.asList(attachments), entityId, entityType, entityId, entityType, false, projectId);
+      }
+      if (!linkedAttachments.isEmpty()) {
+        moveOrCopyAttachmentsJcrNodes(linkedAttachments, entityId, entityType, entityId, entityType, false, projectId);
+      }
     }
   }
 
@@ -440,10 +454,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * and it is a document, a file or a shortcut: one the user may remove is
    * marked to be moved, unless picked from a drive, and every other one to be
    * copied. The platform's session moves or copies them afterwards, so the
-   * user's rights are checked here, before anything is written.
+   * user's rights are checked here, before anything is written. For a
+   * process, the node the session reads, a shortcut's link node, is also read
+   * by the user without the platform administrators' entry, as the attachment
+   * service checks a link to a process (D-45): one the user reads only
+   * through that entry is refused as one they can't read.
    *
    * @param copiedIds ids kept without the user's read check, and marked to be
    *          copied
+   * @throws IllegalAccessException when the user can't read an attachment, or
+   *           reads one to link to a process only through the platform
+   *           administrators' entry
    * @throws IllegalArgumentException when the user reads an attachment that
    *           is not a document, a folder for instance, which the platform's
    *           session would move or copy with every node below it
@@ -460,7 +481,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       return selected;
     }
     String entityFolderPath = entityId > 0 ? getEntityFolderPath(projectId, entityType, entityId) : null;
-    SessionProvider userSessionProvider = getUserSessionProvider(userId);
+    Identity aclIdentity = getActingAclIdentity(userId);
+    boolean withoutAdministrators = WORKFLOW_ENTITY_TYPE.equals(entityType);
+    SessionProvider userSessionProvider = Utils.getUserSessionProvider(repositoryService, aclIdentity);
     try {
       Session systemSession = Utils.getSystemSession(sessionProviderService, repositoryService);
       Session userSession = userSessionProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
@@ -480,6 +503,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node node = getReadableNode(userSession, attachmentId);
           if (node == null) {
             throw new IllegalAccessException("User " + userId + " can't read the attachment " + attachmentId);
+          }
+          if (withoutAdministrators && !getDocumentArrival().readsWithoutAdministrators(node, aclIdentity)) {
+            throw new IllegalAccessException("User " + userId + " reads the attachment " + attachmentId
+                + " only through the platform administrators' entry");
           }
           if (!isDocument(node)) {
             throw new IllegalArgumentException(NOT_A_DOCUMENT);
@@ -509,18 +536,22 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                       .collect(Collectors.toSet());
   }
 
-  private SessionProvider getUserSessionProvider(long userId) throws IllegalAccessException {
+  /**
+   * @return the security identity of the user, who must be the current
+   *         thread's: a user session is opened as the thread's user, whatever
+   *         identity it is built with
+   */
+  private Identity getActingAclIdentity(long userId) throws IllegalAccessException {
     org.exoplatform.social.core.identity.model.Identity userIdentity = identityManager.getIdentity(String.valueOf(userId));
     Identity aclIdentity = userIdentity == null ? null : userACL.getUserIdentity(userIdentity.getRemoteId());
     if (aclIdentity == null) {
       throw new IllegalAccessException("User " + userId + " isn't an active user");
     }
-    // The session is opened as the current thread's user, whatever identity it is built with
     ConversationState conversationState = ConversationState.getCurrent();
     if (conversationState == null || !aclIdentity.getUserId().equals(conversationState.getIdentity().getUserId())) {
       throw new IllegalAccessException("User " + userId + " isn't the current user");
     }
-    return Utils.getUserSessionProvider(repositoryService, aclIdentity);
+    return aclIdentity;
   }
 
   /**

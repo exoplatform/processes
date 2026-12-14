@@ -1061,6 +1061,128 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A document the editor's session reads only through the platform
+   * administrators' entry refuses the process's save, on a creation and on an
+   * update, as one the editor can't read (D-45), while one the editor reads as
+   * a member is selected. The node read without that entry is the one the
+   * editor's session returned, for the editor's own identity. Mutation: drop
+   * the read without the entry, or pass it no identity or another node, and
+   * this test fails.
+   */
+  @Test
+  public void selectProcessAttachmentsRefusesADocumentReadOnlyThroughTheAdministratorsEntry() throws Exception {
+    mockRequesterSessions();
+    administratorsReadNode("adminRead", "/Groups/spaces/secret/Documents", true);
+    ExtendedNode memberRead = readableNode("memberRead", DRIVE_HOME, true);
+
+    for (long workflowId : new long[] { 0, WORKFLOW_ID }) {
+      assertThrows(IllegalAccessException.class,
+                   () -> processesAttachmentService.selectProcessAttachments(REQUESTER_ID,
+                                                                            workflowId,
+                                                                            workflowId == 0 ? 0 : PROJECT_ID,
+                                                                            new Attachment[] { attachment("memberRead"),
+                                                                                attachment("adminRead") }));
+    }
+    Attachment[] selected = processesAttachmentService.selectProcessAttachments(REQUESTER_ID,
+                                                                                WORKFLOW_ID,
+                                                                                PROJECT_ID,
+                                                                                new Attachment[] { attachment("memberRead") });
+
+    assertEquals(Collections.singletonList("memberRead"), ids(Arrays.asList(selected)));
+    verify(documentArrival, times(3)).readsWithoutAdministrators(memberRead, requesterAclIdentity);
+  }
+
+  /**
+   * A shortcut is decided on its own link node, the node the process holds and
+   * moves or copies: a shortcut the editor reads only through the platform
+   * administrators' entry refuses the save, whatever its target's list.
+   * Mutation: read another node than the one the editor's session returned
+   * and this test fails.
+   */
+  @Test
+  public void selectProcessAttachmentsDecidesAShortcutOnItsLinkNode() throws Exception {
+    mockRequesterSessions();
+    ExtendedNode shortcut = administratorsReadNode("shortcut", "/Users/r___/requester/Private/Documents", true);
+    linkNode(shortcut);
+
+    assertThrows(IllegalAccessException.class,
+                 () -> processesAttachmentService.selectProcessAttachments(REQUESTER_ID,
+                                                                          WORKFLOW_ID,
+                                                                          PROJECT_ID,
+                                                                          new Attachment[] { attachment("shortcut") }));
+
+    when(documentArrival.readsWithoutAdministrators(shortcut, requesterAclIdentity)).thenReturn(true);
+    Attachment[] selected = processesAttachmentService.selectProcessAttachments(REQUESTER_ID,
+                                                                                WORKFLOW_ID,
+                                                                                PROJECT_ID,
+                                                                                new Attachment[] { attachment("shortcut") });
+    assertEquals(Collections.singletonList("shortcut"), ids(Arrays.asList(selected)));
+  }
+
+  /**
+   * A request's attachments keep the reader rule of the user's own session:
+   * the administrators' entry counts there, and the read without it is asked
+   * for a process only. Mutation: read without the entry for every entity
+   * type and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsCountsTheAdministratorsEntry() throws Exception {
+    mockRequesterSessions();
+    administratorsReadNode("adminRead", "/Groups/spaces/secret/Documents", true);
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("adminRead"));
+
+    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
+                                                                                    DRAFT_ID,
+                                                                                    WORKFLOW_ID,
+                                                                                    PROJECT_ID,
+                                                                                    Collections.emptyList());
+
+    assertEquals(Collections.singletonList("adminRead"), ids(selected));
+    verify(documentArrival, never()).readsWithoutAdministrators(any(), nullable(Identity.class));
+  }
+
+  /**
+   * Only an attachment whose link the attachment service stored is moved or
+   * copied: one whose link it refuses, or whose link fails (an access list it
+   * can't read), stays where it is, a drive pick included, while the others
+   * are linked and moved or copied. Mutation: move or copy every attachment
+   * sent, or one whose link failed, and this test fails.
+   */
+  @Test
+  public void linkAttachmentsToEntityMovesOrCopiesOnlyTheStoredLinks() throws Exception {
+    mockRequesterSessions();
+    Workspace workspace = mockEntityFolder("workflow", WORKFLOW_ID);
+    String editorDocuments = "/Users/r___/requester/Private/Documents";
+    String processFolder = DRIVE_HOME + "/workflow/" + WORKFLOW_ID;
+    for (String id : Arrays.asList("refused", "refusedPick", "failed", "uploaded")) {
+      sourceNode(systemSession, id, folder(editorDocuments));
+    }
+    when(attachmentService.linkAttachmentToEntity(REQUESTER_ID,
+                                                  WORKFLOW_ID,
+                                                  "workflow",
+                                                  "refused")).thenThrow(new ObjectNotFoundException("not readable"));
+    when(attachmentService.linkAttachmentToEntity(REQUESTER_ID,
+                                                  WORKFLOW_ID,
+                                                  "workflow",
+                                                  "refusedPick")).thenThrow(new IllegalAccessException("not editable"));
+    when(attachmentService.linkAttachmentToEntity(REQUESTER_ID,
+                                                  WORKFLOW_ID,
+                                                  "workflow",
+                                                  "failed")).thenThrow(new IllegalStateException("unreadable access list"));
+    Attachment refusedPick = attachment("refusedPick");
+    refusedPick.setEXoDrive(true);
+
+    processesAttachmentService.linkAttachmentsToEntity(new Attachment[] { attachment("refused"), refusedPick,
+        attachment("failed"), attachment("uploaded") }, REQUESTER_ID, WORKFLOW_ID, "workflow", PROJECT_ID);
+
+    verify(workspace).move("/source/uploaded", processFolder + "/uploaded");
+    for (String refusedId : Arrays.asList("refused", "refusedPick", "failed")) {
+      verify(workspace, never()).move(eq("/source/" + refusedId), anyString());
+      verify(workspace, never()).copy(eq("/source/" + refusedId), anyString());
+    }
+  }
+
+  /**
    * A move removes the source folder only when it is the folder the processes
    * keep for the source entity in the process drive, never the folder a
    * user's document came from, nor a folder of the same names in another
@@ -1695,7 +1817,22 @@ public class ProcessesAttachmentServiceImplTest {
     return workspace;
   }
 
+  /**
+   * A node the requester's session reads, and the requester reads without the
+   * platform administrators' entry, as a member or through a share.
+   */
   private ExtendedNode readableNode(String id, String parentPath, boolean removable) throws Exception {
+    ExtendedNode node = administratorsReadNode(id, parentPath, removable);
+    when(documentArrival.readsWithoutAdministrators(node, requesterAclIdentity)).thenReturn(true);
+    return node;
+  }
+
+  /**
+   * A node the requester's session reads only through the platform
+   * administrators' entry: the arrival's mock reads it without that entry for
+   * no one.
+   */
+  private ExtendedNode administratorsReadNode(String id, String parentPath, boolean removable) throws Exception {
     systemNode(id, parentPath);
     ExtendedNode node = mock(ExtendedNode.class);
     when(node.isNodeType(NodetypeConstant.NT_FILE)).thenReturn(true);
