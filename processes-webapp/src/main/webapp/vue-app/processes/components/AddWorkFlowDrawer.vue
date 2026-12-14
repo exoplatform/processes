@@ -388,6 +388,9 @@ export default {
       this.resetInputs();
       this.close();
     });
+    this.$root.$on('workflow-save-failed', () => {
+      this.saving = false;
+    });
   },
   computed: {
     requestStatus() {
@@ -503,6 +506,7 @@ export default {
       this.illustrativeInput = this.storedIllustrationInput;
     },
     open(workflow, mode) {
+      this.saving = false;
       if (workflow) {
         this.workflow = Object.assign({}, workflow);
         this.workflowEnabled = workflow.enabled;
