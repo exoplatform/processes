@@ -124,9 +124,11 @@ export default {
           }
         })
         .then((doc) => this.manageNewCreatedDocument(doc))
-        .catch(() => {
+        .catch(error => {
+          // A refusal of the space's settings shows its rule's label: no document is created
+          const keptInside = error?.message === 'documents.space.keptInside.copyMoveShortcut';
           this.$root.$emit('processes-attachments-notification-alert', {
-            message: this.$t('processes.create.document.form.error.message'),
+            message: this.$t(keptInside ? error.message : 'processes.create.document.form.error.message'),
             type: 'error',
           });
         });

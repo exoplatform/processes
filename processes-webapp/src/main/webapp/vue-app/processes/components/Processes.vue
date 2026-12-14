@@ -62,6 +62,8 @@
 </template>
 
 <script>
+// The message code of a refusal by a space keeping its documents inside, a label of this bundle
+const KEPT_INSIDE_COPY_MOVE_SHORTCUT = 'documents.space.keptInside.copyMoveShortcut';
 
 export default {
   data () {
@@ -505,6 +507,21 @@ export default {
         }
       }).finally(() => this.loading = false);
     },
+    isKeptInsideRefusal(error) {
+      return error?.message === KEPT_INSIDE_COPY_MOVE_SHORTCUT;
+    },
+    // A refusal of the space's settings shows its rule's label, any other error the action's own
+    errorLabel(error, defaultLabelKey) {
+      return this.$t(this.isKeptInsideRefusal(error) ? error.message : defaultLabelKey);
+    },
+    // A draft or a request made without the documents its requester may not take shows the space's label
+    displayLeftOutOrSuccess(work, successLabelKey) {
+      if (work.attachmentRefusalCode) {
+        this.displayMessage({type: 'warning', message: this.$t(work.attachmentRefusalCode)});
+      } else {
+        this.displayMessage({type: 'success', message: this.$t(successLabelKey)});
+      }
+    },
     displayMessage(alert) {
       this.messageAction = alert.messageAction || null;
       this.messageTargetModel = alert.messageTargetModel || null;
@@ -526,8 +543,9 @@ export default {
           this.displayMessage({type: 'success', message: this.$t('processes.workflow.add.success.message')});
           this.showProcessFilter = true;
         }
-      }).catch(() => {
-        this.displayMessage( {type: 'error', message: this.$t('processes.workflow.add.error.message')});
+      }).catch(error => {
+        this.$root.$emit('workflow-save-failed');
+        this.displayMessage( {type: 'error', message: this.errorLabel(error, 'processes.workflow.add.error.message')});
       });
     },
     addWork(work) {
@@ -539,11 +557,12 @@ export default {
             const index = this.workDrafts.findIndex(draft => draft.id === work.draftId);
             this.workDrafts.splice(index, 1);
           }
-          this.displayMessage({type: 'success', message: this.$t('processes.work.add.success.message')});
+          this.displayLeftOutOrSuccess(newWork, 'processes.work.add.success.message');
           this.requestSubmitted = true;
         }
-      }).catch(() => {
-        this.displayMessage({type: 'error', message: this.$t('processes.work.add.error.message')});
+      }).catch(error => {
+        this.$root.$emit('work-add-failed');
+        this.displayMessage({type: 'error', message: this.errorLabel(error, 'processes.work.add.error.message')});
       });
     },
     createWorkDraft(workDraft, preSave) {
@@ -551,16 +570,20 @@ export default {
         if (draft) {
           if (preSave) {
             this.$root.$emit('pre-save-work-draft-added', draft);
-            this.displayMessage({type: 'success', message: this.$t('processes.workDraft.created.success.message')});
+            this.displayLeftOutOrSuccess(draft, 'processes.workDraft.created.success.message');
           } else {
             this.$root.$emit('work-draft-added', draft);
-            this.displayMessage({type: 'success', message: this.$t('processes.workDraft.add.success.message')});
+            this.displayLeftOutOrSuccess(draft, 'processes.workDraft.add.success.message');
           }
           this.workDrafts.unshift(draft);
           this.$root.$emit('update-url-path', 'draftDetails', `/myRequests/draftDetails/${draft.id}`);
         }
-      }).catch(() => {
-        this.displayMessage({type: 'error', message: this.$t('processes.workDraft.save.error.message')});
+      }).catch(error => {
+        if (preSave && this.isKeptInsideRefusal(error)) {
+          // No request of this process can be made while it holds such a document (D-23)
+          this.$root.$emit('close-work-drawer');
+        }
+        this.displayMessage({type: 'error', message: this.errorLabel(error, 'processes.workDraft.save.error.message')});
       });
     },
     updateWorkDraft(workDraft) {
@@ -629,8 +652,9 @@ export default {
           this.$root.$emit('workflow-updated', newWorkflow);
           this.displayMessage({type: 'success', message: this.$t('processes.workflow.update.success.message')});
         }
-      }).catch(() => {
-        this.displayMessage({type: 'error', message: this.$t('processes.workflow.update.error.message')});
+      }).catch(error => {
+        this.$root.$emit('workflow-save-failed');
+        this.displayMessage({type: 'error', message: this.errorLabel(error, 'processes.workflow.update.error.message')});
       });
     },
     onDialogClosed() {
