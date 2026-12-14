@@ -359,6 +359,38 @@ public class ProcessesStorageImplTest {
     }
   }
 
+  /**
+   * A process stores its requester list as the shared conversion gives it,
+   * the one the check of the documents the process may hold reads, so the
+   * check decides the entries the save stores. Mutation: convert the list
+   * here in another way and this test fails.
+   */
+  @Test
+  public void saveWorkFlowStoresTheRequesterEntriesOfTheSharedConversion() throws Exception {
+    when(identityManager.getIdentity(5L)).thenReturn(mock(Identity.class));
+    List<CreatorIdentityEntity> requesters = List.of(new CreatorIdentityEntity(new IdentityEntity("",
+                                                                                                  "hr",
+                                                                                                  "space",
+                                                                                                  new ProfileEntity(null,
+                                                                                                                    "hr"))));
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setId(1L);
+    workFlow.setProjectId(1L);
+    workFlow.setRequestsCreators(requesters);
+    WorkFlowEntity workFlowEntity = new WorkFlowEntity();
+    workFlowEntity.setId(1L);
+    workFlowEntity.setProjectId(1L);
+    ENTITY_MAPPER.when(() -> EntityMapper.toEntity(workFlow)).thenReturn(workFlowEntity);
+    when(workFlowDAO.find(1L)).thenReturn(workFlowEntity);
+    when(workFlowDAO.update(workFlowEntity)).thenReturn(workFlowEntity);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getRequesterEntries(spaceService, requesters))
+                   .thenReturn(Set.of("/spaces/hr", "john"));
+
+    this.processesStorage.saveWorkFlow(workFlow, 5L);
+
+    assertEquals(Set.of("/spaces/hr", "john"), workFlowEntity.getManager());
+  }
+
   @Test
   public void countWorksByWorkflow() throws Exception {
     processesStorage.countWorksByWorkflow(1L, false);
