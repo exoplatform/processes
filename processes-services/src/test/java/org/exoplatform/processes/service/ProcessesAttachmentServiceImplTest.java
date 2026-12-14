@@ -52,6 +52,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.processes.model.ProcessPermission;
 import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.attachments.model.Attachment;
@@ -1825,6 +1826,159 @@ public class ProcessesAttachmentServiceImplTest {
                                                                           Collections.emptySet(),
                                                                           attachments("unread").toArray(new Attachment[0])));
     verify(arrivalSessionProvider).close();
+  }
+
+  /**
+   * A new draft copies a process document of a space keeping its documents
+   * inside only for a requester who is a member of that space: any other
+   * requester's draft leaves it out, reported with its space and document,
+   * and takes the process's other documents; the membership is read once.
+   * The list returned is the one the copy writes the copies' ids into.
+   * Mutation: copy it for anyone, drop the report, read the membership for
+   * each document, or return a list the copy can't write, and this test
+   * fails.
+   */
+  @Test
+  public void selectDraftAttachmentsLeavesAKeptInsideDocumentOutForARequesterWhoIsNoMember() throws Exception {
+    mockRequesterSessions();
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
+    spaceDocument(session, "open", space("4", "/spaces/sales"), false);
+    spaceDocument(session, "kept", hr, true);
+    spaceDocument(session, "alsoKept", hr, true);
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow"))
+        .thenAnswer(invocation -> attachments("open", "kept", "alsoKept"));
+
+    when(spaceService.isMember(hr, "requester")).thenReturn(true);
+    List<SkippedAttachment> skipped = new ArrayList<>();
+    List<Attachment> copied = processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped);
+    assertEquals(Arrays.asList("open", "kept", "alsoKept"), ids(copied));
+    assertTrue(skipped.isEmpty());
+    copied.set(0, attachment("copy"));
+
+    when(spaceService.isMember(hr, "requester")).thenReturn(false);
+    copied = processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped);
+    assertEquals(Collections.singletonList("open"), ids(copied));
+    assertEquals(Arrays.asList(new SkippedAttachment("kept", 3L, "kept"), new SkippedAttachment("alsoKept", 3L, "alsoKept")),
+                 skipped);
+    verify(spaceService, times(2)).isMember(hr, "requester");
+  }
+
+  /**
+   * A draft copy into the drive of a process of another space, or of none,
+   * would take a document out of a space keeping its documents inside: it
+   * refuses the draft (D-23). A process holding no document opens no
+   * session. Mutation: skip rather than refuse, or accept a process with no
+   * space, and this test fails.
+   */
+  @Test
+  public void selectDraftAttachmentsRefusesACopyLeavingItsSpace() throws Exception {
+    mockRequesterSessions();
+    ExtendedSession session = mockCheckSession();
+    when(spaceService.isMember(any(Space.class), anyString())).thenReturn(true);
+    spaceDocument(session, "kept", space("3", SPACE_GROUP), true);
+    List<SkippedAttachment> skipped = new ArrayList<>();
+    assertTrue(processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped).isEmpty());
+    verify(arrivalSessionProvider, never()).getSession(nullable(String.class), any());
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow"))
+        .thenAnswer(invocation -> attachments("kept"));
+
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID))
+                   .thenReturn(space("4", "/spaces/sales"));
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> processesAttachmentService.selectDraftAttachments(REQUESTER_ID,
+                                                                                                                    WORKFLOW_ID,
+                                                                                                                    PROJECT_ID,
+                                                                                                                    skipped));
+    assertEquals(3L, refusal.getSpaceId());
+    assertEquals("kept", refusal.getDocumentId());
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(null);
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped));
+    assertTrue(skipped.isEmpty());
+  }
+
+  /**
+   * The membership is checked again when the request is created: a requester
+   * who left the process's space after the draft was saved gets the request
+   * without the draft's copy of a document that space keeps inside, deleted
+   * rather than moved into the request, and reported; a document of that
+   * space lying outside the draft's folder, such as the process's own, is
+   * left where it is and out of the request; the others are taken. A member
+   * takes them all and nothing is deleted. Mutation: take them for anyone,
+   * move the draft's copy, delete a node outside the draft's folder, or drop
+   * the report, and this test fails.
+   */
+  @Test
+  public void checkRequestAttachmentsDeletesTheDraftCopyOfARequesterWhoLeftTheSpace() throws Exception {
+    mockRequesterSessions();
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
+    ExtendedNode draftCopy = spaceDocument(session, "draftCopy", hr, true);
+    Node draftFolder = pathNode(DRAFT_FOLDER);
+    when(draftCopy.getParent()).thenReturn(draftFolder);
+    ExtendedNode processDocument = spaceDocument(session, "processDocument", hr, true);
+    Node processFolder = pathNode(DRIVE_HOME + "/workflow/" + WORKFLOW_ID);
+    when(processDocument.getParent()).thenReturn(processFolder);
+    spaceDocument(session, "pick", null, false);
+    List<Attachment> selected = attachments("draftCopy", "pick", "processDocument");
+
+    when(spaceService.isMember(hr, "requester")).thenReturn(true);
+    List<SkippedAttachment> skipped = new ArrayList<>();
+    assertEquals(Arrays.asList("draftCopy", "pick", "processDocument"),
+                 ids(processesAttachmentService.checkRequestAttachments(REQUESTER_ID, DRAFT_ID, PROJECT_ID, selected, skipped)));
+    assertTrue(skipped.isEmpty());
+    verify(draftCopy, never()).remove();
+
+    when(spaceService.isMember(hr, "requester")).thenReturn(false);
+    List<Attachment> taken = processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
+                                                                                DRAFT_ID,
+                                                                                PROJECT_ID,
+                                                                                selected,
+                                                                                skipped);
+
+    assertEquals(Collections.singletonList("pick"), ids(taken));
+    assertEquals(Arrays.asList(new SkippedAttachment("draftCopy", 3L, "draftCopy"),
+                               new SkippedAttachment("processDocument", 3L, "processDocument")),
+                 skipped);
+    InOrder order = inOrder(draftCopy, session);
+    order.verify(draftCopy).remove();
+    order.verify(session).save();
+    verify(processDocument, never()).remove();
+    verify(arrivalSessionProvider, times(2)).close();
+  }
+
+  /**
+   * A request that would take a document out of its space is refused before
+   * anything is written: a draft copy its requester may no longer take is not
+   * deleted either. Mutation: delete the skipped copies before every
+   * attachment is decided and this test fails.
+   */
+  @Test
+  public void checkRequestAttachmentsRefusesBeforeDeletingAnything() throws Exception {
+    mockRequesterSessions();
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
+    ExtendedNode draftCopy = spaceDocument(session, "draftCopy", hr, true);
+    Node draftFolder = pathNode(DRAFT_FOLDER);
+    when(draftCopy.getParent()).thenReturn(draftFolder);
+    spaceDocument(session, "salesDocument", space("4", "/spaces/sales"), true);
+
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
+                                                                                                                     DRAFT_ID,
+                                                                                                                     PROJECT_ID,
+                                                                                                                     attachments("draftCopy",
+                                                                                                                                 "salesDocument"),
+                                                                                                                     new ArrayList<>()));
+    assertEquals(4L, refusal.getSpaceId());
+    verify(draftCopy, never()).remove();
+    verify(session, never()).save();
   }
 
   /**

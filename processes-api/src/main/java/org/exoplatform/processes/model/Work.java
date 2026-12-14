@@ -66,6 +66,12 @@ public class Work {
   private List<Attachment> attachments;
 
   /**
+   * The attachments a draft or a request created now left out under "Keep
+   * documents inside the space", set by the server only
+   */
+  private List<SkippedAttachment> skippedAttachments;
+
+  /**
    * constructor for Work task object
    *
    * @param id Work id
