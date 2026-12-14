@@ -1478,6 +1478,33 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A new draft copies the list of the process's documents it is given, the
+   * one the check decided, and reads no attachment of the process again, so
+   * a document linked to the process between the check and the copy is not
+   * copied unchecked; each copy arrives as linked by the process's editor
+   * (D-42) and is linked to the draft. Mutation: copy the process's
+   * attachments as read again, or copy as the requester's read alone, and
+   * this test fails.
+   */
+  @Test
+  public void copyAttachmentsToEntityCopiesTheListItIsGivenAndReadsNoProcessAttachment() throws Exception {
+    CopyFixture copy = copyIntoTheEntityFolder("workdraft", DRAFT_ID, "pick", "/Users/e___/editor/Private/Documents/report.docx");
+    ArrivalOrigin linked = ArrivalOrigin.linked(requesterAclIdentity, WORKSPACE, copy.sourcePath);
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space, linked)).thenReturn(new ArrivalOutcome());
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow"))
+        .thenReturn(attachments("pick", "linkedSinceTheCheck"));
+    List<Attachment> decided = attachments("pick");
+
+    processesAttachmentService.copyAttachmentsToEntity(decided, REQUESTER_ID, WORKFLOW_ID, "workflow", DRAFT_ID, "workdraft", PROJECT_ID);
+
+    verify(copy.workspace).copy(copy.sourcePath, copy.copyPath);
+    verify(systemSession, never()).getNodeByIdentifier("linkedSinceTheCheck");
+    verify(attachmentService, never()).getAttachmentsByEntity(anyLong(), anyLong(), nullable(String.class));
+    verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space, linked);
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, DRAFT_ID, "workdraft", COPY_ID);
+  }
+
+  /**
    * A copy made from the same space's drive, a process's own attachment for
    * instance, and a copy outside every space drive, made for a process with no
    * space, take no arrival: neither opens a session for it. Mutation: drop
