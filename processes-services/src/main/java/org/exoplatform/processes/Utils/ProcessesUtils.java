@@ -1,7 +1,13 @@
 package org.exoplatform.processes.Utils;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.processes.model.CreatorIdentityEntity;
+import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -67,6 +73,32 @@ public class ProcessesUtils {
       LOG.error("Project Not found", e);
     }
     return null;
+  }
+
+  /**
+   * Converts a process's requester list, who can submit requests, into the
+   * entries the process stores and grants the right to submit a request
+   * with: a space as its group, which any membership of it grants, a space
+   * that no longer exists being left out, any other identity as its remote id
+   *
+   * @param spaceService the space service
+   * @param requestsCreators the requester list of the process
+   * @return the requester entries the process stores
+   */
+  public static Set<String> getRequesterEntries(SpaceService spaceService, List<CreatorIdentityEntity> requestsCreators) {
+    Set<String> requesterEntries = new HashSet<>();
+    for (CreatorIdentityEntity creatorIdentityEntity : requestsCreators) {
+      IdentityEntity creatorIdentity = creatorIdentityEntity.getIdentity();
+      if ("space".equals(creatorIdentity.getProviderId())) {
+        Space space = spaceService.getSpaceByPrettyName(creatorIdentity.getRemoteId());
+        if (space != null) {
+          requesterEntries.add(space.getGroupId());
+        }
+      } else {
+        requesterEntries.add(creatorIdentity.getRemoteId());
+      }
+    }
+    return requesterEntries;
   }
 
   public static <S, D> void broadcast(ListenerService listenerService, String eventName, S source, D data) {

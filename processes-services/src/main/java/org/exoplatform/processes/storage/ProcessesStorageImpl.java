@@ -33,8 +33,6 @@ import org.exoplatform.processes.dao.WorkDraftDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.WorkEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
-import org.exoplatform.processes.model.CreatorIdentityEntity;
-import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessesFilter;
 import org.exoplatform.processes.model.Work;
@@ -176,7 +174,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
         workFlow = createProject(workFlow);
         workFlowEntity.setProjectId(workFlow.getProjectId());
         workFlowEntity.setParticipator(workFlow.getParticipator());
-        workFlowEntity.setManager(getManagers(workFlow.getRequestsCreators()));
+        workFlowEntity.setManager(ProcessesUtils.getRequesterEntries(spaceService, workFlow.getRequestsCreators()));
       }
       workFlowEntity = workFlowDAO.create(workFlowEntity);
       WorkFlow newWorkflow = EntityMapper.fromEntity(workFlowEntity, illustrativeAttachment, null);
@@ -203,7 +201,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       } else {
         workFlowEntity.setParticipator(workFlowDAO.find(workFlowEntity.getId()).getParticipator());
       }
-      workFlowEntity.setManager(getManagers(workFlow.getRequestsCreators()));
+      workFlowEntity.setManager(ProcessesUtils.getRequesterEntries(spaceService, workFlow.getRequestsCreators()));
       workFlowEntity = workFlowDAO.update(workFlowEntity);
     }
     processesAttachmentService.linkAttachmentsToEntity(workFlow.getAttachments(),
@@ -714,21 +712,5 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     return Stream.of(membership,
                      ProcessesUtils.MANAGER_MEMBERSHIP_TYPE + ":" + group,
                      ProcessesUtils.MEMBER_MEMBERSHIP_TYPE + ":" + group);
-  }
-  
-  private Set<String> getManagers(List<CreatorIdentityEntity> requestsCreators) {
-    Set<String> managers = new HashSet<>();
-    for (CreatorIdentityEntity creatorIdentityEntity : requestsCreators) {
-      IdentityEntity creatorIdentity = creatorIdentityEntity.getIdentity();
-      if ("space".equals(creatorIdentity.getProviderId())) {
-        Space space = spaceService.getSpaceByPrettyName(creatorIdentity.getRemoteId());
-        if (space != null) {
-          managers.add(space.getGroupId());
-        }
-      } else {
-        managers.add(creatorIdentity.getRemoteId());
-      }
-    }
-    return managers;
   }
 }
