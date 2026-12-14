@@ -66,6 +66,13 @@ public class WorkEntity {
 
   private List<Attachment> attachments;
 
+  /**
+   * The message code of the attachments a draft or a request created now left
+   * out under "Keep documents inside the space", null when none was: set by
+   * the server only
+   */
+  private String           attachmentRefusalCode;
+
   public WorkEntity(long id,
                     String title,
                     String description,
