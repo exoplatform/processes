@@ -16,6 +16,7 @@ import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
@@ -31,6 +32,7 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
@@ -94,6 +96,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   private static final String          GROUP_ID_PARAMETER   = "${groupId}";
 
   private static final String          NOT_A_DOCUMENT       = "attachment_is_not_a_document";
+
+  /** The action a refusal to attach a document to a process is logged with */
+  private static final String          ATTACH_TO_PROCESS_ACTION = "attachToProcess";
 
   private static DateTimeFormatter     formatter            = DateTimeFormatter.ofPattern("yyyyMMdd");
 
@@ -414,6 +419,55 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                              projectId).toArray(new Attachment[0]);
   }
 
+  /**
+   * {@inheritDoc} The documents are read through a system session, as the
+   * selection already checked the user's read of the ones sent, and the
+   * process holds the linked ones whoever reads them.
+   */
+  @Override
+  public void checkProcessAttachments(long userId,
+                                      long workflowId,
+                                      long projectId,
+                                      String spaceId,
+                                      Set<String> requesterEntries,
+                                      Attachment[] selectedAttachments) throws IllegalAccessException {
+    Set<String> attachmentIds = new LinkedHashSet<>();
+    if (selectedAttachments != null) {
+      Arrays.stream(selectedAttachments)
+            .filter(attachment -> attachment != null && StringUtils.isNotBlank(attachment.getId()))
+            .forEach(attachment -> attachmentIds.add(attachment.getId()));
+    }
+    if (workflowId > 0) {
+      attachmentIds.addAll(getLinkedIds(userId, workflowId));
+    }
+    if (attachmentIds.isEmpty()) {
+      return;
+    }
+    Space processSpace = getProcessSpace(projectId, spaceId);
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Map<String, Boolean> keptInsideBySpace = new HashMap<>();
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
+                                                        repositoryService.getCurrentRepository());
+      for (String attachmentId : attachmentIds) {
+        Node node = getNodeOrNull(systemSession, attachmentId);
+        Space space = node == null ? null : getKeptInsideSpace(guard, node, keptInsideBySpace);
+        if (space != null && (processSpace == null || !space.getId().equals(processSpace.getId())
+            || !isGrantedToMembersOnly(space, requesterEntries))) {
+          throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                       space.getSpaceId(),
+                                                       guard.getDocumentIdentifier(node),
+                                                       ATTACH_TO_PROCESS_ACTION);
+        }
+      }
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't check the documents the process " + workflowId + " will hold", e);
+    } finally {
+      systemProvider.close();
+    }
+  }
+
   @Override
   public Attachment createNewFormDocument(Long userIdentityId,
                                           String title,
@@ -521,6 +575,70 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       userSessionProvider.close();
     }
     return selected;
+  }
+
+  /**
+   * @return the space keeping its documents inside that the node belongs to,
+   *         a shortcut deciding as its target, null when its space doesn't
+   *         keep them inside or it lies in no space; whether a space keeps its
+   *         documents inside is read once per map
+   * @throws RepositoryException when the node's space can't be read
+   */
+  private Space getKeptInsideSpace(DocumentSpaceGuard guard,
+                                   Node node,
+                                   Map<String, Boolean> keptInsideBySpace) throws RepositoryException {
+    Space space = guard.getDocumentSpace(node);
+    if (space == null) {
+      return null;
+    }
+    return keptInsideBySpace.computeIfAbsent(space.getId(), id -> guard.isDocumentsKeptInside(space)) ? space : null;
+  }
+
+  /**
+   * Reads the requester entries as a process grants them the right to submit
+   * a request ({@code EntityMapper#isGranted}): a group, which any membership
+   * of it grants, a membership, or a user name. An empty entry grants no one.
+   *
+   * @return true when every entry grants that right to members of the space
+   *         only: the space's group, under any membership type, or the user
+   *         name of one of its members
+   */
+  private boolean isGrantedToMembersOnly(Space space, Set<String> requesterEntries) {
+    if (requesterEntries == null) {
+      return true;
+    }
+    for (String entry : requesterEntries) {
+      if (StringUtils.isBlank(entry)) {
+        continue;
+      }
+      MembershipEntry membershipEntry = entry.startsWith("/") ? new MembershipEntry(entry) : MembershipEntry.parse(entry);
+      boolean membersOnly = membershipEntry == null ? spaceService.isMember(space, entry)
+                                                    : space.getGroupId().equals(membershipEntry.getGroup());
+      if (!membersOnly) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * @return the space a process will be in once saved: the space sent, or
+   *         when none is sent the space of its project, null for none
+   */
+  private Space getProcessSpace(long projectId, String spaceId) {
+    if (spaceId != null) {
+      return spaceService.getSpaceById(spaceId);
+    }
+    return projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
+  }
+
+  private Node getNodeOrNull(Session session, String attachmentId) throws RepositoryException {
+    try {
+      return ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
+    } catch (ItemNotFoundException e) {
+      LOG.debug("Attachment {} no longer exists", attachmentId, e);
+      return null;
+    }
   }
 
   private Set<String> getLinkedIds(long userId, long workflowId) throws IllegalAccessException {
