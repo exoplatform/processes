@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -33,15 +34,20 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.file.services.FileStorageException;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.processes.model.CreatorIdentityEntity;
+import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessPermission;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.ProfileEntity;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.processes.model.WorkStatus;
 import org.exoplatform.processes.storage.ProcessesStorage;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
@@ -969,6 +975,84 @@ public class ProcessesServiceImplTest {
     verify(processesStorage, times(1)).saveWorkFlow(any(), anyLong());
   }
 
+  /**
+   * A new process's documents are decided, once selected, against the space
+   * it is created in and the requester entries its save stores, and a refusal
+   * leaves nothing saved. Mutation: drop the check, pass it the client's list
+   * or other requester entries, or save before it, and this test fails.
+   */
+  @Test
+  public void createWorkflowChecksItsDocumentsAgainstItsSpaceAndRequestersBeforeSaving() throws Exception {
+    Space space = new Space();
+    space.setGroupId(PROCESS_SPACE_GROUP);
+    when(spaceService.getSpaceByPrettyName("hr")).thenReturn(space);
+    Attachment[] sentAttachments = new Attachment[] { attachment("kept"), attachment("uploaded") };
+    Attachment[] selectedAttachments = new Attachment[] { attachment("kept") };
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setSpaceId("3");
+    workFlow.setRequestsCreators(Collections.singletonList(spaceRequester("hr")));
+    workFlow.setAttachments(sentAttachments);
+    when(processesAttachmentService.selectProcessAttachments(PROCESSES_ADMIN_ID,
+                                                             0,
+                                                             0,
+                                                             sentAttachments)).thenReturn(selectedAttachments);
+
+    processesService.createWorkFlow(workFlow, PROCESSES_ADMIN_ID);
+
+    verify(processesAttachmentService).checkProcessAttachments(PROCESSES_ADMIN_ID,
+                                                               0,
+                                                               0,
+                                                               "3",
+                                                               Collections.singleton(PROCESS_SPACE_GROUP),
+                                                               selectedAttachments);
+    verify(processesStorage).saveWorkFlow(workFlow, PROCESSES_ADMIN_ID);
+
+    doThrow(keptInsideRefusal()).when(processesAttachmentService)
+                                .checkProcessAttachments(anyLong(), anyLong(), anyLong(), any(), any(), any());
+    WorkFlow refusedWorkFlow = new WorkFlow();
+    refusedWorkFlow.setSpaceId("3");
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesService.createWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID));
+    verify(processesStorage, never()).saveWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID);
+  }
+
+  /**
+   * An updated process's documents, those it already holds included, are
+   * decided against the space it will be in: the space sent, which a move
+   * changes, or when none is sent the space of its stored project, and a
+   * refusal leaves nothing saved. Mutation: pass the client's project, drop
+   * the space sent, or save before the check, and this test fails.
+   */
+  @Test
+  public void updateWorkflowChecksItsDocumentsAgainstTheSpaceItWillBeIn() throws Exception {
+    WorkFlow storedWorkFlow = new WorkFlow();
+    storedWorkFlow.setId(WORKFLOW_ID);
+    storedWorkFlow.setProjectId(PROCESS_PROJECT_ID);
+    storedWorkFlow.setAcl(new ProcessPermission(true, true, false, false));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, PROCESSES_ADMIN_ID)).thenReturn(storedWorkFlow);
+    Attachment[] selectedAttachments = new Attachment[0];
+    when(processesAttachmentService.selectProcessAttachments(anyLong(), anyLong(), anyLong(), any()))
+        .thenReturn(selectedAttachments);
+
+    WorkFlow movedWorkFlow = movedWorkFlow("4");
+    movedWorkFlow.setProjectId(OTHER_PROJECT_ID);
+    processesService.updateWorkFlow(movedWorkFlow, PROCESSES_ADMIN_ID);
+    verify(processesAttachmentService).checkProcessAttachments(PROCESSES_ADMIN_ID,
+                                                               WORKFLOW_ID,
+                                                               PROCESS_PROJECT_ID,
+                                                               "4",
+                                                               Collections.emptySet(),
+                                                               selectedAttachments);
+    verify(processesStorage).saveWorkFlow(movedWorkFlow, PROCESSES_ADMIN_ID);
+
+    doThrow(keptInsideRefusal()).when(processesAttachmentService)
+                                .checkProcessAttachments(anyLong(), anyLong(), anyLong(), any(), any(), any());
+    WorkFlow refusedWorkFlow = movedWorkFlow("5");
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesService.updateWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID));
+    verify(processesStorage, never()).saveWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID);
+  }
+
   @Test
   public void updateWork() throws ObjectNotFoundException, IllegalAccessException {
     Work work = new Work();
@@ -1323,6 +1407,14 @@ public class ProcessesServiceImplTest {
     Attachment attachment = new Attachment();
     attachment.setId(id);
     return attachment;
+  }
+
+  private CreatorIdentityEntity spaceRequester(String prettyName) {
+    return new CreatorIdentityEntity(new IdentityEntity("", prettyName, "space", new ProfileEntity(null, prettyName)));
+  }
+
+  private DocumentKeptInsideRefusedException keptInsideRefusal() {
+    return new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT, 3L, "kept", "attachToProcess");
   }
 
   private Work storedWork(long workId, long projectId) {

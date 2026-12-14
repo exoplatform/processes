@@ -82,11 +82,14 @@ public class ProcessesUtils {
    * that no longer exists being left out, any other identity as its remote id
    *
    * @param spaceService the space service
-   * @param requestsCreators the requester list of the process
+   * @param requestsCreators the requester list of the process, null for none
    * @return the requester entries the process stores
    */
   public static Set<String> getRequesterEntries(SpaceService spaceService, List<CreatorIdentityEntity> requestsCreators) {
     Set<String> requesterEntries = new HashSet<>();
+    if (requestsCreators == null) {
+      return requesterEntries;
+    }
     for (CreatorIdentityEntity creatorIdentityEntity : requestsCreators) {
       IdentityEntity creatorIdentity = creatorIdentityEntity.getIdentity();
       if ("space".equals(creatorIdentity.getProviderId())) {

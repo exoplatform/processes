@@ -28,6 +28,7 @@ import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.model.*;
 import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.storage.ProcessesStorage;
+import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -128,7 +129,16 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (workFlow.getIllustrativeAttachment() != null) {
       workFlow.getIllustrativeAttachment().setId(null);
     }
-    workFlow.setAttachments(processesAttachmentService.selectProcessAttachments(userId, 0, 0, workFlow.getAttachments()));
+    Attachment[] attachments = processesAttachmentService.selectProcessAttachments(userId, 0, 0, workFlow.getAttachments());
+    // Refused before anything is saved, against the requester entries the save stores
+    processesAttachmentService.checkProcessAttachments(userId,
+                                                       0,
+                                                       0,
+                                                       workFlow.getSpaceId(),
+                                                       ProcessesUtils.getRequesterEntries(spaceService,
+                                                                                          workFlow.getRequestsCreators()),
+                                                       attachments);
+    workFlow.setAttachments(attachments);
     return processesStorage.saveWorkFlow(workFlow, userId);
   }
 
@@ -163,10 +173,20 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (oldWorkFlow.equals(workFlow)) {
       throw new IllegalArgumentException("there are no changes to save");
     }
-    workFlow.setAttachments(processesAttachmentService.selectProcessAttachments(userId,
-                                                                                workFlow.getId(),
-                                                                                oldWorkFlow.getProjectId(),
-                                                                                workFlow.getAttachments()));
+    Attachment[] attachments = processesAttachmentService.selectProcessAttachments(userId,
+                                                                                   workFlow.getId(),
+                                                                                   oldWorkFlow.getProjectId(),
+                                                                                   workFlow.getAttachments());
+    // Every document the process will hold, those already linked included, against
+    // the space it will be in and the requester entries the save stores
+    processesAttachmentService.checkProcessAttachments(userId,
+                                                       workFlow.getId(),
+                                                       oldWorkFlow.getProjectId(),
+                                                       workFlow.getSpaceId(),
+                                                       ProcessesUtils.getRequesterEntries(spaceService,
+                                                                                          workFlow.getRequestsCreators()),
+                                                       attachments);
+    workFlow.setAttachments(attachments);
     return processesStorage.saveWorkFlow(workFlow, userId);
   }
 
