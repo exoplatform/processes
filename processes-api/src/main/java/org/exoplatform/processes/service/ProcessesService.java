@@ -79,6 +79,9 @@ public interface ProcessesService {
    * @param workFlow the process to create
    * @param userId identity id of the creator, the current user
    * @return the created process
+   * @throws IllegalArgumentException with the message code
+   *           {@code processes.workflow.requestsCreators.mandatory} when the
+   *           process carries no requester list, before anything is written
    * @throws IllegalAccessException when the user may not create a process; a
    *           {@code DocumentKeptInsideRefusedException}, naming the space and
    *           the document, when the process may not hold one of its documents
@@ -86,9 +89,10 @@ public interface ProcessesService {
    */
   WorkFlow createWorkFlow(WorkFlow workFlow, long userId) throws IllegalAccessException;
 
-
   /**
-   * Updates a process, with the documents selected for its editor.
+   * Updates a process, with the documents selected for its editor. An update
+   * that carries no requester list keeps the stored requesters, which its
+   * documents are checked against.
    *
    * @param workFlow the process to update
    * @param userId identity id of the editor, the current user
