@@ -549,8 +549,8 @@ public class ProcessesAttachmentServiceImplTest {
    * beyond the space's members refuses it before it exists, naming the
    * folder. A folder of a space that doesn't keep them inside, or of no
    * space, takes it anyway. Mutation: drop the check, compare another space,
-   * accept a process with no space, or skip the requester rule, and this test
-   * fails.
+   * accept a process with no space, skip the requester rule, or leave a blank
+   * path or drive name undecided, and this test fails.
    */
   @Test
   public void createNewFormDocumentIsRefusedInAKeptInsideFolderBeyondTheProcessSpaceOrItsMembers() throws Exception {
@@ -589,6 +589,23 @@ public class ProcessesAttachmentServiceImplTest {
     assertFormRefused(hr);
     PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(null);
     assertFormRefused(hr);
+    verify(attachmentService, times(1)).createNewDocument(any(), any(), any(), any(), any());
+
+    // The path the client sends while a process is edited, ' ', is the drive's root: it is decided, as a blank drive name is
+    UTILS.when(() -> Utils.getParentFolderNode(userSession, manageDriveService, nodeHierarchyCreator, nodeFinder, "hrDrive", " "))
+         .thenReturn(hrFolder);
+    UTILS.when(() -> Utils.getParentFolderNode(userSession, manageDriveService, nodeHierarchyCreator, nodeFinder, " ", "forms"))
+         .thenReturn(hrFolder);
+    for (String[] blank : new String[][] { { " ", "hrDrive" }, { "forms", " " } }) {
+      assertThrows(DocumentKeptInsideRefusedException.class,
+                   () -> processesAttachmentService.createNewFormDocument(REQUESTER_ID,
+                                                                          "form",
+                                                                          blank[0],
+                                                                          blank[1],
+                                                                          "template",
+                                                                          "workflow",
+                                                                          WORKFLOW_ID));
+    }
     verify(attachmentService, times(1)).createNewDocument(any(), any(), any(), any(), any());
 
     processesAttachmentService.createNewFormDocument(REQUESTER_ID, "form", "forms", "personal", "template", "workflow", WORKFLOW_ID);
