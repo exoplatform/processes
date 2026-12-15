@@ -2136,12 +2136,15 @@ public class ProcessesAttachmentServiceImplTest {
    * its documents inside refuses the request, and a copy of the process
    * space's document left there is left out and deleted; a copy of the
    * process space's document left in a protected space's drive, its process
-   * having moved, is decided by both, and refused; one moved out of every
+   * having moved, is decided by both, and refused, as is a copy of a
+   * protected space's document moved into the process space's drive out of
+   * the draft's folders; one of the process space's document moved out of every
    * draft's folder is left out and left where it is. Mutation: decide a
    * draft's copy by the drive it lies in, a recorded origin as none, take a
    * node with no origin recorded, delete one, or decide a copy left in
-   * another space's drive by its origin alone, its drive alone or the first
-   * space deciding it alone, or delete a copy outside the draft's folders,
+   * another space's drive by its origin alone, its drive alone, the first or
+   * the last space deciding it alone, or delete a copy outside the draft's
+   * folders,
    * and this test fails.
    */
   @Test
@@ -2198,6 +2201,8 @@ public class ProcessesAttachmentServiceImplTest {
     documentIn(session, "hrCopyLeftSales", sales, true, salesDraftFolder);
     // A copy of the process space's document moved by hand out of every draft's folder
     ExtendedNode hrCopyMovedOut = documentIn(session, "hrCopyMovedOut", hr, true, DRIVE_HOME + "/forms");
+    // A copy of a protected space's document moved by hand into the process space's drive, out of the draft's folders
+    documentIn(session, "salesCopyMovedOut", hr, true, DRIVE_HOME + "/forms");
     Map<String, Long> movedOrigins = Map.of("personalCopy",
                                             0L,
                                             "leftCopy",
@@ -2209,7 +2214,9 @@ public class ProcessesAttachmentServiceImplTest {
                                             "hrCopyLeftSales",
                                             3L,
                                             "hrCopyMovedOut",
-                                            3L);
+                                            3L,
+                                            "salesCopyMovedOut",
+                                            4L);
     List<SkippedAttachment> leftOut = new ArrayList<>();
     assertEquals(Collections.singletonList("personalCopy"),
                  ids(processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
@@ -2223,7 +2230,7 @@ public class ProcessesAttachmentServiceImplTest {
                  leftOut);
     verify(hrCopyLeftOpen).remove();
     verify(hrCopyMovedOut, never()).remove();
-    for (String leaving : new String[] { "placed", "leftCopy", "salesCopyLeftOpen", "hrCopyLeftSales" }) {
+    for (String leaving : new String[] { "placed", "leftCopy", "salesCopyLeftOpen", "hrCopyLeftSales", "salesCopyMovedOut" }) {
       assertThrows(leaving,
                    DocumentKeptInsideRefusedException.class,
                    () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
