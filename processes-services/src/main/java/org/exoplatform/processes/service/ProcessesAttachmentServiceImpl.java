@@ -483,7 +483,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                       skipped);
       for (SkippedAttachment skippedAttachment : skipped) {
         String attachmentId = skippedAttachment.getAttachmentId();
-        if (draftCopyIds.contains(attachmentId)) {
+        // Only the draft's own copies are deleted, in its folder wherever its process lies now
+        if (recordedOrigins.containsKey(attachmentId)
+            && isInEntityFolder(systemSession, attachmentId, draftFolderPath, WORK_DRAFT_ENTITY_TYPE, draftId)) {
           skippedDraftCopies.add(((ExtendedSession) systemSession).getNodeByIdentifier(attachmentId));
         }
       }
@@ -739,15 +741,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * a requester who is a member of that space now; for any other requester it
    * is left out and added to {@code skippedAttachments}. The process's space
    * and the requester's membership are read only when such a document comes.
-   * A draft's copy, made and recorded by the draft's first save and still
-   * lying in the draft's folder in the process space's drive, is decided as
-   * the document it was copied from, by the space recorded for it; any other
-   * node is decided by the drive it lies in: a node with no origin recorded
-   * (a copy made before origins were recorded, a node placed there by hand),
-   * and a copy left in the draft's folder of another space's drive after its
-   * process moved.
+   * A draft's copy, made and recorded by the draft's first save, is decided as
+   * the document it was copied from, by the space recorded for it, and, unless
+   * it still lies in the draft's folder in the process space's drive, also by
+   * the drive it lies in, a copy left in another space's drive after its
+   * process moved; any other node, one with no origin recorded included (a
+   * copy made before origins were recorded, a node placed there by hand), is
+   * decided by the drive it lies in. A node decided by two spaces is refused
+   * or left out as either of them refuses it or leaves it out.
    *
-   * @param draftCopyIds ids of the draft's copies decided by their origin
+   * @param draftCopyIds ids of the draft's copies lying in its folder of the
+   *          process space's drive, decided by their origin alone
    * @param copyOrigins the space each draft copy was copied from, 0 for none,
    *          by attachment id
    * @return the attachments taken, in their order, an attachment whose node
@@ -774,27 +778,30 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Node node = attachment == null || StringUtils.isBlank(attachment.getId()) ? null
                                                                                  : getNodeOrNull(systemSession,
                                                                                                  attachment.getId());
-      Space space;
-      if (node == null) {
-        space = null;
-      } else if (draftCopyIds.contains(attachment.getId())) {
-        space = getRecordedKeptInsideSpace(guard, copyOrigins.get(attachment.getId()), keptInsideBySpace);
-      } else {
-        space = getKeptInsideSpace(guard, node, keptInsideBySpace);
-      }
-      if (space == null) {
+      List<Space> spaces = node == null ? Collections.emptyList()
+                                        : getKeptInsideSpaces(guard,
+                                                              node,
+                                                              attachment.getId(),
+                                                              draftCopyIds,
+                                                              copyOrigins,
+                                                              keptInsideBySpace);
+      if (spaces.isEmpty()) {
         taken.add(attachment);
         continue;
       }
       if (processSpace == null) {
         processSpace = projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
       }
-      if (processSpace == null || !space.getId().equals(processSpace.getId())) {
-        throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
-                                                     space.getSpaceId(),
-                                                     guard.getDocumentIdentifier(node),
-                                                     ATTACH_TO_PROCESS_ACTION);
+      for (Space space : spaces) {
+        if (processSpace == null || !space.getId().equals(processSpace.getId())) {
+          throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                       space.getSpaceId(),
+                                                       guard.getDocumentIdentifier(node),
+                                                       ATTACH_TO_PROCESS_ACTION);
+        }
       }
+      // Every space deciding the node is the process's own
+      Space space = processSpace;
       if (member == null) {
         member = spaceService.isMember(space, getActingAclIdentity(userId).getUserId());
       }
@@ -847,6 +854,35 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       return null;
     }
     return keptInsideBySpace.computeIfAbsent(space.getId(), id -> guard.isDocumentsKeptInside(space)) ? space : null;
+  }
+
+  /**
+   * @return the spaces keeping their documents inside that decide the node:
+   *         for a draft's copy, its recorded origin's, and the drive's it
+   *         lies in unless it lies in the draft's folder of the process
+   *         space's drive; for any other node, its drive's
+   */
+  private List<Space> getKeptInsideSpaces(DocumentSpaceGuard guard,
+                                          Node node,
+                                          String attachmentId,
+                                          Set<String> draftCopyIds,
+                                          Map<String, Long> copyOrigins,
+                                          Map<String, Boolean> keptInsideBySpace) throws RepositoryException {
+    List<Space> spaces = new ArrayList<>(2);
+    Long originSpaceId = copyOrigins.get(attachmentId);
+    if (originSpaceId != null) {
+      Space originSpace = getRecordedKeptInsideSpace(guard, originSpaceId, keptInsideBySpace);
+      if (originSpace != null) {
+        spaces.add(originSpace);
+      }
+    }
+    if (!draftCopyIds.contains(attachmentId)) {
+      Space driveSpace = getKeptInsideSpace(guard, node, keptInsideBySpace);
+      if (driveSpace != null) {
+        spaces.add(driveSpace);
+      }
+    }
+    return spaces;
   }
 
   /**

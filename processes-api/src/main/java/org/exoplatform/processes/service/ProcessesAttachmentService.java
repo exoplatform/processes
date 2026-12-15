@@ -183,12 +183,13 @@ public interface ProcessesAttachmentService {
      * taken only by a request of a process of that same space, and only for a
      * requester who is a member of that space when the request is created.
      * A draft's copy of a process document, made and recorded by the draft's
-     * first save and still lying in the draft's folder in the process space's
-     * drive, is decided as the document it was copied from, by the space
-     * recorded for it; any other node is decided by the drive it lies in: one
-     * with no origin recorded (a copy made before origins were recorded, a
-     * node placed there by hand), and a copy left in the draft's folder of
-     * another space's drive after its process moved.
+     * first save, is decided as the document it was copied from, by the space
+     * recorded for it, and, unless it still lies in the draft's folder in the
+     * process space's drive, also by the drive it lies in (a copy left in
+     * another space's drive after its process moved); any other node, one
+     * with no origin recorded included (a copy made before origins were
+     * recorded, a node placed there by hand), is decided by the drive it lies
+     * in.
      * For any other requester such a document is left out and reported: a
      * draft's copy is deleted rather than moved into the request, any other
      * one is left where it is.
