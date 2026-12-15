@@ -580,7 +580,7 @@ export default {
         }
       }).catch(error => {
         if (preSave && this.isKeptInsideRefusal(error)) {
-          // No request of this process can be made while it holds such a document (D-23)
+          // The request drawer closes: no request of this process is made from it while it holds such a document (D-23)
           this.$root.$emit('close-work-drawer');
         }
         this.displayMessage({type: 'error', message: this.errorLabel(error, 'processes.workDraft.save.error.message')});
