@@ -242,6 +242,7 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                              work.getDraftId(),
                                                                              workFlow.getProjectId(),
                                                                              selectedAttachments,
+                                                                             processesStorage.getWorkDraftCopyOrigins(work.getDraftId()),
                                                                              skippedAttachments));
       Work request = processesStorage.saveWork(work, userId);
       if (request != null) {

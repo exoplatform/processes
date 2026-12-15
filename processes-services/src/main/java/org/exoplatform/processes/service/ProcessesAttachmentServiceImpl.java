@@ -148,7 +148,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         }
       }
       if (!linkedAttachments.isEmpty()) {
-        moveOrCopyAttachmentsJcrNodes(linkedAttachments, entityId, entityType, entityId, entityType, false, projectId);
+        moveOrCopyAttachmentsJcrNodes(linkedAttachments, entityId, entityType, entityId, entityType, false, projectId, null);
       }
     }
   }
@@ -177,13 +177,19 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   }
 
+  /**
+   * @param copyOrigins when not null, the map each copy's attachment id is put
+   *          in with the id of the space its source lies in, 0 for none; a
+   *          source whose space can't be read is not copied
+   */
   private void moveOrCopyAttachmentsJcrNodes(List<Attachment> attachments,
                                              Long sourceEntityId,
                                              String sourceEntityType,
                                              Long destEntityId,
                                              String destEntityType,
                                              boolean copy,
-                                             Long projectId) {
+                                             Long projectId,
+                                             Map<String, Long> copyOrigins) {
     Map<String, String[]> permissions = new HashMap<>();
     Map<Integer, Attachment> updatedAttachments = new HashMap<>();
     Identity actingIdentity = ConversationState.getCurrent().getIdentity();
@@ -286,6 +292,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
             sourceEntityFolder.set(sourceEntityIdNode);
           }
         } else {
+          // Read before the copy: a copy whose origin can't be recorded isn't made
+          long originSpaceId = copyOrigins == null ? 0 : getSourceSpaceId(attachmentNode);
           session.save();
           Workspace workspace = session.getWorkspace();
           String sourcePath = attachmentNode.getPath();
@@ -298,8 +306,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           processDocument(copyNode, currentUser);
-          Attachment copyAttachment = attachmentService.getAttachmentById(((ExtendedNode) copyNode).getIdentifier());
+          String copyId = ((ExtendedNode) copyNode).getIdentifier();
+          Attachment copyAttachment = attachmentService.getAttachmentById(copyId);
           updatedAttachments.put(index, copyAttachment);
+          if (copyOrigins != null) {
+            copyOrigins.put(copyId, originSpaceId);
+          }
         }
       } catch (Exception e) {
         LOG.error("Error while moving or copying attachments", e);
@@ -332,7 +344,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                     destEntityId,
                                     destEntityType,
                                     false,
-                                    projectId);
+                                    projectId,
+                                    null);
       linkFromEntityToEntity(userId, attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true);
     } else {
       createWorkflowTaskFolder(userId, projectId, destEntityType, destEntityId);
@@ -353,7 +366,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                     destEntityId,
                                     destEntityType,
                                     false,
-                                    projectId);
+                                    projectId,
+                                    null);
       linkFromEntityToEntity(userId, attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true);
     } else {
       createWorkflowTaskFolder(userId, projectId, destEntityType, destEntityId);
@@ -378,23 +392,32 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       LOG.error("Error while getting entity attachments", e);
     }
     if (!attachments.isEmpty()) {
-      moveOrCopyAttachmentsJcrNodes(attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true, projectId);
+      moveOrCopyAttachmentsJcrNodes(attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true, projectId, null);
       linkFromEntityToEntity(userId, attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, false);
     }
   }
 
   @Override
-  public void copyAttachmentsToEntity(List<Attachment> attachments,
-                                      Long userId,
-                                      Long sourceEntityId,
-                                      String sourceEntityType,
-                                      Long destEntityId,
-                                      String destEntityType,
-                                      Long projectId) {
+  public Map<String, Long> copyAttachmentsToEntity(List<Attachment> attachments,
+                                                   Long userId,
+                                                   Long sourceEntityId,
+                                                   String sourceEntityType,
+                                                   Long destEntityId,
+                                                   String destEntityType,
+                                                   Long projectId) {
+    Map<String, Long> copyOrigins = new HashMap<>();
     if (attachments != null && !attachments.isEmpty()) {
-      moveOrCopyAttachmentsJcrNodes(attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, true, projectId);
+      moveOrCopyAttachmentsJcrNodes(attachments,
+                                    sourceEntityId,
+                                    sourceEntityType,
+                                    destEntityId,
+                                    destEntityType,
+                                    true,
+                                    projectId,
+                                    copyOrigins);
       linkFromEntityToEntity(userId, attachments, sourceEntityId, sourceEntityType, destEntityId, destEntityType, false);
     }
+    return copyOrigins;
   }
 
   @Override
@@ -410,7 +433,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     try {
       Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
                                                         repositoryService.getCurrentRepository());
-      return decideRequesterAttachments(userId, projectId, attachments, systemSession, skippedAttachments);
+      return decideRequesterAttachments(userId,
+                                        projectId,
+                                        attachments,
+                                        systemSession,
+                                        Collections.emptySet(),
+                                        Collections.emptyMap(),
+                                        skippedAttachments);
     } catch (RepositoryException e) {
       throw new IllegalStateException("Can't check the documents of the process " + workflowId + " a draft copies", e);
     } finally {
@@ -423,6 +452,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                   long draftId,
                                                   long projectId,
                                                   List<Attachment> selectedAttachments,
+                                                  Map<String, Long> copyOrigins,
                                                   List<SkippedAttachment> skippedAttachments) throws IllegalAccessException {
     if (selectedAttachments == null || selectedAttachments.isEmpty()) {
       return selectedAttachments;
@@ -433,12 +463,25 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     try {
       Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
                                                         repositoryService.getCurrentRepository());
+      String draftFolderPath = getEntityFolderPath(projectId, WORK_DRAFT_ENTITY_TYPE, draftId);
+      Set<String> draftFolderIds = new HashSet<>();
+      for (Attachment attachment : selectedAttachments) {
+        if (attachment != null && StringUtils.isNotBlank(attachment.getId())
+            && isInEntityFolder(systemSession, attachment.getId(), draftFolderPath, WORK_DRAFT_ENTITY_TYPE, draftId)) {
+          draftFolderIds.add(attachment.getId());
+        }
+      }
       List<SkippedAttachment> skipped = new ArrayList<>();
-      requestAttachments = decideRequesterAttachments(userId, projectId, selectedAttachments, systemSession, skipped);
-      String draftFolderPath = skipped.isEmpty() ? null : getEntityFolderPath(projectId, WORK_DRAFT_ENTITY_TYPE, draftId);
+      requestAttachments = decideRequesterAttachments(userId,
+                                                      projectId,
+                                                      selectedAttachments,
+                                                      systemSession,
+                                                      draftFolderIds,
+                                                      copyOrigins == null ? Collections.emptyMap() : copyOrigins,
+                                                      skipped);
       for (SkippedAttachment skippedAttachment : skipped) {
         String attachmentId = skippedAttachment.getAttachmentId();
-        if (isInEntityFolder(systemSession, attachmentId, draftFolderPath, WORK_DRAFT_ENTITY_TYPE, draftId)) {
+        if (draftFolderIds.contains(attachmentId)) {
           skippedDraftCopies.add(((ExtendedSession) systemSession).getNodeByIdentifier(attachmentId));
         }
       }
@@ -694,7 +737,14 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * a requester who is a member of that space now; for any other requester it
    * is left out and added to {@code skippedAttachments}. The process's space
    * and the requester's membership are read only when such a document comes.
+   * A draft's copy, lying in the draft's folder in the process space's drive,
+   * is decided as the document it was copied from, by the space recorded for
+   * it; a node of the draft's folder with no origin recorded, the requester's
+   * own or a copy made before origins were recorded, is taken.
    *
+   * @param draftFolderIds ids of the attachments lying in the draft's folder
+   * @param copyOrigins the space each draft copy was copied from, 0 for none,
+   *          by attachment id
    * @return the attachments taken, in their order, an attachment whose node
    *         no longer exists included, which the move or the copy logs
    * @throws DocumentKeptInsideRefusedException when a document would leave its
@@ -706,6 +756,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                       long projectId,
                                                       List<Attachment> attachments,
                                                       Session systemSession,
+                                                      Set<String> draftFolderIds,
+                                                      Map<String, Long> copyOrigins,
                                                       List<SkippedAttachment> skippedAttachments) throws IllegalAccessException,
                                                                                                   RepositoryException {
     List<Attachment> taken = new ArrayList<>();
@@ -717,7 +769,14 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Node node = attachment == null || StringUtils.isBlank(attachment.getId()) ? null
                                                                                  : getNodeOrNull(systemSession,
                                                                                                  attachment.getId());
-      Space space = node == null ? null : getKeptInsideSpace(guard, node, keptInsideBySpace);
+      Space space;
+      if (node == null) {
+        space = null;
+      } else if (draftFolderIds.contains(attachment.getId())) {
+        space = getRecordedKeptInsideSpace(guard, copyOrigins.get(attachment.getId()), keptInsideBySpace);
+      } else {
+        space = getKeptInsideSpace(guard, node, keptInsideBySpace);
+      }
       if (space == null) {
         taken.add(attachment);
         continue;
@@ -783,6 +842,30 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       return null;
     }
     return keptInsideBySpace.computeIfAbsent(space.getId(), id -> guard.isDocumentsKeptInside(space)) ? space : null;
+  }
+
+  /**
+   * @param spaceId the id of the space a draft's copy was copied from, 0 or
+   *          null for none
+   * @return that space when it keeps its documents inside now, null otherwise
+   *         or when it no longer exists
+   */
+  private Space getRecordedKeptInsideSpace(DocumentSpaceGuard guard, Long spaceId, Map<String, Boolean> keptInsideBySpace) {
+    Space space = spaceId == null || spaceId <= 0 ? null : spaceService.getSpaceById(String.valueOf(spaceId));
+    if (space == null) {
+      return null;
+    }
+    return keptInsideBySpace.computeIfAbsent(space.getId(), id -> guard.isDocumentsKeptInside(space)) ? space : null;
+  }
+
+  /**
+   * @return the id of the space the node lies in, a shortcut's target's, 0
+   *         for none
+   * @throws RepositoryException when its space can't be read
+   */
+  private long getSourceSpaceId(Node node) throws RepositoryException {
+    Space space = getDocumentSpaceGuard().getDocumentSpace(node);
+    return space == null ? 0 : space.getSpaceId();
   }
 
   /**

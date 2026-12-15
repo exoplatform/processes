@@ -18,6 +18,7 @@ package org.exoplatform.processes.storage;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.file.services.FileStorageException;
@@ -143,13 +144,24 @@ public interface ProcessesStorage {
   List<Work> findAllWorkDraftsByUser(WorkFilter workFilter, int offset, int limit, long userIdentityId);
 
   /**
-   * Save a draft of a work
+   * Save a draft of a work. A new draft copies the process's attachments its
+   * work carries, selected for its requester, and records the space each
+   * copy's source lay in, which {@link #getWorkDraftCopyOrigins(long)} gives
+   * back.
    *
    * @param work work draft object
    * @param userId user id of the creator
    * @return {@link Work}
    */
   Work saveWorkDraft(Work work, long userId);
+
+  /**
+   * @param draftId id of a request draft
+   * @return the id of the space each of the draft's copies of a process
+   *         document was copied from, 0 for none, by the copy's attachment id;
+   *         a copy made before such origins were recorded is not in it
+   */
+  Map<String, Long> getWorkDraftCopyOrigins(long draftId);
 
   /**
    * Retrieves a work draft by its given id
