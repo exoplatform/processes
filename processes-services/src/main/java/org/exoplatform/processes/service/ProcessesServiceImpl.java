@@ -124,6 +124,10 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalAccessException("User " + userId + " isn't allowed to create a process");
     }
     checkIllustration(workFlow.getIllustrativeAttachment());
+    if (workFlow.getRequestsCreators() == null) {
+      // Refused before anything is written: the process's project included
+      throw new IllegalArgumentException("The process's requester list is mandatory");
+    }
     // A new process always gets its own project and illustration file, never
     // existing ones the client names
     workFlow.setProjectId(0);
@@ -179,13 +183,16 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                                    oldWorkFlow.getProjectId(),
                                                                                    workFlow.getAttachments());
     // Every document the process will hold, those already linked included, against
-    // the space it will be in and the requester entries the save stores
+    // the space it will be in and the requester entries the save stores: the stored
+    // ones when the update sends no requester list
+    Set<String> requesterEntries = workFlow.getRequestsCreators() == null ? oldWorkFlow.getManager()
+                                                                          : ProcessesUtils.getRequesterEntries(spaceService,
+                                                                                                               workFlow.getRequestsCreators());
     processesAttachmentService.checkProcessAttachments(userId,
                                                        workFlow.getId(),
                                                        oldWorkFlow.getProjectId(),
                                                        workFlow.getSpaceId(),
-                                                       ProcessesUtils.getRequesterEntries(spaceService,
-                                                                                          workFlow.getRequestsCreators()),
+                                                       requesterEntries,
                                                        attachments);
     workFlow.setAttachments(attachments);
     return processesStorage.saveWorkFlow(workFlow, userId);

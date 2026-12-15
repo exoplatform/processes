@@ -339,6 +339,7 @@ public class ProcessesServiceImplTest {
   @Test
   public void createWorkflowNeverBindsAnExistingProject() throws Exception {
     WorkFlow workFlow = new WorkFlow();
+    workFlow.setRequestsCreators(new ArrayList<>());
     workFlow.setProjectId(OTHER_PROJECT_ID);
 
     processesService.createWorkFlow(workFlow, PROCESSES_ADMIN_ID);
@@ -452,12 +453,14 @@ public class ProcessesServiceImplTest {
     verify(processesStorage).saveWorkFlow(kept, PARTICIPANT_ID);
 
     WorkFlow image = new WorkFlow();
+    image.setRequestsCreators(new ArrayList<>());
     image.setIllustrativeAttachment(sentIllustration("image.png", smallBody, "image/png"));
     processesService.createWorkFlow(image, PROCESSES_ADMIN_ID);
     verify(processesStorage).saveWorkFlow(image, PROCESSES_ADMIN_ID);
     String maxBody = "data:image/webp;base64,"
         + Base64.getEncoder().withoutPadding().encodeToString(new byte[(int) ProcessesServiceImpl.MAX_ILLUSTRATION_SIZE]);
     WorkFlow largest = new WorkFlow();
+    largest.setRequestsCreators(new ArrayList<>());
     largest.setIllustrativeAttachment(sentIllustration("image.webp", maxBody, " IMAGE/WEBP "));
     processesService.createWorkFlow(largest, PROCESSES_ADMIN_ID);
     verify(processesStorage).saveWorkFlow(largest, PROCESSES_ADMIN_ID);
@@ -466,6 +469,7 @@ public class ProcessesServiceImplTest {
         + Base64.getEncoder().encodeToString(new byte[(int) ProcessesServiceImpl.MAX_ILLUSTRATION_SIZE]);
     assertEquals(true, maxPaddedBody.endsWith("="));
     WorkFlow largestPadded = new WorkFlow();
+    largestPadded.setRequestsCreators(new ArrayList<>());
     largestPadded.setIllustrativeAttachment(sentIllustration("image.png", maxPaddedBody, "image/png"));
     processesService.createWorkFlow(largestPadded, PROCESSES_ADMIN_ID);
     verify(processesStorage).saveWorkFlow(largestPadded, PROCESSES_ADMIN_ID);
@@ -486,6 +490,7 @@ public class ProcessesServiceImplTest {
   @Test
   public void createWorkflowNeverReusesAnIllustrationFile() throws Exception {
     WorkFlow workFlow = new WorkFlow();
+    workFlow.setRequestsCreators(new ArrayList<>());
     workFlow.setIllustrativeAttachment(new IllustrativeAttachment(99L, "image.png", "image/png", 10L, null));
 
     processesService.createWorkFlow(workFlow, PROCESSES_ADMIN_ID);
@@ -683,6 +688,7 @@ public class ProcessesServiceImplTest {
   @Test
   public void createWorkflow() throws IllegalAccessException {
     WorkFlow workFlow = new WorkFlow();
+    workFlow.setRequestsCreators(new ArrayList<>());
     workFlow.setId(1L);
     Throwable exception1 = assertThrows(IllegalArgumentException.class, () -> this.processesService.createWorkFlow(null, 1L));
     assertEquals("workFlow is mandatory", exception1.getMessage());
@@ -716,8 +722,8 @@ public class ProcessesServiceImplTest {
    */
   @Test
   public void createWorkflowIsAllowedToProcessesAndPlatformAdministrators() throws Exception {
-    processesService.createWorkFlow(new WorkFlow(), PROCESSES_ADMIN_ID);
-    processesService.createWorkFlow(new WorkFlow(), PLATFORM_ADMIN_ID);
+    processesService.createWorkFlow(newProcess(), PROCESSES_ADMIN_ID);
+    processesService.createWorkFlow(newProcess(), PLATFORM_ADMIN_ID);
     verify(processesStorage, times(2)).saveWorkFlow(any(), anyLong());
   }
 
@@ -918,6 +924,7 @@ public class ProcessesServiceImplTest {
     Attachment[] sentAttachments = new Attachment[] { attachment("foreign"), attachment("uploaded") };
     Attachment[] selectedAttachments = new Attachment[] { attachment("uploaded") };
     WorkFlow workFlow = new WorkFlow();
+    workFlow.setRequestsCreators(new ArrayList<>());
     workFlow.setAttachments(sentAttachments);
     when(processesAttachmentService.selectProcessAttachments(PROCESSES_ADMIN_ID,
                                                              0,
@@ -931,6 +938,7 @@ public class ProcessesServiceImplTest {
     assertEquals(selectedAttachments, saved.getValue().getAttachments());
 
     WorkFlow refusedWorkFlow = new WorkFlow();
+    refusedWorkFlow.setRequestsCreators(new ArrayList<>());
     refusedWorkFlow.setAttachments(new Attachment[] { attachment("secret") });
     when(processesAttachmentService.selectProcessAttachments(anyLong(),
                                                              anyLong(),
@@ -1018,6 +1026,7 @@ public class ProcessesServiceImplTest {
     doThrow(keptInsideRefusal()).when(processesAttachmentService)
                                 .checkProcessAttachments(anyLong(), anyLong(), anyLong(), any(), any(), any());
     WorkFlow refusedWorkFlow = new WorkFlow();
+    refusedWorkFlow.setRequestsCreators(new ArrayList<>());
     refusedWorkFlow.setSpaceId("3");
     assertThrows(DocumentKeptInsideRefusedException.class,
                  () -> processesService.createWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID));
@@ -1044,6 +1053,7 @@ public class ProcessesServiceImplTest {
 
     WorkFlow movedWorkFlow = movedWorkFlow("4");
     movedWorkFlow.setProjectId(OTHER_PROJECT_ID);
+    movedWorkFlow.setRequestsCreators(new ArrayList<>());
     processesService.updateWorkFlow(movedWorkFlow, PROCESSES_ADMIN_ID);
     verify(processesAttachmentService).checkProcessAttachments(PROCESSES_ADMIN_ID,
                                                                WORKFLOW_ID,
@@ -1059,6 +1069,42 @@ public class ProcessesServiceImplTest {
     assertThrows(DocumentKeptInsideRefusedException.class,
                  () -> processesService.updateWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID));
     verify(processesStorage, never()).saveWorkFlow(refusedWorkFlow, PROCESSES_ADMIN_ID);
+  }
+
+  /**
+   * A process created without a requester list is refused before anything is
+   * selected, checked or written, its project included; an update without one
+   * keeps the stored requester entries, which its documents are checked
+   * against. Mutation: let a create without the list through, or check an
+   * update without it against no entry, and this test fails.
+   */
+  @Test
+  public void aProcessSavedWithoutARequesterListKeepsTheStoredRequesters() throws Exception {
+    WorkFlow created = new WorkFlow();
+    assertThrows(IllegalArgumentException.class, () -> processesService.createWorkFlow(created, PROCESSES_ADMIN_ID));
+    verify(processesAttachmentService, never()).selectProcessAttachments(anyLong(), anyLong(), anyLong(), any());
+    verify(processesStorage, never()).saveWorkFlow(any(), anyLong());
+
+    WorkFlow storedWorkFlow = new WorkFlow();
+    storedWorkFlow.setId(WORKFLOW_ID);
+    storedWorkFlow.setProjectId(PROCESS_PROJECT_ID);
+    storedWorkFlow.setManager(new HashSet<>(Arrays.asList(PROCESS_SPACE_GROUP, "john")));
+    storedWorkFlow.setAcl(new ProcessPermission(true, true, false, false));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, PROCESSES_ADMIN_ID)).thenReturn(storedWorkFlow);
+    Attachment[] selectedAttachments = new Attachment[0];
+    when(processesAttachmentService.selectProcessAttachments(anyLong(), anyLong(), anyLong(), any()))
+        .thenReturn(selectedAttachments);
+    WorkFlow updated = movedWorkFlow(null);
+
+    processesService.updateWorkFlow(updated, PROCESSES_ADMIN_ID);
+
+    verify(processesAttachmentService).checkProcessAttachments(PROCESSES_ADMIN_ID,
+                                                               WORKFLOW_ID,
+                                                               PROCESS_PROJECT_ID,
+                                                               null,
+                                                               new HashSet<>(Arrays.asList(PROCESS_SPACE_GROUP, "john")),
+                                                               selectedAttachments);
+    verify(processesStorage).saveWorkFlow(updated, PROCESSES_ADMIN_ID);
   }
 
   @Test
@@ -1489,6 +1535,13 @@ public class ProcessesServiceImplTest {
     Attachment attachment = new Attachment();
     attachment.setId(id);
     return attachment;
+  }
+
+  /** A process to create, with the requester list a create requires */
+  private WorkFlow newProcess() {
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setRequestsCreators(new ArrayList<>());
+    return workFlow;
   }
 
   private CreatorIdentityEntity spaceRequester(String prettyName) {

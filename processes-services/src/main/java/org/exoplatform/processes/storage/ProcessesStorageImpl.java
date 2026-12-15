@@ -201,7 +201,10 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       } else {
         workFlowEntity.setParticipator(workFlowDAO.find(workFlowEntity.getId()).getParticipator());
       }
-      workFlowEntity.setManager(ProcessesUtils.getRequesterEntries(spaceService, workFlow.getRequestsCreators()));
+      // An update with no requester list keeps the stored entries, never the ones the client's DTO carries
+      workFlowEntity.setManager(workFlow.getRequestsCreators() == null ? getStoredRequesterEntries(workFlowEntity.getId())
+                                                                       : ProcessesUtils.getRequesterEntries(spaceService,
+                                                                                                            workFlow.getRequestsCreators()));
       workFlowEntity = workFlowDAO.update(workFlowEntity);
     }
     processesAttachmentService.linkAttachmentsToEntity(workFlow.getAttachments(),
@@ -236,6 +239,11 @@ public class ProcessesStorageImpl implements ProcessesStorage {
                                       fileInfo.getMimetype(),
                                       fileInfo.getSize(),
                                       fileInfo.getUpdatedDate().getTime());
+  }
+
+  private Set<String> getStoredRequesterEntries(Long workflowId) {
+    WorkFlowEntity storedEntity = workFlowDAO.find(workflowId);
+    return storedEntity == null || storedEntity.getManager() == null ? new HashSet<>() : new HashSet<>(storedEntity.getManager());
   }
 
   private IllustrativeAttachment createIllustrativeImage(IllustrativeAttachment illustrativeAttachment) {

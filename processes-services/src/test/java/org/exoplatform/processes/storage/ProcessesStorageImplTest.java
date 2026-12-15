@@ -392,6 +392,34 @@ public class ProcessesStorageImplTest {
     assertEquals(Set.of("/spaces/hr", "john"), workFlowEntity.getManager());
   }
 
+  /**
+   * An update that sends no requester list keeps the stored requester
+   * entries, never the ones the client's DTO carries. Mutation: store the
+   * DTO's entries, or convert the missing list to none, and this test fails.
+   */
+  @Test
+  public void saveWorkFlowWithoutARequesterListKeepsTheStoredEntries() throws Exception {
+    when(identityManager.getIdentity(5L)).thenReturn(mock(Identity.class));
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setId(1L);
+    workFlow.setProjectId(1L);
+    WorkFlowEntity workFlowEntity = new WorkFlowEntity();
+    workFlowEntity.setId(1L);
+    workFlowEntity.setProjectId(1L);
+    workFlowEntity.setManager(new HashSet<>(List.of("/platform/users")));
+    WorkFlowEntity storedEntity = new WorkFlowEntity();
+    storedEntity.setId(1L);
+    storedEntity.setManager(new HashSet<>(List.of("/spaces/hr", "john")));
+    ENTITY_MAPPER.when(() -> EntityMapper.toEntity(workFlow)).thenReturn(workFlowEntity);
+    when(workFlowDAO.find(1L)).thenReturn(storedEntity);
+    when(workFlowDAO.update(workFlowEntity)).thenReturn(workFlowEntity);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getRequesterEntries(spaceService, null)).thenReturn(new HashSet<>());
+
+    this.processesStorage.saveWorkFlow(workFlow, 5L);
+
+    assertEquals(Set.of("/spaces/hr", "john"), workFlowEntity.getManager());
+  }
+
   @Test
   public void countWorksByWorkflow() throws Exception {
     processesStorage.countWorksByWorkflow(1L, false);
