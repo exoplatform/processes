@@ -58,6 +58,8 @@ class DraftCopyOriginChangelogTest {
 
   private static final String INDEX           = "IDX_PROCESSES_DRAFT_COPY_ORIGIN_01";
 
+  private static final String FOREIGN_KEY     = "FK_PROCESSES_DRAFT_COPY_ORIGIN_01";
+
   /** The first changeset the draft copies' origins add */
   private static final String FIRST_CHANGESET = "1.0.0-exip-7.3.0.51-01";
 
@@ -90,11 +92,15 @@ class DraftCopyOriginChangelogTest {
 
   /**
    * Rolling back the added changesets removes what they created and nothing
-   * before them, and the changelog applies again from there.
+   * before them, and the changelog applies again from there. The foreign key
+   * is added after its index, so a rollback drops it before the index, which
+   * MySQL keeps for the key; this HSQLDB run does not see that engine's
+   * refusal (the MySQL run is in the PR).
    */
   @Test
   void theAddedChangesetsRollBackAndReapply() throws Exception {
     update();
+    assertTrue(foreignKeyExists(TABLE, FOREIGN_KEY));
     liquibase().rollback(changesetsSince(FIRST_CHANGESET), new Contexts(), new LabelExpression());
     assertFalse(tableExists(TABLE));
     assertFalse(sequenceExists(SEQUENCE));
@@ -186,6 +192,17 @@ class DraftCopyOriginChangelogTest {
     try (ResultSet rows = connection.getMetaData().getIndexInfo(null, null, table, false, false)) {
       while (rows.next()) {
         if (index.equals(rows.getString("INDEX_NAME"))) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  private boolean foreignKeyExists(String table, String foreignKey) throws SQLException {
+    try (ResultSet rows = connection.getMetaData().getImportedKeys(null, null, table)) {
+      while (rows.next()) {
+        if (foreignKey.equals(rows.getString("FK_NAME"))) {
           return true;
         }
       }
