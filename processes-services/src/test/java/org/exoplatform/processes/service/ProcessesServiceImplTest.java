@@ -1086,7 +1086,9 @@ public class ProcessesServiceImplTest {
   @Test
   public void aProcessSavedWithoutARequesterListKeepsTheStoredRequesters() throws Exception {
     WorkFlow created = new WorkFlow();
-    assertThrows(IllegalArgumentException.class, () -> processesService.createWorkFlow(created, PROCESSES_ADMIN_ID));
+    assertEquals("processes.workflow.requestsCreators.mandatory",
+                 assertThrows(IllegalArgumentException.class,
+                              () -> processesService.createWorkFlow(created, PROCESSES_ADMIN_ID)).getMessage());
     verify(processesAttachmentService, never()).selectProcessAttachments(anyLong(), anyLong(), anyLong(), any());
     verify(processesStorage, never()).saveWorkFlow(any(), anyLong());
 

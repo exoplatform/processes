@@ -136,7 +136,7 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.-->
     </changeSet>
 
     <!-- The space each request draft's copy of a process document was copied from, decided at the request's creation -->
-    <changeSet author="processes" id="1.0.0-9">
+    <changeSet author="processes" id="1.0.0-exip-7.3.0.51-01">
         <createTable tableName="PROCESSES_DRAFT_COPY_ORIGINS">
             <column name="COPY_ORIGIN_ID" type="BIGINT" autoIncrement="${autoIncrement}" startWith="1">
                 <constraints nullable="false" primaryKey="true" primaryKeyName="PK_PROCESSES_DRAFT_COPY_ORIGIN"/>
@@ -156,12 +156,12 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.-->
             <append value=" ENGINE=INNODB CHARSET=UTF8 COLLATE utf8_general_ci"/>
         </modifySql>
     </changeSet>
-    <changeSet author="processes" id="1.0.0-10">
+    <changeSet author="processes" id="1.0.0-exip-7.3.0.51-02">
         <createIndex tableName="PROCESSES_DRAFT_COPY_ORIGINS" indexName="IDX_PROCESSES_DRAFT_COPY_ORIGIN_01">
             <column name="DRAFT_ID"/>
         </createIndex>
     </changeSet>
-    <changeSet author="processes" id="1.0.0-11" dbms="hsqldb,oracle,postgresql">
+    <changeSet author="processes" id="1.0.0-exip-7.3.0.51-03" dbms="hsqldb,oracle,postgresql">
         <createSequence sequenceName="SEQ_PROCESSES_DRAFT_COPY_ORIGIN_ID" startValue="1"/>
     </changeSet>
 
