@@ -2121,12 +2121,17 @@ public class ProcessesAttachmentServiceImplTest {
    * from, so it is decided as the document it was copied from, by the space
    * recorded for it at the draft's first save: a copy of a document of no
    * space, or of a space that doesn't keep its documents inside, reaches a
-   * requester who is not a member of the process's space (D-42), and so does
-   * a node of the draft's folder with no origin recorded, the requester's
-   * own; a copy of the process's space's document does not, and a copy of
-   * another space's document, that space keeping its documents inside now,
-   * refuses the request. Mutation: decide a draft's copy by the drive it
-   * lies in, or a recorded origin as none, and this test fails.
+   * requester who is not a member of the process's space (D-42); a copy of
+   * the process's space's document does not, and a copy of another space's
+   * document, that space keeping its documents inside now, refuses the
+   * request. A node of the draft's folder with no origin recorded, a copy
+   * made before origins were recorded or a node placed there by hand, is
+   * decided by the drive it lies in: one of the process's space is deleted
+   * for a requester who is not a member, and one placed in the draft's folder
+   * of another space keeping its documents inside refuses the request.
+   * Mutation: decide a draft's copy by the drive it lies in, a recorded
+   * origin as none, or take a node with no origin recorded, and this test
+   * fails.
    */
   @Test
   public void checkRequestAttachmentsDecidesADraftCopyAsTheDocumentItWasCopiedFrom() throws Exception {
@@ -2143,7 +2148,7 @@ public class ProcessesAttachmentServiceImplTest {
     // Every node of the draft's folder lies in the process space's drive, which keeps its documents inside
     ExtendedNode personalCopy = documentIn(session, "personalCopy", hr, true, DRAFT_FOLDER);
     ExtendedNode openCopy = documentIn(session, "openCopy", hr, true, DRAFT_FOLDER);
-    ExtendedNode ownUpload = documentIn(session, "ownUpload", hr, true, DRAFT_FOLDER);
+    ExtendedNode unrecorded = documentIn(session, "unrecorded", hr, true, DRAFT_FOLDER);
     ExtendedNode hrCopy = documentIn(session, "hrCopy", hr, true, DRAFT_FOLDER);
     documentIn(session, "salesCopy", hr, true, DRAFT_FOLDER);
     Map<String, Long> copyOrigins = Map.of("personalCopy", 0L, "openCopy", 5L, "hrCopy", 3L, "salesCopy", 4L);
@@ -2154,17 +2159,30 @@ public class ProcessesAttachmentServiceImplTest {
                                                                                 PROJECT_ID,
                                                                                 attachments("personalCopy",
                                                                                             "openCopy",
-                                                                                            "ownUpload",
+                                                                                            "unrecorded",
                                                                                             "hrCopy"),
                                                                                 copyOrigins,
                                                                                 skipped);
 
-    assertEquals(Arrays.asList("personalCopy", "openCopy", "ownUpload"), ids(taken));
-    assertEquals(Collections.singletonList(new SkippedAttachment("hrCopy", 3L, "hrCopy")), skipped);
+    assertEquals(Arrays.asList("personalCopy", "openCopy"), ids(taken));
+    assertEquals(Arrays.asList(new SkippedAttachment("unrecorded", 3L, "unrecorded"),
+                               new SkippedAttachment("hrCopy", 3L, "hrCopy")),
+                 skipped);
     verify(hrCopy).remove();
+    verify(unrecorded).remove();
     verify(personalCopy, never()).remove();
     verify(openCopy, never()).remove();
-    verify(ownUpload, never()).remove();
+    // A document of another protected space placed by hand in the draft's folder of that space's drive
+    String salesDraftFolder = "/Groups/spaces/sales/Documents/workdraft/" + DRAFT_ID;
+    when(spaceService.getSpaceByGroupId("/spaces/sales")).thenReturn(sales);
+    documentIn(session, "placed", sales, true, salesDraftFolder);
+    assertThrows(DocumentKeptInsideRefusedException.class,
+                 () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
+                                                                          DRAFT_ID,
+                                                                          PROJECT_ID,
+                                                                          attachments("personalCopy", "placed"),
+                                                                          copyOrigins,
+                                                                          new ArrayList<>()));
     DocumentKeptInsideRefusedException refusal =
                                                assertThrows(DocumentKeptInsideRefusedException.class,
                                                             () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
