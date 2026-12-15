@@ -589,8 +589,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    *           its space or reach requesters who aren't members of it
    */
   private void checkFormDocumentFolder(WorkFlow workFlow, String path, String pathDrive) throws Exception {
-    if (StringUtils.isBlank(path) || StringUtils.isBlank(pathDrive)) {
-      // The attachment service refuses the document
+    if (StringUtils.isEmpty(path) || StringUtils.isEmpty(pathDrive)) {
+      // The attachment service refuses the document; a blank path is the drive's root, decided as such
       return;
     }
     Session userSession = Utils.getSession(sessionProviderService, repositoryService);
