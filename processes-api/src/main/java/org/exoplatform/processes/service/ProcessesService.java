@@ -73,8 +73,32 @@ public interface ProcessesService {
    */
   boolean isProcessesAdministrator(long userIdentityId) throws IllegalAccessException;
 
+  /**
+   * Creates a process, with the documents selected for its creator.
+   *
+   * @param workFlow the process to create
+   * @param userId identity id of the creator, the current user
+   * @return the created process
+   * @throws IllegalAccessException when the user may not create a process; a
+   *           {@code DocumentKeptInsideRefusedException}, naming the space and
+   *           the document, when the process may not hold one of its documents
+   *           under "Keep documents inside the space"
+   */
   WorkFlow createWorkFlow(WorkFlow workFlow, long userId) throws IllegalAccessException;
 
+
+  /**
+   * Updates a process, with the documents selected for its editor.
+   *
+   * @param workFlow the process to update
+   * @param userId identity id of the editor, the current user
+   * @return the updated process
+   * @throws IllegalAccessException when the user may not edit the process, or
+   *           move it to the space sent; a
+   *           {@code DocumentKeptInsideRefusedException}, naming the space and
+   *           the document, when the process may not hold one of the documents
+   *           it would hold once saved under "Keep documents inside the space"
+   */
   WorkFlow updateWorkFlow(WorkFlow workFlow,
                                 long userId) throws IllegalArgumentException, ObjectNotFoundException, IllegalAccessException;
 
@@ -97,9 +121,13 @@ public interface ProcessesService {
    *
    * @param work Work Object
    * @param userId user id
-   * @return {@link Work}
+   * @return {@link Work}, created from a draft carrying in
+   *         {@link Work#getSkippedAttachments()} the draft's documents left out
+   *         under "Keep documents inside the space"
    * @throws IllegalAccessException when the user can't add a request to the
-   *           work's process
+   *           work's process; a {@code DocumentKeptInsideRefusedException},
+   *           naming the space and the document, when the request would take a
+   *           document out of its space
    * @throws ObjectNotFoundException when the work's project isn't a process
    *           project
    */
@@ -211,11 +239,15 @@ public interface ProcessesService {
    *
    * @param work Work draft object
    * @param userId user identity
-   * @return {@link Work}
+   * @return {@link Work}, carrying in {@link Work#getSkippedAttachments()} the
+   *         process's documents left out under "Keep documents inside the
+   *         space"
    * @throws IllegalArgumentException
    * @throws ObjectNotFoundException when the draft's process doesn't exist
    * @throws IllegalAccessException when the user can't add a request to the
-   *           draft's process
+   *           draft's process; a {@code DocumentKeptInsideRefusedException},
+   *           naming the space and the document, when the draft would take a
+   *           document out of its space
    */
   Work createWorkDraft(Work work, long userId) throws IllegalArgumentException, ObjectNotFoundException, IllegalAccessException;
 
