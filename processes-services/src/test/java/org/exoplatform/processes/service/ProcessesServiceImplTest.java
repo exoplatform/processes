@@ -23,6 +23,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -838,9 +839,10 @@ public class ProcessesServiceImplTest {
   /**
    * A request created from a draft takes the attachments selected among the
    * draft's stored ones for the draft's process, those its requester may take
-   * now, and never the list the client sent. Mutation: hand the storage the
-   * client's list or the selection undecided, or select for another process
-   * id, and this test fails.
+   * now, its copies decided by the origins the draft recorded, and never the
+   * list the client sent. Mutation: hand the storage the client's list or the
+   * selection undecided, decide without the draft's origins, or select for
+   * another process id, and this test fails.
    */
   @Test
   public void createWorkFromDraftTakesTheSelectedDraftAttachments() throws Exception {
@@ -858,10 +860,13 @@ public class ProcessesServiceImplTest {
                                                              PROCESS_PROJECT_ID,
                                                              sentAttachments)).thenReturn(draftAttachments);
     List<Attachment> decidedAttachments = new ArrayList<>(Collections.singletonList(attachment("decided")));
+    Map<String, Long> copyOrigins = Map.of("drafted", 0L);
+    when(processesStorage.getWorkDraftCopyOrigins(DRAFT_ID)).thenReturn(copyOrigins);
     when(processesAttachmentService.checkRequestAttachments(eq(CREATOR_ID),
                                                             eq(DRAFT_ID),
                                                             eq(PROCESS_PROJECT_ID),
                                                             eq(draftAttachments),
+                                                            eq(copyOrigins),
                                                             any())).thenReturn(decidedAttachments);
 
     processesService.createWork(work, CREATOR_ID);
@@ -1355,8 +1360,9 @@ public class ProcessesServiceImplTest {
                                                             eq(DRAFT_ID),
                                                             eq(PROCESS_PROJECT_ID),
                                                             any(),
+                                                            any(),
                                                             any())).thenAnswer(invocation -> {
-                                                              invocation.<List<SkippedAttachment>> getArgument(4).add(skipped);
+                                                              invocation.<List<SkippedAttachment>> getArgument(5).add(skipped);
                                                               return new ArrayList<Attachment>();
                                                             });
     when(processesStorage.saveWork(any(), eq(CREATOR_ID))).thenAnswer(invocation -> new Work());
@@ -1368,7 +1374,7 @@ public class ProcessesServiceImplTest {
 
     assertEquals(Collections.singletonList(skipped), request.getSkippedAttachments());
 
-    when(processesAttachmentService.checkRequestAttachments(anyLong(), anyLong(), anyLong(), any(), any()))
+    when(processesAttachmentService.checkRequestAttachments(anyLong(), anyLong(), anyLong(), any(), any(), any()))
         .thenThrow(keptInsideRefusal());
     Work refusedWork = new Work();
     refusedWork.setProjectId(PROCESS_PROJECT_ID);

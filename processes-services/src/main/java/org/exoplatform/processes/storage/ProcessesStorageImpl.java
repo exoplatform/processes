@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,8 +30,10 @@ import org.exoplatform.commons.file.services.FileStorageException;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.Utils.EntityMapper;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.dao.WorkDraftCopyOriginDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
+import org.exoplatform.processes.entity.WorkDraftCopyOriginEntity;
 import org.exoplatform.processes.entity.WorkEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.processes.model.IllustrativeAttachment;
@@ -73,6 +76,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   private static final String              PROCESS_FILES_NAME_SPACE = "processesApp";
   private final WorkFlowDAO                workFlowDAO;
   private final WorkDraftDAO               workDraftDAO;
+
+  private final WorkDraftCopyOriginDAO     workDraftCopyOriginDAO;
   private final IdentityManager            identityManager;
   private final TaskService                taskService;
   private final ProjectService             projectService;
@@ -87,6 +92,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
 
   public ProcessesStorageImpl(WorkFlowDAO workFlowDAO,
                               WorkDraftDAO workDraftDAO,
+                              WorkDraftCopyOriginDAO workDraftCopyOriginDAO,
                               TaskService taskService,
                               ProjectService projectService,
                               StatusService statusService,
@@ -98,6 +104,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
                               UserACL userACL) {
     this.workFlowDAO = workFlowDAO;
     this.workDraftDAO = workDraftDAO;
+    this.workDraftCopyOriginDAO = workDraftCopyOriginDAO;
     this.identityManager = identityManager;
     this.taskService = taskService;
     this.projectService = projectService;
@@ -474,6 +481,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     }
     List<WorkEntity> drafts = this.workDraftDAO.getWorksByWorkflowId(workflowId);
     if (!drafts.isEmpty()) {
+      deleteCopyOrigins(drafts.stream().map(WorkEntity::getId).toList());
       workDraftDAO.deleteAll(drafts);
     }
     this.workFlowDAO.delete(workFlowEntity);
@@ -540,19 +548,54 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       workEntity.setCreatedDate(new Date());
       workEntity.setCreatorId(userId);
       workEntity = workDraftDAO.create(workEntity);
-      // The process's attachments the service selected for the requester
-      processesAttachmentService.copyAttachmentsToEntity(work.getAttachments(),
-                                                         userId,
-                                                         work.getWorkFlow().getId(),
-                                                         WORKFLOW_ENTITY_TYPE,
-                                                         workEntity.getId(),
-                                                         WORK_DRAFT_ENTITY_TYPE,
-                                                         work.getWorkFlow().getProjectId());
+      // The process's attachments the service selected for the requester, each copy's origin recorded
+      Map<String, Long> copyOrigins = processesAttachmentService.copyAttachmentsToEntity(work.getAttachments(),
+                                                                                         userId,
+                                                                                         work.getWorkFlow().getId(),
+                                                                                         WORKFLOW_ENTITY_TYPE,
+                                                                                         workEntity.getId(),
+                                                                                         WORK_DRAFT_ENTITY_TYPE,
+                                                                                         work.getWorkFlow().getProjectId());
+      saveCopyOrigins(workEntity.getId(), copyOrigins);
     } else {
       workEntity = workDraftDAO.update(workEntity);
     }
 
     return EntityMapper.fromEntity(workEntity);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<String, Long> getWorkDraftCopyOrigins(long draftId) {
+    Map<String, Long> copyOrigins = new HashMap<>();
+    workDraftCopyOriginDAO.findByDraftIds(List.of(draftId))
+                          .forEach(origin -> copyOrigins.put(origin.getAttachmentId(), origin.getSpaceId()));
+    return copyOrigins;
+  }
+
+  private void saveCopyOrigins(Long draftId, Map<String, Long> copyOrigins) {
+    if (copyOrigins == null || copyOrigins.isEmpty()) {
+      return;
+    }
+    workDraftCopyOriginDAO.createAll(copyOrigins.entrySet()
+                                                .stream()
+                                                .map(origin -> new WorkDraftCopyOriginEntity(null,
+                                                                                             draftId,
+                                                                                             origin.getKey(),
+                                                                                             origin.getValue()))
+                                                .toList());
+  }
+
+  /**
+   * Deletes the recorded origins of drafts' copies, before the drafts
+   */
+  private void deleteCopyOrigins(List<Long> draftIds) {
+    List<WorkDraftCopyOriginEntity> copyOrigins = workDraftCopyOriginDAO.findByDraftIds(draftIds);
+    if (!copyOrigins.isEmpty()) {
+      workDraftCopyOriginDAO.deleteAll(copyOrigins);
+    }
   }
 
   /**
@@ -572,6 +615,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     if (workEntity == null) {
       throw new jakarta.persistence.EntityNotFoundException("Work Draft not found");
     }
+    deleteCopyOrigins(List.of(id));
     workDraftDAO.delete(workEntity);
   }
 
