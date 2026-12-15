@@ -739,8 +739,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * and the requester's membership are read only when such a document comes.
    * A draft's copy, lying in the draft's folder in the process space's drive,
    * is decided as the document it was copied from, by the space recorded for
-   * it; a node of the draft's folder with no origin recorded, the requester's
-   * own or a copy made before origins were recorded, is taken.
+   * it; any other node, one of the draft's folder with no origin recorded
+   * included (a copy made before origins were recorded, a node placed there
+   * by hand), is decided by the drive it lies in.
    *
    * @param draftFolderIds ids of the attachments lying in the draft's folder
    * @param copyOrigins the space each draft copy was copied from, 0 for none,
@@ -772,7 +773,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Space space;
       if (node == null) {
         space = null;
-      } else if (draftFolderIds.contains(attachment.getId())) {
+      } else if (draftFolderIds.contains(attachment.getId()) && copyOrigins.containsKey(attachment.getId())) {
         space = getRecordedKeptInsideSpace(guard, copyOrigins.get(attachment.getId()), keptInsideBySpace);
       } else {
         space = getKeptInsideSpace(guard, node, keptInsideBySpace);
