@@ -463,12 +463,14 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     try {
       Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
                                                         repositoryService.getCurrentRepository());
+      // The draft's copies: those its first save made and recorded, still in its folder of the process space's drive
       String draftFolderPath = getEntityFolderPath(projectId, WORK_DRAFT_ENTITY_TYPE, draftId);
-      Set<String> draftFolderIds = new HashSet<>();
+      Map<String, Long> recordedOrigins = copyOrigins == null ? Collections.emptyMap() : copyOrigins;
+      Set<String> draftCopyIds = new HashSet<>();
       for (Attachment attachment : selectedAttachments) {
-        if (attachment != null && StringUtils.isNotBlank(attachment.getId())
-            && isInEntityFolder(systemSession, attachment.getId(), draftFolderPath, WORK_DRAFT_ENTITY_TYPE, draftId)) {
-          draftFolderIds.add(attachment.getId());
+        if (attachment != null && recordedOrigins.containsKey(attachment.getId())
+            && isInFolder(systemSession, attachment.getId(), draftFolderPath)) {
+          draftCopyIds.add(attachment.getId());
         }
       }
       List<SkippedAttachment> skipped = new ArrayList<>();
@@ -476,12 +478,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                       projectId,
                                                       selectedAttachments,
                                                       systemSession,
-                                                      draftFolderIds,
-                                                      copyOrigins == null ? Collections.emptyMap() : copyOrigins,
+                                                      draftCopyIds,
+                                                      recordedOrigins,
                                                       skipped);
       for (SkippedAttachment skippedAttachment : skipped) {
         String attachmentId = skippedAttachment.getAttachmentId();
-        if (draftFolderIds.contains(attachmentId)) {
+        if (draftCopyIds.contains(attachmentId)) {
           skippedDraftCopies.add(((ExtendedSession) systemSession).getNodeByIdentifier(attachmentId));
         }
       }
@@ -737,13 +739,15 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * a requester who is a member of that space now; for any other requester it
    * is left out and added to {@code skippedAttachments}. The process's space
    * and the requester's membership are read only when such a document comes.
-   * A draft's copy, lying in the draft's folder in the process space's drive,
-   * is decided as the document it was copied from, by the space recorded for
-   * it; any other node, one of the draft's folder with no origin recorded
-   * included (a copy made before origins were recorded, a node placed there
-   * by hand), is decided by the drive it lies in.
+   * A draft's copy, made and recorded by the draft's first save and still
+   * lying in the draft's folder in the process space's drive, is decided as
+   * the document it was copied from, by the space recorded for it; any other
+   * node is decided by the drive it lies in: a node with no origin recorded
+   * (a copy made before origins were recorded, a node placed there by hand),
+   * and a copy left in the draft's folder of another space's drive after its
+   * process moved.
    *
-   * @param draftFolderIds ids of the attachments lying in the draft's folder
+   * @param draftCopyIds ids of the draft's copies decided by their origin
    * @param copyOrigins the space each draft copy was copied from, 0 for none,
    *          by attachment id
    * @return the attachments taken, in their order, an attachment whose node
@@ -757,7 +761,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                       long projectId,
                                                       List<Attachment> attachments,
                                                       Session systemSession,
-                                                      Set<String> draftFolderIds,
+                                                      Set<String> draftCopyIds,
                                                       Map<String, Long> copyOrigins,
                                                       List<SkippedAttachment> skippedAttachments) throws IllegalAccessException,
                                                                                                   RepositoryException {
@@ -773,7 +777,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Space space;
       if (node == null) {
         space = null;
-      } else if (draftFolderIds.contains(attachment.getId()) && copyOrigins.containsKey(attachment.getId())) {
+      } else if (draftCopyIds.contains(attachment.getId())) {
         space = getRecordedKeptInsideSpace(guard, copyOrigins.get(attachment.getId()), keptInsideBySpace);
       } else {
         space = getKeptInsideSpace(guard, node, keptInsideBySpace);
@@ -846,13 +850,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   /**
-   * @param spaceId the id of the space a draft's copy was copied from, 0 or
-   *          null for none
+   * @param spaceId the id of the space a draft's copy was copied from, 0 for
+   *          none
    * @return that space when it keeps its documents inside now, null otherwise
    *         or when it no longer exists
    */
-  private Space getRecordedKeptInsideSpace(DocumentSpaceGuard guard, Long spaceId, Map<String, Boolean> keptInsideBySpace) {
-    Space space = spaceId == null || spaceId <= 0 ? null : spaceService.getSpaceById(String.valueOf(spaceId));
+  private Space getRecordedKeptInsideSpace(DocumentSpaceGuard guard, long spaceId, Map<String, Boolean> keptInsideBySpace) {
+    Space space = spaceId <= 0 ? null : spaceService.getSpaceById(String.valueOf(spaceId));
     if (space == null) {
       return null;
     }
@@ -905,6 +909,18 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       return spaceService.getSpaceById(spaceId);
     }
     return projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
+  }
+
+  /**
+   * @return true when the attachment's node lies directly in the folder at the
+   *         path, false for no path or a node that no longer exists
+   */
+  private boolean isInFolder(Session session, String attachmentId, String folderPath) throws RepositoryException {
+    if (folderPath == null) {
+      return false;
+    }
+    Node node = getNodeOrNull(session, attachmentId);
+    return node != null && folderPath.equals(node.getParent().getPath());
   }
 
   private Node getNodeOrNull(Session session, String attachmentId) throws RepositoryException {
