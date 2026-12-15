@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -1512,13 +1513,59 @@ public class ProcessesAttachmentServiceImplTest {
         .thenReturn(attachments("pick", "linkedSinceTheCheck"));
     List<Attachment> decided = attachments("pick");
 
-    processesAttachmentService.copyAttachmentsToEntity(decided, REQUESTER_ID, WORKFLOW_ID, "workflow", DRAFT_ID, "workdraft", PROJECT_ID);
+    Map<String, Long> copyOrigins = processesAttachmentService.copyAttachmentsToEntity(decided,
+                                                                                       REQUESTER_ID,
+                                                                                       WORKFLOW_ID,
+                                                                                       "workflow",
+                                                                                       DRAFT_ID,
+                                                                                       "workdraft",
+                                                                                       PROJECT_ID);
 
+    assertEquals(Map.of(COPY_ID, 0L), copyOrigins);
     verify(copy.workspace).copy(copy.sourcePath, copy.copyPath);
     verify(systemSession, never()).getNodeByIdentifier("linkedSinceTheCheck");
     verify(attachmentService, never()).getAttachmentsByEntity(anyLong(), anyLong(), nullable(String.class));
     verify(documentArrival).arrive(WORKSPACE, COPY_ID, copy.space, linked);
     verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, DRAFT_ID, "workdraft", COPY_ID);
+  }
+
+  /**
+   * A draft's copy records the space its source lies in, read before the copy
+   * is made, a shortcut's target's: a source whose space can't be read is not
+   * copied, stays its source document in the draft, and records nothing.
+   * Mutation: record no origin, record the copy's own drive, or copy a source
+   * whose space can't be read, and this test fails.
+   */
+  @Test
+  public void copyAttachmentsToEntityRecordsTheSpaceEachCopysSourceLiesIn() throws Exception {
+    CopyFixture copy = copyIntoTheEntityFolder("workdraft", DRAFT_ID, "pick", "/Groups/spaces/open/Documents/form.docx");
+    ArrivalOrigin linked = ArrivalOrigin.linked(requesterAclIdentity, WORKSPACE, copy.sourcePath);
+    when(documentArrival.arrive(WORKSPACE, COPY_ID, copy.space, linked)).thenReturn(new ArrivalOutcome());
+    when(documentSpaceGuard.getDocumentSpace(copy.source)).thenReturn(space("5", "/spaces/open"));
+    List<Attachment> decided = attachments("pick");
+
+    assertEquals(Map.of(COPY_ID, 5L),
+                 processesAttachmentService.copyAttachmentsToEntity(decided,
+                                                                    REQUESTER_ID,
+                                                                    WORKFLOW_ID,
+                                                                    "workflow",
+                                                                    DRAFT_ID,
+                                                                    "workdraft",
+                                                                    PROJECT_ID));
+    assertEquals(Collections.singletonList(COPY_ID), ids(decided));
+
+    when(documentSpaceGuard.getDocumentSpace(copy.source)).thenThrow(new RepositoryException("unread"));
+    List<Attachment> unread = attachments("pick");
+    assertTrue(processesAttachmentService.copyAttachmentsToEntity(unread,
+                                                                  REQUESTER_ID,
+                                                                  WORKFLOW_ID,
+                                                                  "workflow",
+                                                                  DRAFT_ID,
+                                                                  "workdraft",
+                                                                  PROJECT_ID)
+                                         .isEmpty());
+    assertEquals(Collections.singletonList("pick"), ids(unread));
+    verify(copy.workspace, times(1)).copy(copy.sourcePath, copy.copyPath);
   }
 
   /**
@@ -2031,19 +2078,22 @@ public class ProcessesAttachmentServiceImplTest {
     ExtendedSession session = mockCheckSession();
     Space hr = space("3", SPACE_GROUP);
     PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
-    ExtendedNode draftCopy = spaceDocument(session, "draftCopy", hr, true);
-    Node draftFolder = pathNode(DRAFT_FOLDER);
-    when(draftCopy.getParent()).thenReturn(draftFolder);
-    ExtendedNode processDocument = spaceDocument(session, "processDocument", hr, true);
-    Node processFolder = pathNode(DRIVE_HOME + "/workflow/" + WORKFLOW_ID);
-    when(processDocument.getParent()).thenReturn(processFolder);
-    spaceDocument(session, "pick", null, false);
+    when(spaceService.getSpaceById("3")).thenReturn(hr);
+    ExtendedNode draftCopy = documentIn(session, "draftCopy", hr, true, DRAFT_FOLDER);
+    ExtendedNode processDocument = documentIn(session, "processDocument", hr, true, DRIVE_HOME + "/workflow/" + WORKFLOW_ID);
+    documentIn(session, "pick", null, false, PERSONAL_DOCUMENTS);
     List<Attachment> selected = attachments("draftCopy", "pick", "processDocument");
+    Map<String, Long> copyOrigins = Map.of("draftCopy", 3L);
 
     when(spaceService.isMember(hr, "requester")).thenReturn(true);
     List<SkippedAttachment> skipped = new ArrayList<>();
     assertEquals(Arrays.asList("draftCopy", "pick", "processDocument"),
-                 ids(processesAttachmentService.checkRequestAttachments(REQUESTER_ID, DRAFT_ID, PROJECT_ID, selected, skipped)));
+                 ids(processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
+                                                                        DRAFT_ID,
+                                                                        PROJECT_ID,
+                                                                        selected,
+                                                                        copyOrigins,
+                                                                        skipped)));
     assertTrue(skipped.isEmpty());
     verify(draftCopy, never()).remove();
 
@@ -2052,6 +2102,7 @@ public class ProcessesAttachmentServiceImplTest {
                                                                                 DRAFT_ID,
                                                                                 PROJECT_ID,
                                                                                 selected,
+                                                                                copyOrigins,
                                                                                 skipped);
 
     assertEquals(Collections.singletonList("pick"), ids(taken));
@@ -2066,6 +2117,67 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A draft's copy lies in the process space's drive whatever it was copied
+   * from, so it is decided as the document it was copied from, by the space
+   * recorded for it at the draft's first save: a copy of a document of no
+   * space, or of a space that doesn't keep its documents inside, reaches a
+   * requester who is not a member of the process's space (D-42), and so does
+   * a node of the draft's folder with no origin recorded, the requester's
+   * own; a copy of the process's space's document does not, and a copy of
+   * another space's document, that space keeping its documents inside now,
+   * refuses the request. Mutation: decide a draft's copy by the drive it
+   * lies in, or a recorded origin as none, and this test fails.
+   */
+  @Test
+  public void checkRequestAttachmentsDecidesADraftCopyAsTheDocumentItWasCopiedFrom() throws Exception {
+    mockRequesterSessions();
+    ExtendedSession session = mockCheckSession();
+    Space hr = space("3", SPACE_GROUP);
+    Space open = space("5", "/spaces/open");
+    Space sales = space("4", "/spaces/sales");
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
+    when(spaceService.getSpaceById("3")).thenReturn(hr);
+    when(spaceService.getSpaceById("5")).thenReturn(open);
+    when(spaceService.getSpaceById("4")).thenReturn(sales);
+    when(documentSpaceGuard.isDocumentsKeptInside(sales)).thenReturn(true);
+    // Every node of the draft's folder lies in the process space's drive, which keeps its documents inside
+    ExtendedNode personalCopy = documentIn(session, "personalCopy", hr, true, DRAFT_FOLDER);
+    ExtendedNode openCopy = documentIn(session, "openCopy", hr, true, DRAFT_FOLDER);
+    ExtendedNode ownUpload = documentIn(session, "ownUpload", hr, true, DRAFT_FOLDER);
+    ExtendedNode hrCopy = documentIn(session, "hrCopy", hr, true, DRAFT_FOLDER);
+    documentIn(session, "salesCopy", hr, true, DRAFT_FOLDER);
+    Map<String, Long> copyOrigins = Map.of("personalCopy", 0L, "openCopy", 5L, "hrCopy", 3L, "salesCopy", 4L);
+    List<SkippedAttachment> skipped = new ArrayList<>();
+
+    List<Attachment> taken = processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
+                                                                                DRAFT_ID,
+                                                                                PROJECT_ID,
+                                                                                attachments("personalCopy",
+                                                                                            "openCopy",
+                                                                                            "ownUpload",
+                                                                                            "hrCopy"),
+                                                                                copyOrigins,
+                                                                                skipped);
+
+    assertEquals(Arrays.asList("personalCopy", "openCopy", "ownUpload"), ids(taken));
+    assertEquals(Collections.singletonList(new SkippedAttachment("hrCopy", 3L, "hrCopy")), skipped);
+    verify(hrCopy).remove();
+    verify(personalCopy, never()).remove();
+    verify(openCopy, never()).remove();
+    verify(ownUpload, never()).remove();
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
+                                                                                                                     DRAFT_ID,
+                                                                                                                     PROJECT_ID,
+                                                                                                                     attachments("personalCopy",
+                                                                                                                                 "salesCopy"),
+                                                                                                                     copyOrigins,
+                                                                                                                     new ArrayList<>()));
+    assertEquals(4L, refusal.getSpaceId());
+  }
+
+  /**
    * A request that would take a document out of its space is refused before
    * anything is written: a draft copy its requester may no longer take is not
    * deleted either. Mutation: delete the skipped copies before every
@@ -2077,10 +2189,9 @@ public class ProcessesAttachmentServiceImplTest {
     ExtendedSession session = mockCheckSession();
     Space hr = space("3", SPACE_GROUP);
     PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
-    ExtendedNode draftCopy = spaceDocument(session, "draftCopy", hr, true);
-    Node draftFolder = pathNode(DRAFT_FOLDER);
-    when(draftCopy.getParent()).thenReturn(draftFolder);
-    spaceDocument(session, "salesDocument", space("4", "/spaces/sales"), true);
+    when(spaceService.getSpaceById("3")).thenReturn(hr);
+    ExtendedNode draftCopy = documentIn(session, "draftCopy", hr, true, DRAFT_FOLDER);
+    documentIn(session, "salesDocument", space("4", "/spaces/sales"), true, "/Groups/spaces/sales/Documents");
 
     DocumentKeptInsideRefusedException refusal =
                                                assertThrows(DocumentKeptInsideRefusedException.class,
@@ -2089,10 +2200,27 @@ public class ProcessesAttachmentServiceImplTest {
                                                                                                                      PROJECT_ID,
                                                                                                                      attachments("draftCopy",
                                                                                                                                  "salesDocument"),
+                                                                                                                     Map.of("draftCopy",
+                                                                                                                            3L),
                                                                                                                      new ArrayList<>()));
     assertEquals(4L, refusal.getSpaceId());
     verify(draftCopy, never()).remove();
     verify(session, never()).save();
+  }
+
+  /**
+   * A document the guard reads in the space, lying in a folder at the given
+   * path.
+   */
+  private ExtendedNode documentIn(ExtendedSession session,
+                                  String id,
+                                  Space space,
+                                  boolean keptInside,
+                                  String folderPath) throws Exception {
+    ExtendedNode node = spaceDocument(session, id, space, keptInside);
+    Node folder = pathNode(folderPath);
+    when(node.getParent()).thenReturn(folder);
+    return node;
   }
 
   /**

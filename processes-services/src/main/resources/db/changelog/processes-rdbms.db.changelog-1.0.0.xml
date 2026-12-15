@@ -135,4 +135,34 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.-->
         <modifyDataType tableName="WORK_FLOW_PARTICIPATOR" columnName="PARTICIPATOR" newDataType="NVARCHAR(300)"/>
     </changeSet>
 
+    <!-- The space each request draft's copy of a process document was copied from, decided at the request's creation -->
+    <changeSet author="processes" id="1.0.0-9">
+        <createTable tableName="PROCESSES_DRAFT_COPY_ORIGINS">
+            <column name="COPY_ORIGIN_ID" type="BIGINT" autoIncrement="${autoIncrement}" startWith="1">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="PK_PROCESSES_DRAFT_COPY_ORIGIN"/>
+            </column>
+            <column name="DRAFT_ID" type="BIGINT">
+                <constraints nullable="false" foreignKeyName="FK_PROCESSES_DRAFT_COPY_ORIGIN_01"
+                             references="PROCESSES_WORK(WORK_ID)" deleteCascade="true"/>
+            </column>
+            <column name="ATTACHMENT_ID" type="NVARCHAR(200)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="SPACE_ID" type="BIGINT">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <modifySql dbms="mysql">
+            <append value=" ENGINE=INNODB CHARSET=UTF8 COLLATE utf8_general_ci"/>
+        </modifySql>
+    </changeSet>
+    <changeSet author="processes" id="1.0.0-10">
+        <createIndex tableName="PROCESSES_DRAFT_COPY_ORIGINS" indexName="IDX_PROCESSES_DRAFT_COPY_ORIGIN_01">
+            <column name="DRAFT_ID"/>
+        </createIndex>
+    </changeSet>
+    <changeSet author="processes" id="1.0.0-11" dbms="hsqldb,oracle,postgresql">
+        <createSequence sequenceName="SEQ_PROCESSES_DRAFT_COPY_ORIGIN_ID" startValue="1"/>
+    </changeSet>
+
 </databaseChangeLog>

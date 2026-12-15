@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -44,6 +45,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -56,9 +58,11 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.processes.Utils.EntityMapper;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.dao.WorkDraftCopyOriginDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.WorkEntity;
+import org.exoplatform.processes.entity.WorkDraftCopyOriginEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.processes.model.CreatorIdentityEntity;
 import org.exoplatform.processes.model.IdentityEntity;
@@ -118,6 +122,9 @@ public class ProcessesStorageImplTest {
   private WorkDraftDAO               workDraftDAO;
 
   @Mock
+  private WorkDraftCopyOriginDAO     workDraftCopyOriginDAO;
+
+  @Mock
   private IdentityManager            identityManager;
 
   @Mock
@@ -164,6 +171,7 @@ public class ProcessesStorageImplTest {
     listenerService = spy(listenerService);
     this.processesStorage = new ProcessesStorageImpl(workFlowDAO,
                                                      workDraftDAO,
+                                                     workDraftCopyOriginDAO,
                                                      taskService,
                                                      projectService,
                                                      statusService,
@@ -418,6 +426,59 @@ public class ProcessesStorageImplTest {
     this.processesStorage.saveWorkFlow(workFlow, 5L);
 
     assertEquals(Set.of("/spaces/hr", "john"), workFlowEntity.getManager());
+  }
+
+  /**
+   * A new draft records the space each of its copies was copied from, as the
+   * copy returns it, and gives it back by the copy's attachment id; deleting
+   * the draft, or its process, deletes those records before the drafts.
+   * Mutation: drop the record, give back another draft's, or leave the
+   * records of a deleted draft or process, and this test fails.
+   */
+  @Test
+  public void aDraftRecordsItsCopiesOriginsAndDeletesThemWithIt() throws Exception {
+    when(identityManager.getIdentity(1L)).thenReturn(mock(Identity.class));
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setId(2L);
+    workFlow.setProjectId(3L);
+    Work work = new Work();
+    work.setWorkFlow(workFlow);
+    work.setAttachments(new ArrayList<>(List.of(new Attachment())));
+    org.exoplatform.processes.entity.WorkEntity workEntity = new org.exoplatform.processes.entity.WorkEntity();
+    workEntity.setId(7L);
+    ENTITY_MAPPER.when(() -> EntityMapper.toEntity(work)).thenReturn(workEntity);
+    // The draft's id is the one its creation gives it
+    when(workDraftDAO.create(workEntity)).thenAnswer(invocation -> {
+      workEntity.setId(7L);
+      return workEntity;
+    });
+    when(processesAttachmentService.copyAttachmentsToEntity(work.getAttachments(), 1L, 2L, "workflow", 7L, "workdraft", 3L))
+        .thenReturn(Map.of("copy", 5L));
+
+    processesStorage.saveWorkDraft(work, 1L);
+
+    verify(workDraftCopyOriginDAO).createAll(List.of(new WorkDraftCopyOriginEntity(null, 7L, "copy", 5L)));
+
+    when(workDraftCopyOriginDAO.findByDraftIds(List.of(7L))).thenReturn(List.of(new WorkDraftCopyOriginEntity(1L, 7L, "copy", 5L),
+                                                                                new WorkDraftCopyOriginEntity(2L,
+                                                                                                              7L,
+                                                                                                              "personal",
+                                                                                                              0L)));
+    assertEquals(Map.of("copy", 5L, "personal", 0L), processesStorage.getWorkDraftCopyOrigins(7L));
+
+    List<WorkDraftCopyOriginEntity> origins = workDraftCopyOriginDAO.findByDraftIds(List.of(7L));
+    when(workDraftDAO.find(7L)).thenReturn(workEntity);
+    processesStorage.deleteWorkDraftById(7L);
+    InOrder order = inOrder(workDraftCopyOriginDAO, workDraftDAO);
+    order.verify(workDraftCopyOriginDAO).deleteAll(origins);
+    order.verify(workDraftDAO).delete(workEntity);
+
+    WorkFlowEntity workFlowEntity = new WorkFlowEntity();
+    workFlowEntity.setProjectId(3L);
+    when(workFlowDAO.find(2L)).thenReturn(workFlowEntity);
+    when(workDraftDAO.getWorksByWorkflowId(2L)).thenReturn(List.of(workEntity));
+    processesStorage.deleteWorkflowById(2L);
+    verify(workDraftCopyOriginDAO, times(2)).deleteAll(origins);
   }
 
   @Test

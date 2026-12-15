@@ -4,6 +4,7 @@ import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.services.attachments.model.Attachment;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public interface ProcessesAttachmentService {
@@ -85,7 +86,9 @@ public interface ProcessesAttachmentService {
      * decided again: a node moved into a space keeping its documents inside,
      * or whose space turns that setting on, or whose requester leaves that
      * space, between the selection and the copy, within the same request, is
-     * copied as the selection saw it.
+     * copied as the selection saw it. Each copy's origin is returned, read
+     * from its source before it is made: a source whose space can't be read
+     * is not copied, and stays its source document in the list.
      *
      * @param attachments the attachments to copy
      * @param userId user identity id
@@ -94,14 +97,16 @@ public interface ProcessesAttachmentService {
      * @param destEntityId target entity id
      * @param destEntityType target entity type
      * @param projectId task project id
+     * @return the id of the space each copy's source lay in, 0 for none, by
+     *         the copy's attachment id
      */
-    void copyAttachmentsToEntity(List<Attachment> attachments,
-                                 Long userId,
-                                 Long sourceEntityId,
-                                 String sourceEntityType,
-                                 Long destEntityId,
-                                 String destEntityType,
-                                 Long projectId);
+    Map<String, Long> copyAttachmentsToEntity(List<Attachment> attachments,
+                                              Long userId,
+                                              Long sourceEntityId,
+                                              String sourceEntityType,
+                                              Long destEntityId,
+                                              String destEntityType,
+                                              Long projectId);
 
     /**
      * Selects the process's attachments a new request draft copies, deciding
@@ -177,9 +182,13 @@ public interface ProcessesAttachmentService {
      * keeping its documents inside, a shortcut deciding as its target, is
      * taken only by a request of a process of that same space, and only for a
      * requester who is a member of that space when the request is created.
-     * For any other requester it is left out and reported: one lying in the
-     * draft's folder, the draft's copy of a process document, is deleted
-     * rather than moved into the request, any other one is left where it is.
+     * A draft's copy of a process document, lying in the draft's folder, is
+     * decided as the document it was copied from, by the space recorded for
+     * it at the draft's first save; any other node of the draft's folder, the
+     * requester's own or a copy made before origins were recorded, is taken.
+     * For any other requester such a document is left out and reported: a
+     * draft's copy is deleted rather than moved into the request, any other
+     * one is left where it is.
      * A process of another space, or of none, refuses the request. Whether a
      * space keeps its documents inside is read once per space. Nothing is
      * written but those deletions, made only once every attachment is
@@ -196,6 +205,8 @@ public interface ProcessesAttachmentService {
      * @param selectedAttachments the attachments
      *          {@link #selectRequestAttachments(long, long, long, long, List)}
      *          selected
+     * @param copyOrigins the space each draft copy was copied from, 0 for
+     *          none, by attachment id, as the draft's first save recorded it
      * @param skippedAttachments the list each attachment left out is added to
      * @return the attachments the request takes, in their order
      * @throws IllegalAccessException a {@code DocumentKeptInsideRefusedException}
@@ -210,6 +221,7 @@ public interface ProcessesAttachmentService {
                                              long draftId,
                                              long projectId,
                                              List<Attachment> selectedAttachments,
+                                             Map<String, Long> copyOrigins,
                                              List<SkippedAttachment> skippedAttachments) throws IllegalAccessException;
 
     /**

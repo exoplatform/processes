@@ -1,0 +1,65 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License
+ * as published by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <gnu.org/licenses>.
+ */
+package org.exoplatform.processes.entity;
+
+import java.io.Serializable;
+
+import io.meeds.common.persistence.PortableSequence;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.NamedQuery;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+/**
+ * The space a request draft's copy of a process document was copied from,
+ * recorded at the draft's first save: the request created from the draft
+ * decides the copy as that document under "Keep documents inside the space",
+ * never by the drive the copy lies in.
+ */
+@Entity(name = "ProcessesDraftCopyOrigin")
+@Table(name = "PROCESSES_DRAFT_COPY_ORIGINS")
+@NamedQuery(name = "ProcessesDraftCopyOrigin.findByDraftIds",
+            query = "SELECT o FROM ProcessesDraftCopyOrigin o WHERE o.draftId IN (:draftIds)")
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+public class WorkDraftCopyOriginEntity implements Serializable {
+
+  private static final long serialVersionUID = 4512381946003270151L;
+
+  @Id
+  @PortableSequence(name = "SEQ_PROCESSES_DRAFT_COPY_ORIGIN_ID")
+  @Column(name = "COPY_ORIGIN_ID", nullable = false)
+  private Long              id;
+
+  /** The request draft holding the copy */
+  @Column(name = "DRAFT_ID", nullable = false)
+  private long              draftId;
+
+  /** The copy's attachment id */
+  @Column(name = "ATTACHMENT_ID", nullable = false)
+  private String            attachmentId;
+
+  /** The id of the space the copy's source lay in, 0 for none */
+  @Column(name = "SPACE_ID", nullable = false)
+  private long              spaceId;
+}
