@@ -52,6 +52,9 @@ public class ProcessesServiceImpl implements ProcessesService {
 
   private static final String      BASE64_DATA_PREFIX    = "base64,";
 
+  /** The message code of a process created without its requester list */
+  private static final String      REQUESTERS_MANDATORY  = "processes.workflow.requestsCreators.mandatory";
+
   private final ProcessesStorage processesStorage;
 
   private final ProjectService   projectService;
@@ -126,7 +129,7 @@ public class ProcessesServiceImpl implements ProcessesService {
     checkIllustration(workFlow.getIllustrativeAttachment());
     if (workFlow.getRequestsCreators() == null) {
       // Refused before anything is written: the process's project included
-      throw new IllegalArgumentException("The process's requester list is mandatory");
+      throw new IllegalArgumentException(REQUESTERS_MANDATORY);
     }
     // A new process always gets its own project and illustration file, never
     // existing ones the client names

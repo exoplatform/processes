@@ -59,7 +59,7 @@ class DraftCopyOriginChangelogTest {
   private static final String INDEX           = "IDX_PROCESSES_DRAFT_COPY_ORIGIN_01";
 
   /** The first changeset the draft copies' origins add */
-  private static final String FIRST_CHANGESET = "1.0.0-9";
+  private static final String FIRST_CHANGESET = "1.0.0-exip-7.3.0.51-01";
 
   private Connection          connection;
 
