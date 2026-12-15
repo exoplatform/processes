@@ -83,8 +83,9 @@ public interface ProcessesAttachmentService {
      * {@link #selectDraftAttachments(long, long, long, List)}. Each node is
      * read again by its id and copied from where it lies then, without being
      * decided again: a node moved into a space keeping its documents inside,
-     * or whose space turns that setting on, between the selection and the
-     * copy, within the same request, is copied as the selection saw it.
+     * or whose space turns that setting on, or whose requester leaves that
+     * space, between the selection and the copy, within the same request, is
+     * copied as the selection saw it.
      *
      * @param attachments the attachments to copy
      * @param userId user identity id
@@ -185,8 +186,9 @@ public interface ProcessesAttachmentService {
      * decided and none is refused. The request's save then moves or copies
      * each attachment taken, read again by its id, without deciding it again:
      * a node moved into a space keeping its documents inside, or whose space
-     * turns that setting on, between this decision and that move, within the
-     * same request, is moved or copied as this decision saw it.
+     * turns that setting on, or whose requester leaves that space, between
+     * this decision and that move, within the same request, is moved or
+     * copied as this decision saw it.
      *
      * @param userId identity id of the requester, the current user
      * @param draftId id of the request draft
