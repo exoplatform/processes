@@ -817,7 +817,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   /**
    * Deletes the draft's copies of process documents its requester may no
    * longer take, rather than moving them into the request; one whose deletion
-   * fails stays in the draft's folder, in the process's space, logged.
+   * fails stays in the draft's folder it lies in, logged.
    */
   private void deleteSkippedDraftCopies(Session systemSession, List<Node> draftCopies, long draftId) {
     for (Node draftCopy : draftCopies) {

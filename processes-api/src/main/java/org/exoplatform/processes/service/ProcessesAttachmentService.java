@@ -190,9 +190,11 @@ public interface ProcessesAttachmentService {
      * with no origin recorded included (a copy made before origins were
      * recorded, a node placed there by hand), is decided by the drive it lies
      * in.
-     * For any other requester such a document is left out and reported: a
-     * draft's copy is deleted rather than moved into the request, any other
-     * one is left where it is.
+     * A node decided by two spaces is refused or left out as either of them
+     * refuses it or leaves it out. For any other requester such a document is
+     * left out and reported: a draft's copy still lying in one of the draft's
+     * folders is deleted rather than moved into the request, any other node is
+     * left where it is.
      * A process of another space, or of none, refuses the request. Whether a
      * space keeps its documents inside is read once per space. Nothing is
      * written but those deletions, made only once every attachment is
