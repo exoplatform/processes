@@ -125,8 +125,8 @@ public interface ProcessesService {
    *
    * @param work Work Object
    * @param userId user id
-   * @return {@link Work}, created from a draft carrying in
-   *         {@link Work#getSkippedAttachments()} the draft's documents left out
+   * @return {@link Work}, created from a draft, whose
+   *         {@code skippedAttachments} carries the draft's documents left out
    *         under "Keep documents inside the space"
    * @throws IllegalAccessException when the user can't add a request to the
    *           work's process; a {@code DocumentKeptInsideRefusedException},
@@ -243,7 +243,7 @@ public interface ProcessesService {
    *
    * @param work Work draft object
    * @param userId user identity
-   * @return {@link Work}, carrying in {@link Work#getSkippedAttachments()} the
+   * @return {@link Work}, whose {@code skippedAttachments} carries the
    *         process's documents left out under "Keep documents inside the
    *         space"
    * @throws IllegalArgumentException
