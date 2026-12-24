@@ -136,4 +136,7 @@ public class WorkFlowEntity {
    */
   private List<Long>                  categoryIds;
 
+  /** The codes of what the save of this process could not write, if any */
+  private List<String>                warnings;
+
 }

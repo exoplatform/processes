@@ -124,6 +124,13 @@ public class WorkFlow {
   private Long                        requestFormId;
 
   /**
+   * The codes of what a save could not write once the process was saved, its
+   * attachments or its translations; empty or null when everything was
+   */
+  @EqualsAndHashCode.Exclude
+  private List<String>                warnings;
+
+  /**
    * The ids of the forms of the process's existing task project that its
    * requesters fill when they create a request; the project's other forms are
    * filled by its members on the request's task. Null when a save does not

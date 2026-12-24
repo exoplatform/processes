@@ -71,6 +71,7 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.task.dto.ProjectDto;
+import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
@@ -203,6 +204,29 @@ public class ProcessesAttachmentServiceImplTest {
     verify(attachmentService, times(1)).linkAttachmentToEntity(1L, 1L, "workflow", "1");
   }
 
+  /**
+   * An attachment that cannot be linked, or whose file cannot be moved, is told
+   * by the answer, and the others are still linked. Mutation: swallow either
+   * failure, or stop at the first, and this test fails.
+   *
+   * @throws Exception never, but the stubbed failures
+   */
+  @Test
+  public void anAttachmentThatCannotBeLinkedIsTold() throws Exception {
+    Attachment first = new Attachment();
+    first.setId("1");
+    Attachment second = new Attachment();
+    second.setId("2");
+    assertTrue(processesAttachmentService.linkAttachmentsToEntity(new Attachment[0], 1L, 1L, "workflow", 1L));
+    assertTrue(processesAttachmentService.linkAttachmentsToEntity(null, 1L, 1L, "workflow", 1L));
+
+    doThrow(new IllegalAccessException("refused")).when(attachmentService).linkAttachmentToEntity(1L, 1L, "workflow", "1");
+    when(projectService.getProject(1L)).thenThrow(new EntityNotFoundException(1L, ProjectDto.class));
+    assertFalse(processesAttachmentService.linkAttachmentsToEntity(new Attachment[] { first, second }, 1L, 1L, "workflow", 1L));
+    verify(attachmentService).linkAttachmentToEntity(1L, 1L, "workflow", "2");
+    assertFalse(processesAttachmentService.linkAttachmentsToEntity(new Attachment[] { second }, 1L, 1L, "workflow", 1L));
+  }
+
   @Test
   public void moveAttachmentsToEntity() throws Exception {
     List<Attachment> attachmentList = new ArrayList<>();
@@ -259,6 +283,12 @@ public class ProcessesAttachmentServiceImplTest {
     processesAttachmentService.moveAttachmentsToEntity(1L, 1L, "workflow", 1L, "workdraft", 1L);
     verify(workspace, times(1)).move("srcPath", "destPath/test");
 
+    // The file is moved: only a failed link makes the answer false
+    when(session.getItem("destPath/test")).thenReturn(node);
+    when(node.getPrimaryNodeType()).thenReturn(mock(javax.jcr.nodetype.NodeType.class));
+    assertTrue(processesAttachmentService.linkAttachmentsToEntity(new Attachment[] { attachment }, 1L, 1L, "workdraft", 1L));
+    doThrow(new IllegalAccessException("refused")).when(attachmentService).linkAttachmentToEntity(1L, 1L, "workdraft", "1");
+    assertFalse(processesAttachmentService.linkAttachmentsToEntity(new Attachment[] { attachment }, 1L, 1L, "workdraft", 1L));
   }
 
   @Test

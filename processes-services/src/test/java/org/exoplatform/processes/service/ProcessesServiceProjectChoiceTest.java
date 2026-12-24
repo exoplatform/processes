@@ -515,6 +515,38 @@ public class ProcessesServiceProjectChoiceTest {
   }
 
   /**
+   * Attachments or translations that cannot be written once the process is
+   * saved are warnings on the saved process, not a failure of its save, so
+   * that saving again updates it; a failure of the first does not skip the
+   * second. Mutation: let either failure through, or drop its warning, and
+   * this test fails.
+   *
+   * @throws Exception on an unexpected refusal
+   */
+  @Test
+  public void whatFailsAfterTheSaveIsAWarningOnTheSavedProcess() throws Exception {
+    WorkFlow saved = new WorkFlow();
+    saved.setId(12L);
+    when(processesStorage.saveWorkFlow(any(), anyLong())).thenReturn(saved);
+    WorkFlow created = newWorkFlow(ProjectMode.NEW, 0);
+    created.setTitleTranslations(java.util.Map.of("fr", "Congé"));
+
+    when(processesStorage.linkWorkFlowAttachments(any(), any(), anyLong())).thenReturn(true, false);
+
+    assertEquals(List.of(), processesService.createWorkFlow(created, ADMIN_ID).getWarnings());
+    assertEquals(List.of("processes.save.attachmentsFailed"),
+                 processesService.createWorkFlow(created, ADMIN_ID).getWarnings());
+
+    doThrow(new IllegalStateException("no repository")).when(processesStorage).linkWorkFlowAttachments(any(), any(), anyLong());
+    assertEquals(List.of("processes.save.attachmentsFailed"),
+                 processesService.createWorkFlow(created, ADMIN_ID).getWarnings());
+    doThrow(new IllegalStateException("no translation")).when(processTranslationService).saveTranslations(any(), any());
+    WorkFlow warned = processesService.createWorkFlow(created, ADMIN_ID);
+    assertEquals(List.of("processes.save.attachmentsFailed", "processes.save.translationsFailed"), warned.getWarnings());
+    assertEquals(12L, warned.getId());
+  }
+
+  /**
    * Lists the labels of an eligible project of the space, by id, to a
    * processes administrator or a manager of the space only; a project the
    * space's processes may not feed is refused. Mutation: drop the gate or the

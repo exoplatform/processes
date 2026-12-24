@@ -17,8 +17,10 @@ public interface ProcessesAttachmentService {
      * @param entityId entity id
      * @param entityType entity type
      * @param projectId task project id
+     * @return true when every attachment was linked and its file moved or
+     *         copied; false when at least one was not, the others being done
      */
-    void linkAttachmentsToEntity(Attachment[] attachments, Long userId, Long entityId, String entityType, Long projectId);
+    boolean linkAttachmentsToEntity(Attachment[] attachments, Long userId, Long entityId, String entityType, Long projectId);
 
     /**
      * Move attachments from source entity to a dest entity

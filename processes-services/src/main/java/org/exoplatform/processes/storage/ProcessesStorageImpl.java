@@ -446,8 +446,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       workFlowEntity.setCreatedDate(new Date());
       workFlowEntity.setCreatorId(userId);
       if (workFlow.getProjectId() == 0) {
-        // The Service creates a new process's project before it saves the
-        // process, outside the transaction of the save
+        // The Service creates a new process's project first, in the
+        // transaction of the save
         throw new IllegalArgumentException("processes.project.required");
       }
       // The managing space's members access the process and its managers
@@ -494,8 +494,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public void linkWorkFlowAttachments(WorkFlow savedWorkFlow, Attachment[] attachments, long userId) {
-    processesAttachmentService.linkAttachmentsToEntity(attachments,
+  public boolean linkWorkFlowAttachments(WorkFlow savedWorkFlow, Attachment[] attachments, long userId) {
+    return processesAttachmentService.linkAttachmentsToEntity(attachments,
                                                        userId,
                                                        savedWorkFlow.getId(),
                                                        WORKFLOW_ENTITY_TYPE,

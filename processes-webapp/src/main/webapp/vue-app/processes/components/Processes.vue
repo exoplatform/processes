@@ -622,10 +622,10 @@ export default {
       this.$processesService.addNewWorkFlow(workflow).then(workflow => {
         if (workflow){
           // filed under its categories before the list reads it again, so it shows with them
-          return this.saveCategories(workflow, categories).then(() => {
+          return this.saveCategories(workflow, categories).then(categoryIds => {
+            workflow.categoryIds = categoryIds;
             this.getWorkFlows(workflow);
-            this.$root.$emit('workflow-added');
-            this.displayMessage({type: 'success', message: this.$t('processes.workflow.add.success.message')});
+            this.reportSavedProcess(workflow, 'workflow-added', workflow, 'processes.workflow.add.success.message');
             this.showProcessFilter = true;
           });
         }
@@ -633,6 +633,27 @@ export default {
         this.$root.$emit('workflow-save-failed');
         this.displayMessage( {type: 'error', message: this.saveErrorMessage(e, 'add')});
       });
+    },
+    /**
+     * Reports a saved process. When the save could not write its documents or its translations, it
+     * shows what is missing and keeps the editor open on the saved process, so that saving again
+     * updates it.
+     *
+     * @param {Object} workflow the saved process, with its warnings
+     * @param {String} event the event that tells the save
+     * @param {Object|String} payload what the event carries
+     * @param {String} successKey the label of a save that wrote everything
+     * @returns {void}
+     */
+    reportSavedProcess(workflow, event, payload, successKey) {
+      const warnings = workflow.warnings || [];
+      this.$root.$emit(event, payload);
+      if (warnings.length) {
+        this.$root.$emit('open-workflow-drawer', {workflow, mode: 'edit_workflow'});
+        this.displayMessage({type: 'warning', message: warnings.map(warning => this.$t(warning)).join(' ')});
+      } else {
+        this.displayMessage({type: 'success', message: this.$t(successKey)});
+      }
     },
     /**
      * Words a refused process save: the message of the code the server
@@ -839,8 +860,7 @@ export default {
           const saved = JSON.parse(newWorkflow);
           return this.saveCategories(saved, categories).then(categoryIds => {
             saved.categoryIds = categoryIds;
-            this.$root.$emit('workflow-updated', JSON.stringify(saved));
-            this.displayMessage({type: 'success', message: this.$t('processes.workflow.update.success.message')});
+            this.reportSavedProcess(saved, 'workflow-updated', JSON.stringify(saved), 'processes.workflow.update.success.message');
           });
         }
       }).catch(e => {

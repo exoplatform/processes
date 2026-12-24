@@ -79,6 +79,8 @@ import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dto.LabelDto;
+import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.service.CommentService;
 import org.exoplatform.task.service.LabelService;
 import org.exoplatform.task.service.ProjectService;
@@ -110,6 +112,9 @@ public class ProcessesServiceAtomicSavesTest {
   private EntityManagerFactory                              entityManagerFactory;
 
   private EntityManager                                     entityManager;
+
+  /** Held here: the container context keeps only a weak reference to it */
+  private ExoContainer container;
 
   private MockedStatic<EntityManagerHolder>                 entityManagerHolder;
 
@@ -200,7 +205,7 @@ public class ProcessesServiceAtomicSavesTest {
     EntityManagerService entityManagerService = mock(EntityManagerService.class);
     when(entityManagerService.getEntityManager()).thenReturn(entityManager);
     when(entityManagerService.getEntityManagerFactory()).thenReturn(entityManagerFactory);
-    ExoContainer container = mock(ExoContainer.class);
+    container = mock(ExoContainer.class);
     when(container.getComponentInstanceOfType(EntityManagerService.class)).thenReturn(entityManagerService);
     // A process read maps its managers through the services of the current
     // container
@@ -371,6 +376,80 @@ public class ProcessesServiceAtomicSavesTest {
 
     assertEquals("processes.workflow.formUnsupported", refusal.getMessage());
     assertEquals(1, count("SELECT COUNT(*) FROM PROCESSES_WORK_FLOW WHERE WORK_FLOW_ID = 1 AND TITLE = 'Leave'"));
+  }
+
+  /**
+   * The project a save creates in Task, the label it creates there and the
+   * process's own row are one transaction: a form refused at the last step
+   * leaves none of them, nor the move of its requests, and the same save done
+   * again writes each once. Mutation: drop the annotation of saveProcess, or create the project
+   * or the label before it, and their rows stay.
+   *
+   * @throws Exception on a count failure
+   */
+  @Test
+  public void aRefusedSaveLeavesNoProjectLabelNorProcess() throws Exception {
+    IdentityManager identityManager = mock(IdentityManager.class);
+    org.exoplatform.social.core.identity.model.Identity john =
+                                                             new org.exoplatform.social.core.identity.model.Identity(OrganizationIdentityProvider.NAME,
+                                                                                                                     "john");
+    john.setEnable(true);
+    when(identityManager.getIdentity(USER_ID)).thenReturn(john);
+    UserACL userACL = mock(UserACL.class);
+    when(userACL.getUserIdentity("john")).thenReturn(new Identity("john"));
+    ProjectService projectService = mock(ProjectService.class);
+    when(projectService.getProject(any())).thenReturn(new ProjectDto());
+    LabelService labelService = mock(LabelService.class);
+    when(labelService.createLabel(any())).thenAnswer(invocation -> {
+      markWrite(98L, "label");
+      LabelDto label = invocation.getArgument(0);
+      label.setId(7L);
+      return label;
+    });
+    ProcessesStorageImpl projectCreatingStorage = spy(storage);
+    doAnswer(invocation -> {
+      markWrite(99L, "project");
+      WorkFlow workFlow = invocation.getArgument(0);
+      workFlow.setProjectId(30L);
+      return workFlow;
+    }).when(projectCreatingStorage).createProject(any());
+    ProcessesServiceImpl service = new ProcessesServiceImpl(projectCreatingStorage,
+                                                            projectService,
+                                                            identityManager,
+                                                            userACL,
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            labelService,
+                                                            null,
+                                                            null);
+    service.addRequestValuesPlugin(plugin);
+    doAnswer(invocation -> {
+      entityManager.flush();
+      throw new IllegalArgumentException("forms.form.notApplicable");
+    }).doNothing().when(plugin).setProcessForm(anyLong(), eq(38L), any());
+    List<LabelChoice> labels = List.of(new LabelChoice(null, "Urgent"));
+
+    IllegalArgumentException refusal =
+                                     assertThrows(IllegalArgumentException.class,
+                                                  () -> service.saveProcess(process("Renamed", 38L), USER_ID, null, labels, true, "john"));
+    assertEquals("forms.form.notApplicable", refusal.getMessage());
+    entityManager.clear();
+    assertEquals(1, count("SELECT COUNT(*) FROM PROCESSES_WORK_FLOW"));
+    assertEquals(1, count("SELECT COUNT(*) FROM PROCESSES_WORK_FLOW WHERE TITLE = 'Leave' AND PROJECT_MOVE_PENDING = FALSE"));
+
+    service.saveProcess(process("Renamed", 38L), USER_ID, null, labels, true, "john");
+    assertEquals(3, count("SELECT COUNT(*) FROM PROCESSES_WORK_FLOW"));
+    assertEquals(1, count("SELECT COUNT(*) FROM PROCESSES_WORK_FLOW WHERE TITLE = 'Renamed' AND PROJECT_MOVE_PENDING = TRUE"));
+  }
+
+  /**
+   * Stands for a write of Task: a row of its own, through the same entity
+   * manager.
+   */
+  private void markWrite(long id, String title) {
+    entityManager.createNativeQuery("INSERT INTO PROCESSES_WORK_FLOW (WORK_FLOW_ID, TITLE, DESCRIPTION, SUMMARY, ENABLED, CREATOR_ID, MODIFIER_ID, CREATED_DATE, MODIFIED_DATE, PROJECT_ID) VALUES ("
+        + id + ", '" + title + "', 'd', 's', TRUE, 5, 5, CURRENT_DATE, CURRENT_DATE, 1)").executeUpdate();
   }
 
   /**
