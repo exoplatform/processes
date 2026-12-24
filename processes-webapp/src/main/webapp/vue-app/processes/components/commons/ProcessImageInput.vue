@@ -11,65 +11,23 @@ GNU Affero General Public License for more details.
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <http://www.gnu.org/licenses/>.
 -->
-<!--
-  The image choice of an App Center application, copied from its editor row
-  (ApplicationImageInput and its ApplicationIcon preview: preview, Choose and
-  Upload) until the platform shares one. With nothing chosen, the preview shows
-  the default icon a process shows everywhere else. The upload is cropped to a
-  square by the platform's crop drawer; choosing an icon replaces the image,
-  and uploading replaces the icon.
--->
 <template>
-  <div id="processImageInput" class="d-flex flex-nowrap align-center">
-    <v-avatar
-      :height="previewSize + 4"
-      :min-width="previewSize"
-      :width="previewSize + 8"
-      class="d-flex justify-center align-center flex-grow-0 flex-shrink-0 me-4"
-      tile>
-      <v-img
-        v-if="previewUrl"
-        :src="previewUrl"
-        :max-height="previewSize"
-        :height="previewSize"
-        :max-width="previewSize"
-        contain
-        eager />
-      <v-icon
-        v-else
-        :size="previewSize"
-        class="icon-default-color">
-        {{ localIcon || defaultIcon }}
-      </v-icon>
-    </v-avatar>
-    <font-icon-input
-      v-model="localIcon"
-      class="my-auto me-4"
-      button-label="processes.workflow.image.chooseIcon"
-      no-default
-      no-label
-      no-icon />
-    <v-btn
-      id="processImageUploadButton"
-      class="btn primary"
-      border
-      outlined
-      @click="$refs.imageCropDrawer.open()">
-      {{ $t('processes.workflow.image.upload') }}
-    </v-btn>
-    <image-crop-drawer
-      ref="imageCropDrawer"
-      :crop-options="cropOptions"
-      :max-file-size="maxFileSize"
-      :max-image-width="512"
-      drawer-title="processes.workflow.image.cropTitle"
-      @apply="applyImage" />
-  </div>
+  <icon-image-input
+    id="processImageInput"
+    :icon="icon"
+    :image-url="imageUrl"
+    :default-icon="defaultIcon"
+    :crop-options="cropOptions"
+    :max-file-size="maxFileSize"
+    crop-title="processes.workflow.image.cropTitle"
+    @update:icon="$emit('update:icon', $event)"
+    @image="changeImage" />
 </template>
 
 <script>
 import {PROCESS_DEFAULT_ICON} from '../../js/ProcessDefaultIcon.js';
 
+/** The icon or the square image of a process, chosen with the platform's shared input. */
 export default {
   props: {
     /** The process being edited, whose stored image the preview shows */
@@ -93,23 +51,15 @@ export default {
   },
   data: () => ({
     defaultIcon: PROCESS_DEFAULT_ICON,
-    previewSize: 34,
     maxFileSize: 1048576,
     cropOptions: {
       aspectRatio: 1,
       viewMode: 1,
     },
-    localIcon: null,
-    imageData: null,
   }),
   computed: {
-    /** @returns {String} the image the preview shows: the new one, else the stored one kept, else none */
-    previewUrl() {
-      if (this.imageData) {
-        return this.imageData;
-      }
-      // A new image not saved yet: the drawer holds it while this row is
-      // re-mounted by a change of layout, which loses imageData
+    /** @returns {String} the image to show: a new one not saved yet, else the stored one kept, else none */
+    imageUrl() {
       if (this.illustration && this.illustration.fileBody) {
         return this.illustration.fileBody;
       }
@@ -117,25 +67,6 @@ export default {
       return stored
         && `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/processes/illustration/${this.workflow.id}?v=${this.illustration.lastUpdated || ''}`
         || null;
-    },
-  },
-  watch: {
-    icon: {
-      immediate: true,
-      handler(value) {
-        this.localIcon = value || null;
-      },
-    },
-    localIcon(value) {
-      if (value === (this.icon || null)) {
-        return;
-      }
-      this.$emit('update:icon', value);
-      if (value) {
-        // An icon chosen replaces the image
-        this.imageData = null;
-        this.$emit('update:illustration', null);
-      }
     },
   },
   created() {
@@ -146,23 +77,17 @@ export default {
   },
   methods: {
     /**
-     * Takes the cropped image as the process's new image, in place of its icon.
+     * Gives the image to save with the process, or none once it is removed.
      *
-     * @param {Object} image the crop drawer's result: its data URL and mime type
+     * @param {Object} image the cropped image's content and type, null for none
      * @returns {void}
      */
-    applyImage(image) {
-      if (!image || !image.src) {
-        return;
-      }
-      const mimeType = image.mimetype || image.src.substring(5, image.src.indexOf(';')) || 'image/png';
-      this.imageData = image.src;
-      this.localIcon = null;
-      this.$emit('update:illustration', {
+    changeImage(image) {
+      this.$emit('update:illustration', image && {
         id: this.illustration && this.illustration.id || null,
-        fileName: `illustration.${mimeType.split('/')[1]}`,
+        fileName: `illustration.${image.mimeType.split('/')[1]}`,
         fileBody: image.src,
-        mimeType,
+        mimeType: image.mimeType,
         fileSize: Math.round((image.src.length - image.src.indexOf(',') - 1) * 3 / 4),
       });
     },
