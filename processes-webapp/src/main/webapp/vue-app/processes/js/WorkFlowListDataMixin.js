@@ -17,7 +17,7 @@
 
 /**
  * Loads the processes of the list, page by page, as the toolbar filters them. The list gives
- * `isProcessesManager` and the chosen `categoryId`.
+ * `isProcessesManager`, the chosen `categoryId`, and `isFiltered`, whether its view differs from the default one.
  */
 export default {
   data: () => ({
@@ -28,7 +28,8 @@ export default {
     hasMore: false,
     showWorkflowFilter: false,
     query: null,
-    enabled: null,
+    // the page opens on the enabled processes, whoever the user is
+    enabled: true,
     manager: false,
     limit: 0,
     managesWorkflow: null,
@@ -46,8 +47,7 @@ export default {
   created() {
     this.$root.$on('workflow-filter-changed', this.filterWorkflows);
     this.$root.$on('workflow-added', this.showAddedWorkflow);
-    this.enabled = this.isProcessesManager ? null : true;
-    this.getWorkFlows({enabled: true});
+    this.getWorkFlows();
   },
   beforeDestroy() {
     this.$root.$off('workflow-filter-changed', this.filterWorkflows);
@@ -134,8 +134,8 @@ export default {
      */
     updateFilterShown() {
       if (this.isProcessesManager){
-        // a view the category narrows to nothing keeps its toolbar, to choose another category
-        if ((this.enabled == null && !this.query && !this.categoryId)||this.workflows.length){
+        // a view the filters narrow to nothing keeps its toolbar, to choose another category
+        if (!this.isFiltered || this.workflows.length){
           this.showWorkflowFilter = this.workflows.length > 0;
         }
       } else {
