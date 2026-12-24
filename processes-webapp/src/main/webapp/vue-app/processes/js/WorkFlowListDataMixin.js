@@ -76,13 +76,13 @@ export default {
       this.getWorkFlows();
     },
     /**
-     * Loads what follows the processes listed, once one is created, and shows the toolbar's filter.
+     * Loads what follows the processes listed, once one is created, as the view shown filters them, and
+     * shows the toolbar's filter.
      *
-     * @param {Object} workflow the created process
      * @returns {void}
      */
-    showAddedWorkflow(workflow) {
-      this.getWorkFlows({enabled: workflow.enabled});
+    showAddedWorkflow() {
+      this.getWorkFlows();
       this.showWorkflowFilter = true;
     },
     /**
@@ -95,19 +95,15 @@ export default {
       this.getWorkFlows();
     },
     /**
-     * Loads the processes that follow those listed, and appends them.
+     * Loads the processes that follow those listed, as the view shown filters them, and appends them.
      *
-     * @param {Object} filter the status to read, the chosen one by default
      * @returns {Promise} resolved once they are listed
      */
-    getWorkFlows(filter = {}) {
+    getWorkFlows() {
+      const filter = {enabled: this.enabled, manager: this.manager};
       if (this.query) {
         filter.query = this.query;
       }
-      if (!filter.enabled) {
-        filter.enabled = this.enabled;
-      }
-      filter.manager = this.manager;
       if (this.categoryId) {
         filter.categoryId = this.categoryId;
       }
@@ -125,6 +121,9 @@ export default {
         .finally(() => {
           this.loading = false;
           this.loadingMore = false;
+          if (this.isProcessesManager) {
+            this.updateFilterShown();
+          }
         });
     },
     /**
@@ -134,9 +133,12 @@ export default {
      */
     updateFilterShown() {
       if (this.isProcessesManager){
-        // a view the filters narrow to nothing keeps its toolbar, to choose another category
-        if (!this.isFiltered || this.workflows.length){
-          this.showWorkflowFilter = this.workflows.length > 0;
+        // hidden only once the default view is read and empty: a view the filters narrow to nothing keeps them, and
+        // so does a list emptied to be read again
+        if (this.workflows.length) {
+          this.showWorkflowFilter = true;
+        } else if (!this.loading && !this.isFiltered) {
+          this.showWorkflowFilter = false;
         }
       } else {
         // whether the user manages a process is read once: the toolbar then offers its « Disabled » view
