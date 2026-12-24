@@ -33,7 +33,6 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
-import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
@@ -43,6 +42,8 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
+
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 
 import javax.jcr.*;
 import java.time.LocalDate;
@@ -141,7 +142,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         try {
           attachmentService.linkAttachmentToEntity(userId, entityId, entityType, attachmentId);
           linkedAttachments.add(attachment);
-        } catch (IllegalAccessException | ObjectNotFoundException e) {
+        } catch (IllegalAccessException | ObjectNotFoundException | ActivityAttachmentRefusedException e) {
           LOG.warn("Attachment {} isn't linked to {} {}: {}", attachmentId, entityType, entityId, e.getMessage());
         } catch (Exception e) {
           LOG.error("Error while attaching files to entity", e);
@@ -163,6 +164,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     attachments.stream().map(Attachment::getId).forEach(attachmentId -> {
       try {
         attachmentService.linkAttachmentToEntity(userId, destEntityId, destEntityType, attachmentId);
+      } catch (ActivityAttachmentRefusedException e) {
+        LOG.warn("Attachment {} isn't linked to {} {}: {}", attachmentId, destEntityType, destEntityId, e.getMessage());
       } catch (Exception e) {
         LOG.error("Error while attaching files to entity", e);
       }
@@ -575,7 +578,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         Node node = getNodeOrNull(systemSession, attachmentId);
         Space space = node == null ? null : getKeptInsideSpace(guard, node, keptInsideBySpace);
         if (space != null && (processSpace == null || !space.getId().equals(processSpace.getId())
-            || !isGrantedToMembersOnly(space, requesterEntries))) {
+            || !ProcessesUtils.isGrantedToMembersOnly(spaceService, space, requesterEntries))) {
           throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                        space.getSpaceId(),
                                                        guard.getDocumentIdentifier(node),
@@ -649,7 +652,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     }
     Space processSpace = ProcessesUtils.getProjectParentSpace(projectService, spaceService, workFlow.getProjectId());
     if (processSpace == null || !space.getId().equals(processSpace.getId())
-        || !isGrantedToMembersOnly(space, workFlow.getManager())) {
+        || !ProcessesUtils.isGrantedToMembersOnly(spaceService, space, workFlow.getManager())) {
       throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                    space.getSpaceId(),
                                                    guard.getDocumentIdentifier(folder),
@@ -907,33 +910,6 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   private long getSourceSpaceId(Node node) throws RepositoryException {
     Space space = getDocumentSpaceGuard().getDocumentSpace(node);
     return space == null ? 0 : space.getSpaceId();
-  }
-
-  /**
-   * Reads the requester entries as a process grants them the right to submit
-   * a request ({@code EntityMapper#isGranted}): a group, which any membership
-   * of it grants, a membership, or a user name. An empty entry grants no one.
-   *
-   * @return true when every entry grants that right to members of the space
-   *         only: the space's group, under any membership type, or the user
-   *         name of one of its members
-   */
-  private boolean isGrantedToMembersOnly(Space space, Set<String> requesterEntries) {
-    if (requesterEntries == null) {
-      return true;
-    }
-    for (String entry : requesterEntries) {
-      if (StringUtils.isBlank(entry)) {
-        continue;
-      }
-      MembershipEntry membershipEntry = entry.startsWith("/") ? new MembershipEntry(entry) : MembershipEntry.parse(entry);
-      boolean membersOnly = membershipEntry == null ? spaceService.isMember(space, entry)
-                                                    : space.getGroupId().equals(membershipEntry.getGroup());
-      if (!membersOnly) {
-        return false;
-      }
-    }
-    return true;
   }
 
   /**

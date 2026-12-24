@@ -112,6 +112,19 @@
             <set-method>addACLPlugin</set-method>
             <type>org.exoplatform.processes.plugin.WorkflowAttachmentACLPlugin</type>
         </component-plugin>
+        <!-- Name the spaces a process and a request draft lie in, which the
+             attachment service reads before attaching a document of a space
+             keeping its documents inside (EXO-93226). -->
+        <component-plugin>
+            <name>WorkflowAttachmentEntityTypePlugin</name>
+            <set-method>addAttachmentEntityTypePlugin</set-method>
+            <type>org.exoplatform.processes.plugin.WorkflowAttachmentEntityTypePlugin</type>
+        </component-plugin>
+        <component-plugin>
+            <name>WorkDraftAttachmentEntityTypePlugin</name>
+            <set-method>addAttachmentEntityTypePlugin</set-method>
+            <type>org.exoplatform.processes.plugin.WorkDraftAttachmentEntityTypePlugin</type>
+        </component-plugin>
     </external-component-plugins>
 
     <!-- Removes, once, the documents attached to a process that no editor of

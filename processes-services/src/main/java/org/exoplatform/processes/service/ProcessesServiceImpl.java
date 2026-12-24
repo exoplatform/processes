@@ -19,6 +19,7 @@ package org.exoplatform.processes.service;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -30,6 +31,7 @@ import org.exoplatform.processes.model.*;
 import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.storage.ProcessesStorage;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.service.AttachmentEntityTypePlugin;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
@@ -553,6 +555,48 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new ObjectNotFoundException("Workflow " + workflowId + " has no illustration");
     }
     return processesStorage.getIllustrationImageById(illustrationId);
+  }
+
+  /**
+   * {@inheritDoc} The process's space is read from its project, the requester
+   * entries as the process stores them, as the documents a process will hold
+   * are checked when it is saved.
+   */
+  @Override
+  public Set<Long> getWorkFlowSpaceIds(long workflowId) {
+    WorkFlow workFlow = processesStorage.getWorkFlowById(workflowId, null);
+    Space space = workFlow == null ? null : getProjectSpace(workFlow.getProjectId());
+    if (space == null) {
+      return Collections.emptySet();
+    }
+    return ProcessesUtils.isGrantedToMembersOnly(spaceService, space, workFlow.getManager()) ? Set.of(space.getSpaceId())
+                                                                                           : Set.of(space.getSpaceId(),
+                                                                                                    AttachmentEntityTypePlugin.OUTSIDE_SPACES);
+  }
+
+  /**
+   * {@inheritDoc} The requester's membership is read as the request's
+   * documents are decided when it is submitted.
+   */
+  @Override
+  public Set<Long> getWorkDraftSpaceIds(long draftId) {
+    Work draft = processesStorage.getWorkDraftyId(draftId);
+    Space space = draft == null || draft.getWorkFlow() == null ? null : getProjectSpace(draft.getWorkFlow().getProjectId());
+    if (space == null) {
+      return Collections.emptySet();
+    }
+    Identity requester = identityManager.getIdentity(draft.getCreatorId());
+    return requester != null && spaceService.isMember(space, requester.getRemoteId()) ? Set.of(space.getSpaceId())
+                                                                                      : Set.of(space.getSpaceId(),
+                                                                                               AttachmentEntityTypePlugin.OUTSIDE_SPACES);
+  }
+
+  /**
+   * @return the space of a process's project, null when the process has no
+   *         project or its project lies in no space
+   */
+  private Space getProjectSpace(long projectId) {
+    return projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
   }
 
   private long getWorkFlowIdByProjectId(long projectId) throws ObjectNotFoundException {

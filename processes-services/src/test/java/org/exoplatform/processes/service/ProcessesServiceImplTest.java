@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -48,6 +49,7 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.processes.model.WorkStatus;
 import org.exoplatform.processes.storage.ProcessesStorage;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.service.AttachmentEntityTypePlugin;
 import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.security.MembershipEntry;
@@ -1522,6 +1524,119 @@ public class ProcessesServiceImplTest {
       }
     }
     verifyFourWrites.run();
+  }
+
+  /**
+   * A process lies in its project's space, and outside it too once its stored
+   * requester entries reach beyond the space's members: a group of another
+   * space, a group that is no space's, or a user who is not a member. The
+   * space is the project's, never the one a process DTO names. Mutants:
+   * OUTSIDE_SPACES never added; added whatever the entries; the entries read
+   * from the participators; the space read from the DTO's space id.
+   */
+  @Test
+  public void aProcessLiesInItsProjectSpaceAndOutsideItWhenItsRequestersGoBeyondItsMembers() {
+    Space processSpace = processSpace();
+    when(spaceService.isMember(processSpace, "creator")).thenReturn(true);
+    Space otherSpace = new Space();
+    otherSpace.setId("2");
+    otherSpace.setGroupId("/spaces/sales");
+    when(spaceService.getSpaceById("2")).thenReturn(otherSpace);
+    WorkFlow stored = new WorkFlow();
+    stored.setId(WORKFLOW_ID);
+    stored.setProjectId(PROCESS_PROJECT_ID);
+    stored.setSpaceId("2");
+    stored.setParticipator(Set.of("manager:" + PROCESS_SPACE_GROUP, "member:" + PROCESS_SPACE_GROUP));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, null)).thenReturn(stored);
+
+    for (Set<String> membersOnly : Arrays.asList(Set.of(PROCESS_SPACE_GROUP),
+                                                 Set.of("manager:" + PROCESS_SPACE_GROUP),
+                                                 Set.of("creator", "*:" + PROCESS_SPACE_GROUP))) {
+      stored.setManager(membersOnly);
+      assertEquals(membersOnly.toString(), Set.of(1L), processesService.getWorkFlowSpaceIds(WORKFLOW_ID));
+    }
+    for (Set<String> beyondMembers : Arrays.asList(Set.of(PROCESS_SPACE_GROUP, "/spaces/sales"),
+                                                   Set.of("/platform/users"),
+                                                   Set.of("creator", "nonmember"))) {
+      stored.setManager(beyondMembers);
+      assertEquals(beyondMembers.toString(),
+                   Set.of(1L, AttachmentEntityTypePlugin.OUTSIDE_SPACES),
+                   processesService.getWorkFlowSpaceIds(WORKFLOW_ID));
+    }
+  }
+
+  /**
+   * A process that doesn't exist, one with no project, or one whose project
+   * lies in no space (a personal project) lies in no space: a document a space
+   * keeps inside is refused to it. Mutant: a space named for a process whose
+   * project names none.
+   */
+  @Test
+  public void aMissingOrSpacelessProcessLiesInNoSpace() throws Exception {
+    processSpace();
+    when(processesStorage.getWorkFlowById(UNKNOWN_ID, null)).thenReturn(null);
+    assertTrue(processesService.getWorkFlowSpaceIds(UNKNOWN_ID).isEmpty());
+
+    WorkFlow stored = new WorkFlow();
+    stored.setId(WORKFLOW_ID);
+    stored.setManager(Set.of(PROCESS_SPACE_GROUP));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, null)).thenReturn(stored);
+    assertTrue(processesService.getWorkFlowSpaceIds(WORKFLOW_ID).isEmpty());
+
+    ProjectDto personalProject = new ProjectDto();
+    personalProject.setId(OTHER_PROJECT_ID);
+    personalProject.setManager(new HashSet<>(Collections.singletonList("creator")));
+    personalProject.setParticipator(new HashSet<>(Collections.singletonList(PROCESS_SPACE_GROUP)));
+    when(projectService.getProject(OTHER_PROJECT_ID)).thenReturn(personalProject);
+    stored.setProjectId(OTHER_PROJECT_ID);
+    assertTrue(processesService.getWorkFlowSpaceIds(WORKFLOW_ID).isEmpty());
+  }
+
+  /**
+   * A request draft lies in its process's space, and outside it too when its
+   * requester is not a member of it, or is unknown, whatever its process's
+   * requester entries: the request it becomes, whose creator is that
+   * requester, lies outside that space for the attachment service. A missing
+   * draft, or one whose process lies in no space, lies in none. Mutants: the
+   * requester not read; the process's requester entries read for the draft;
+   * a space named for a draft whose process has no project.
+   */
+  @Test
+  public void aRequestDraftLiesInItsProcessSpaceAndOutsideItForARequesterWhoIsNotAMember() {
+    Space processSpace = processSpace();
+    when(spaceService.isMember(processSpace, "creator")).thenReturn(true);
+    WorkFlow draftProcess = new WorkFlow();
+    draftProcess.setId(WORKFLOW_ID);
+    draftProcess.setProjectId(PROCESS_PROJECT_ID);
+    draftProcess.setManager(Set.of("/platform/users"));
+
+    when(processesStorage.getWorkDraftyId(DRAFT_ID)).thenReturn(draft(CREATOR_ID, draftProcess));
+    assertEquals(Set.of(1L), processesService.getWorkDraftSpaceIds(DRAFT_ID));
+    for (long requesterId : Arrays.asList(NON_MEMBER_ID, UNKNOWN_ID)) {
+      when(processesStorage.getWorkDraftyId(DRAFT_ID)).thenReturn(draft(requesterId, draftProcess));
+      assertEquals(String.valueOf(requesterId),
+                   Set.of(1L, AttachmentEntityTypePlugin.OUTSIDE_SPACES),
+                   processesService.getWorkDraftSpaceIds(DRAFT_ID));
+    }
+
+    when(processesStorage.getWorkDraftyId(UNKNOWN_ID)).thenReturn(null);
+    assertTrue(processesService.getWorkDraftSpaceIds(UNKNOWN_ID).isEmpty());
+
+    draftProcess.setProjectId(0);
+    assertTrue(processesService.getWorkDraftSpaceIds(DRAFT_ID).isEmpty());
+  }
+
+  private Work draft(long requesterId, WorkFlow process) {
+    return new Work(DRAFT_ID, "draft", "description", requesterId, null, null, null, true, process);
+  }
+
+  /** The process space, with id 1, found by its group as the project names it */
+  private Space processSpace() {
+    Space processSpace = new Space();
+    processSpace.setId("1");
+    processSpace.setGroupId(PROCESS_SPACE_GROUP);
+    when(spaceService.getSpaceByGroupId(PROCESS_SPACE_GROUP)).thenReturn(processSpace);
+    return processSpace;
   }
 
   private org.exoplatform.services.security.Identity mockUser(long identityId, String username, MembershipEntry... memberships) {
