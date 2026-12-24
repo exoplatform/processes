@@ -19,13 +19,13 @@ package org.exoplatform.processes.model;
 /**
  * The state a pass of a project move starts from, read under its claim.
  *
- * @param seq the move sequence, which each save changing the project
+ * @param seq the move sequence, which each save requesting the move
  *          increments: the pass's conditional writes compare it
- * @param requestedBy the user id of the editor who changed the project, the
+ * @param requestedBy the user id of the editor who requested the move, the
  *          user the pass acts as
  * @param projectId the process's stored project, which the requests move to
- * @param attempts the failed attempts since the last save that changed the
- *          project
+ * @param attempts the passes started, this one included, since the move was
+ *          last requested or last left no request outside the project
  */
 public record ProjectMoveState(long seq, String requestedBy, long projectId, int attempts) {
 }

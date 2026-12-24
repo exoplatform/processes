@@ -118,6 +118,38 @@ public class NotificationUtils {
   }
 
   /**
+   * Builds the link that opens a process in the Process application's editor.
+   *
+   * @param workflowId the process id
+   * @return the absolute link
+   */
+  public static String getProcessEditorLink(long workflowId) {
+    return CommonsUtils.getCurrentDomain() + "/" + LinkProvider.getPortalName(null) + "/" + CommonsUtils.getCurrentPortalOwner()
+        + "/processes/" + workflowId + "/editProcess";
+  }
+
+  /**
+   * Lists the managers of a process: those of its managing space, its stored
+   * one, else that of its task project.
+   *
+   * @param workflowId the process id
+   * @return their user names, empty when the process or its space is unknown
+   */
+  public static List<String> getProcessManagers(String workflowId) {
+    WorkFlow workFlow = getWorkFlow(workflowId);
+    if (workFlow == null) {
+      return List.of();
+    }
+    Space space = StringUtils.isBlank(workFlow.getSpaceId()) ? null
+                                                             : CommonsUtils.getService(SpaceService.class)
+                                                                           .getSpaceById(workFlow.getSpaceId());
+    if (space == null) {
+      space = ProcessesUtils.getProjectParentSpace(workFlow.getProjectId());
+    }
+    return space == null || space.getManagers() == null ? List.of() : Arrays.stream(space.getManagers()).distinct().toList();
+  }
+
+  /**
    * retrieves the members of spaces
    **/
 

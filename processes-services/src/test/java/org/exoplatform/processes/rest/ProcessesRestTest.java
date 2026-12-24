@@ -140,11 +140,15 @@ public class ProcessesRestTest {
       return entities;
     });
     when(processesService.countOpenRequests(workFlows)).thenReturn(Map.of(1L, 4L, 2L, 0L));
+    when(processesService.countStoppedMoveRequests(workFlows)).thenReturn(Map.of(2L, 3L));
 
     Response counted = processesRest.getWorkFlows(1L, null, null, null, null, "requestsCount", 0, 10);
     List<Long> counts = new ArrayList<>();
     ((List<?>) counted.getEntity()).forEach(entity -> counts.add(((WorkFlowEntity) entity).getOpenRequestsCount()));
     assertEquals(Arrays.asList(4L, 0L, null), counts);
+    List<Long> stoppedCounts = new ArrayList<>();
+    ((List<?>) counted.getEntity()).forEach(entity -> stoppedCounts.add(((WorkFlowEntity) entity).getStoppedMoveRequestsCount()));
+    assertEquals(Arrays.asList(null, 3L, null), stoppedCounts);
 
     Response plain = processesRest.getWorkFlows(1L, null, null, null, null, null, 0, 10);
     ((List<?>) plain.getEntity()).forEach(entity -> assertNull(((WorkFlowEntity) entity).getOpenRequestsCount()));
@@ -408,7 +412,8 @@ public class ProcessesRestTest {
                                                         null,
                                                         null,
                                                          null,
-                                                         null);
+                                                         null,
+                                                       null);
   }
 
   @Test
@@ -871,15 +876,18 @@ public class ProcessesRestTest {
     assertEquals(Response.Status.OK.getStatusCode(), processesRest.getWorkFlowById(1L, "", false).getStatus());
     assertEquals(null, requesterRead.getRequestFormIds());
     assertEquals(null, requesterRead.getRequesterFormIds());
+    assertEquals(null, requesterRead.getStoppedMoveRequestsCount());
     verify(processesService, never()).getProcessFormIds(anyLong(), anyLong());
 
     acl.setCanEdit(true);
     WorkFlowEntity editorRead = new WorkFlowEntity();
+    when(processesService.countStoppedMoveRequests(List.of(workFlow))).thenReturn(Map.of(1L, 2L));
     ENTITY_BUILDER.when(() -> EntityBuilder.toEntity(eq(workFlow), any(), any())).thenReturn(editorRead);
 
     assertEquals(Response.Status.OK.getStatusCode(), processesRest.getWorkFlowById(1L, "", false).getStatus());
     assertEquals(List.of(38L), editorRead.getRequestFormIds());
     assertEquals(List.of(63L), editorRead.getRequesterFormIds());
+    assertEquals(Long.valueOf(2L), editorRead.getStoppedMoveRequestsCount());
   }
 
   /**

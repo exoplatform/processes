@@ -13,6 +13,7 @@ import org.exoplatform.commons.notification.template.TemplateUtils;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.processes.notification.plugin.CancelRequestPlugin;
 import org.exoplatform.processes.notification.plugin.CreateRequestPlugin;
+import org.exoplatform.processes.notification.plugin.ProjectMoveStoppedPlugin;
 import org.exoplatform.processes.notification.plugin.RequestCommentPlugin;
 import org.exoplatform.processes.notification.utils.NotificationArguments;
 import org.exoplatform.processes.notification.utils.NotificationUtils;
@@ -21,7 +22,8 @@ import org.exoplatform.social.core.identity.model.Profile;
 @TemplateConfigs(templates = {
     @TemplateConfig(pluginId = CreateRequestPlugin.ID, template = "war:/notification/templates/push/CreateRequestPlugin.gtmpl"),
     @TemplateConfig(pluginId = CancelRequestPlugin.ID, template = "war:/notification/templates/push/CancelRequestPlugin.gtmpl"),
-    @TemplateConfig(pluginId = RequestCommentPlugin.ID, template = "war:/notification/templates/push/RequestCommentPlugin.gtmpl"),})
+    @TemplateConfig(pluginId = RequestCommentPlugin.ID, template = "war:/notification/templates/push/RequestCommentPlugin.gtmpl"),
+    @TemplateConfig(pluginId = ProjectMoveStoppedPlugin.ID, template = "war:/notification/templates/push/ProjectMoveStoppedPlugin.gtmpl"),})
 public class PushTemplateProvider extends TemplateProvider {
 
   /**
@@ -41,6 +43,7 @@ public class PushTemplateProvider extends TemplateProvider {
     this.templateBuilders.put(PluginKey.key(CreateRequestPlugin.ID), new TemplateBuilder());
     this.templateBuilders.put(PluginKey.key(CancelRequestPlugin.ID), new TemplateBuilder());
     this.templateBuilders.put(PluginKey.key(RequestCommentPlugin.ID), new TemplateBuilder());
+    this.templateBuilders.put(PluginKey.key(ProjectMoveStoppedPlugin.ID), new TemplateBuilder());
   }
 
   private class TemplateBuilder extends AbstractTemplateBuilder {
@@ -61,7 +64,8 @@ public class PushTemplateProvider extends TemplateProvider {
         templateContext.put("REQUEST_TITLE", requestTitle);
         templateContext.put("REQUEST_COMMENT_AUTHOR", commentAuthor);
         templateContext.put("USER", userProfile.getFullName());
-      } else {
+      } else if (!pluginId.equals(ProjectMoveStoppedPlugin.ID)) {
+        // A stopped move is the platform's notification: it names no user
         Profile userProfile = NotificationUtils.getUserProfile(requester);
         templateContext.put("USER", userProfile.getFullName());
       }

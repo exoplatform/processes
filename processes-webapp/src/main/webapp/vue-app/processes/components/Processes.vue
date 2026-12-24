@@ -397,6 +397,15 @@ export default {
           this.openCreateWork(workflowId);
         }
       }
+      if (path.endsWith('/editProcess')) {
+        this.tab = 0;
+        const match = path.match(/\/(\d+)\/editProcess$/);
+        // The address opens the editor once: a reload, or the link of a card, starts from the list's
+        this.updateState(0);
+        if (match) {
+          this.openEditProcess(match[1]);
+        }
+      }
       if (path.includes('/myRequests/requestDetails') && path.endsWith('/comments')) {
         this.tab = 1;
         const workId = path.split('requestDetails/')[1].split(/\D/)[0];
@@ -416,6 +425,19 @@ export default {
           this.$root.$emit('open-add-work-drawer', {object: workflow, mode: 'create_work'});
         }
       });
+    },
+    /**
+     * Opens the editor of the process an address names, for a user who can edit it; another user stays on the list.
+     *
+     * @param {String} workflowId the process id
+     * @returns {Promise} resolved once the editor is asked to open, or the failure is shown
+     */
+    openEditProcess(workflowId) {
+      return this.$processesService.getWorkflowById(workflowId, '', false).then(workflow => {
+        if (workflow.acl && workflow.acl.canEdit) {
+          this.$root.$emit('open-workflow-drawer', {workflow, mode: 'edit_workflow'});
+        }
+      }).catch(() => this.displayMessage({type: 'error', message: this.$t('processes.workflow.open.error.message')}));
     },
     updateState(value) {
       const spacePath = eXo.env.portal.spaceName ? `${eXo.env.portal.context}/g/:spaces:${eXo.env.portal.spaceGroup}/${eXo.env.portal.selectedNodeUri}` : null;

@@ -18,11 +18,13 @@
 import CreateRequestPlugin from './components/CreateRequestPlugin.vue';
 import CancelRequestPlugin from './components/CancelRequestPlugin.vue';
 import RequestCommentPlugin from './components/RequestCommentPlugin.vue';
+import ProjectMoveStoppedPlugin from './components/ProjectMoveStoppedPlugin.vue';
 
 const components = {
   'user-notification-create-request': CreateRequestPlugin,
   'user-notification-cancel-request': CancelRequestPlugin,
   'user-notification-request-comment': RequestCommentPlugin,
+  'user-notification-project-move-stopped': ProjectMoveStoppedPlugin,
 };
 
 for (const key in components) {

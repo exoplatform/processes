@@ -231,6 +231,17 @@ public interface ProcessesService {
   Map<Long, Long> countOpenRequests(List<WorkFlow> workFlows);
 
   /**
+   * Counts the requests left outside their process's task project by a move
+   * that stopped, for the processes the user they were read for can edit: one
+   * query finds the stopped moves, usually none, then one counts the requests
+   * of each.
+   *
+   * @param workFlows the processes, read for the user
+   * @return the count of each process whose move is stopped, by process id
+   */
+  Map<Long, Long> countStoppedMoveRequests(List<WorkFlow> workFlows);
+
+  /**
    * Reads the first process feeding a task project.
    *
    * @param projectId the task project id

@@ -36,6 +36,8 @@ public class ProjectMovePass {
 
   private long             lastRenewal;
 
+  private long             remaining;
+
   /**
    * Counts a request moved by the pass.
    */
@@ -75,6 +77,20 @@ public class ProjectMovePass {
    */
   public List<Long> getFailedIds() {
     return Collections.unmodifiableList(failedIds);
+  }
+
+  /**
+   * @return the requests the pass left outside the project, counted at its end
+   */
+  public long getRemaining() {
+    return remaining;
+  }
+
+  /**
+   * @param remaining the requests the pass left outside the project
+   */
+  public void setRemaining(long remaining) {
+    this.remaining = remaining;
   }
 
   /**

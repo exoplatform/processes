@@ -245,6 +245,45 @@ class ProcessesServiceProjectChangeTest {
   }
 
   /**
+   * Any save of a process whose move stopped restarts the move as its editor,
+   * one that changes nothing included, which is refused otherwise. Mutation:
+   * request the move only on a project change and it is never restarted.
+   *
+   * @throws Exception on an unexpected refusal
+   */
+  @Test
+  void anySaveOfAProcessWhoseMoveStoppedRestartsIt() throws Exception {
+    assertThrows(IllegalArgumentException.class, () -> processesService.updateWorkFlow(unchanged(), EDITOR_ID));
+    verify(processesStorage, never()).saveWorkFlow(any(), anyLong());
+
+    when(processesStorage.getStoppedProjectMoves(List.of(WORKFLOW_ID))).thenReturn(java.util.Map.of(WORKFLOW_ID, STORED_ID));
+    processesService.updateWorkFlow(unchanged(), EDITOR_ID);
+    verify(processesStorage).requestProjectMove(eq(WORKFLOW_ID), eq("editor"), anyLong());
+    ArgumentCaptor<WorkFlow> saved = ArgumentCaptor.forClass(WorkFlow.class);
+    verify(processesStorage).saveWorkFlow(saved.capture(), eq(EDITOR_ID));
+    assertEquals(STORED_ID, saved.getValue().getProjectId());
+    verify(listenerService, never()).broadcast(eq(ProcessesEvents.PROCESS_PROJECT_CHANGED), any(), any());
+  }
+
+  /**
+   * The requests a stopped move left are counted for the processes the user can
+   * edit only. Mutation: count for every process read and process 8, which the
+   * user can't edit, is asked for.
+   */
+  @Test
+  void theRequestsOfAStoppedMoveAreCountedForItsEditors() {
+    WorkFlow readOnly = new WorkFlow();
+    readOnly.setId(8L);
+    readOnly.setAcl(new ProcessPermission(true, false, false, true));
+    assertEquals(java.util.Map.of(), processesService.countStoppedMoveRequests(List.of(readOnly, new WorkFlow())));
+    verify(processesStorage, never()).getStoppedProjectMoves(any());
+
+    when(processesStorage.getStoppedProjectMoves(List.of(WORKFLOW_ID))).thenReturn(java.util.Map.of(WORKFLOW_ID, STORED_ID));
+    when(processesStorage.countRequestsOutsideProject(WORKFLOW_ID, STORED_ID)).thenReturn(4L);
+    assertEquals(java.util.Map.of(WORKFLOW_ID, 4L), processesService.countStoppedMoveRequests(List.of(readOnly, storedWorkFlow)));
+  }
+
+  /**
    * A project the editor would not offer, or one holding a column named like a
    * process status in another case, is refused before any write. Mutation:
    * skip the eligibility check and the Tasks app project is saved.
@@ -404,6 +443,18 @@ class ProcessesServiceProjectChangeTest {
     verify(statusService, never()).createStatus(any(ProjectDto.class), anyString());
     verify(processesStorage, never()).saveWorkFlow(any(), anyLong());
     verify(processesStorage, never()).requestProjectMove(anyLong(), anyString(), anyLong());
+  }
+
+  /**
+   * Builds an update that states the stored process as it is.
+   */
+  private WorkFlow unchanged() {
+    WorkFlow workFlow = new WorkFlow();
+    workFlow.setId(WORKFLOW_ID);
+    workFlow.setTitle(storedWorkFlow.getTitle());
+    workFlow.setSpaceId(SPACE_ID);
+    workFlow.setAcl(storedWorkFlow.getAcl());
+    return workFlow;
   }
 
   /**

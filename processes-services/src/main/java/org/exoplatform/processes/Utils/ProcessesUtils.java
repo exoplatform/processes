@@ -111,6 +111,33 @@ public class ProcessesUtils {
     return null;
   }
 
+  /**
+   * Reads an integer setting, replaced by its default, with a WARN, when it is
+   * not a number or out of its range.
+   *
+   * @param property the property's name, for the log
+   * @param value the value read, blank when the property is not set
+   * @param defaultValue the default
+   * @param min the lowest value accepted
+   * @param max the highest value accepted
+   * @return the value, or the default
+   */
+  public static long readSetting(String property, String value, long defaultValue, long min, long max) {
+    if (value == null || value.isBlank()) {
+      return defaultValue;
+    }
+    try {
+      long number = Long.parseLong(value.trim());
+      if (number >= min && number <= max) {
+        return number;
+      }
+    } catch (NumberFormatException e) {
+      LOG.debug("The property {} is not a number", property, e);
+    }
+    LOG.warn("The property {}={} is not an integer from {} to {}, its default {} is used", property, value, min, max, defaultValue);
+    return defaultValue;
+  }
+
   public static <S, D> void broadcast(ListenerService listenerService, String eventName, S source, D data) {
     try {
       listenerService.broadcast(eventName, source, data);

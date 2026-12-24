@@ -26,7 +26,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -34,7 +33,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -75,6 +74,7 @@ import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.processes.constant.ProcessesEvents;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
@@ -206,7 +206,7 @@ class ProcessesProjectMoveTest {
                                        userACL,
                                        labelService,
                                        mock(CommentService.class));
-    moveService = new ProcessesProjectMoveService(storage, projectService, userACL, params());
+    moveService = new ProcessesProjectMoveService(storage, projectService, userACL, listenerService, params());
     moveService.setClocks(() -> now, () -> 0L);
     // The woven transaction aspect finds the entity manager through the
     // current container, as on the platform
@@ -389,6 +389,7 @@ class ProcessesProjectMoveTest {
     assertNull(stringValue("MOVE_NEXT_ATTEMPT"));
     now = NOW + 86_400_000L;
     assertEquals(List.of(), moveService.getDueMoves());
+    verifyNotStopped();
   }
 
   /**
@@ -425,7 +426,7 @@ class ProcessesProjectMoveTest {
     request(101L, "Request", false);
     request(102L, "Request", false);
     doAnswer(invocation -> {
-      sql("UPDATE PROCESSES_WORK_FLOW SET PROJECT_ID = 30, MOVE_SEQ = MOVE_SEQ + 1, MOVE_NEXT_ATTEMPT = " + NOW
+      sql("UPDATE PROCESSES_WORK_FLOW SET PROJECT_ID = 30, MOVE_SEQ = MOVE_SEQ + 1, MOVE_ATTEMPTS = 0, MOVE_NEXT_ATTEMPT = " + NOW
           + " WHERE WORK_FLOW_ID = 1");
       return invocation.getArgument(0);
     }).when(taskService).updateTask(eq(tasks.get(101L)));
@@ -438,15 +439,14 @@ class ProcessesProjectMoveTest {
   }
 
   /**
-   * A save that keeps the project but commits during a clean pass makes the
-   * pass start again with the save's sequence, rather than leave its
-   * conditional clear unwritten. Mutation: return after the unwritten clear
-   * and the flag stays with no pass due before the sweep.
+   * A save that commits during a clean pass keeps the flag for a pass of its
+   * own, which the next sweep runs. Mutation: drop the sequence from the clear
+   * and the first pass clears the save's flag.
    *
    * @throws Exception on a read failure
    */
   @Test
-  void aSaveCommittedDuringACleanPassMakesItRunAgain() throws Exception {
+  void aSaveCommittedDuringACleanPassKeepsItsOwnPass() throws Exception {
     task(101L, TARGET_ID, "Request", false);
     when(taskService.getTask(101L)).thenAnswer(invocation -> {
       sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_SEQ = MOVE_SEQ + 1 WHERE WORK_FLOW_ID = 1 AND MOVE_SEQ = 1");
@@ -454,6 +454,10 @@ class ProcessesProjectMoveTest {
     });
 
     moveService.runMove(1L);
+    verify(taskService, times(1)).getTask(101L);
+    assertTrue(pending());
+    assertEquals(List.of(1L), moveService.getDueMoves());
+    moveService.sweep();
     verify(taskService, times(2)).getTask(101L);
     assertFalse(pending());
   }
@@ -612,7 +616,7 @@ class ProcessesProjectMoveTest {
 
   /**
    * A pass whose end fails releases its claim and removes its conversation
-   * state, and leaves the flag for the next sweep. Mutation: release the claim
+   * state, and keeps the flag for its retry. Mutation: release the claim
    * only on a normal end and the claim stays held until its lease expires.
    *
    * @throws Exception on a read failure
@@ -627,35 +631,290 @@ class ProcessesProjectMoveTest {
     assertNull(stringValue("MOVE_OWNER"));
     assertNull(ConversationState.getCurrent());
     assertTrue(pending());
+    assertEquals(List.of(), moveService.getDueMoves());
+    now = NOW + 60_000L;
     assertEquals(List.of(1L), moveService.getDueMoves());
   }
 
   /**
-   * The move thread starts with its sweep scheduled, hands a submitted move to
-   * a pass, survives a sweep whose read fails, and once stopped hands nothing
-   * over. Mutation: schedule no sweep in start() and it is not scheduled; let a
-   * sweep failure escape and the sweep throws.
+   * The tenth pass that leaves a request behind stops the move under the
+   * default configuration: no pass is due any more, the managers are told once,
+   * after the commit, and the nine before say nothing. Mutation: compare with >
+   * and the tenth pass schedules an eleventh; report before the stop and the
+   * event sees a move still scheduled.
+   *
+   * @throws Exception on a read failure
    */
   @Test
-  void theMoveThreadSchedulesItsSweepAndStopsHandingMovesOver() {
-    ProcessesProjectMoveService thread = org.mockito.Mockito.spy(moveService);
-    doAnswer(invocation -> null).when(thread).runMove(anyLong());
-    doReturn(List.of(3L)).when(thread).getDueMoves();
-    thread.start();
-    try {
-      assertTrue(thread.isSweepScheduled());
-      thread.submitMove(1L);
-      verify(thread, timeout(5000)).runMove(1L);
-      thread.sweep();
-      verify(thread, timeout(5000)).runMove(3L);
-      doThrow(new IllegalStateException("sweep")).when(thread).getDueMoves();
-      thread.sweep();
-    } finally {
-      thread.stop();
+  void theTenthFailedPassStopsTheMoveAndTellsItOnce() throws Exception {
+    failingRequest();
+    List<String> nextAttemptWhenTold = new ArrayList<>();
+    doAnswer(invocation -> nextAttemptWhenTold.add(stringValue("MOVE_NEXT_ATTEMPT"))).when(listenerService)
+                                                                                     .broadcast(any(), any(), any());
+    for (int attempt = 1; attempt < 10; attempt++) {
+      moveService.sweep();
+      assertEquals(attempt, longValue("MOVE_ATTEMPTS"));
+      now = longValue("MOVE_NEXT_ATTEMPT");
     }
-    assertFalse(thread.isSweepScheduled());
-    thread.submitMove(2L);
-    verify(thread, after(300).never()).runMove(2L);
+    verifyNotStopped();
+
+    moveService.sweep();
+    assertEquals(10, longValue("MOVE_ATTEMPTS"));
+    assertTrue(pending());
+    assertNull(stringValue("MOVE_NEXT_ATTEMPT"));
+    assertNull(stringValue("MOVE_OWNER"));
+    verifyStoppedOnce(1L);
+    assertEquals(java.util.Collections.singletonList(null), nextAttemptWhenTold, "told once the stop is committed");
+    assertTrue(now - NOW > 3.5 * 3_600_000L && now - NOW < 4.5 * 3_600_000L, "about four hours after the save");
+
+    now += 86_400_000L;
+    moveService.sweep();
+    verify(taskService, times(10)).updateTask(any(TaskDto.class));
+    verifyStoppedOnce(1L);
+  }
+
+  /**
+   * The number of attempts is the configured one. Mutation: use the default
+   * and the move is not stopped at the second pass.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void theMoveStopsAfterTheConfiguredAttempts() throws Exception {
+    failingRequest();
+    ProcessesProjectMoveService twoAttempts = moveService("retryMaxAttempts", "2");
+    twoAttempts.sweep();
+    verifyNotStopped();
+    now += 60_000L;
+    twoAttempts.sweep();
+    assertNull(stringValue("MOVE_NEXT_ATTEMPT"));
+    verifyStoppedOnce(1L);
+  }
+
+  /**
+   * A last pass that crashed, its lease expired, is stopped and told by the
+   * next sweep of any node, not while the lease lives, and by one node only.
+   * Mutation: drop the lease from the stop and the running pass is stopped;
+   * tell whatever the update counts and the losing node tells it again.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aLastPassThatCrashedIsStoppedOnceByASweep() throws Exception {
+    failingRequest();
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 10, MOVE_OWNER = 'crashed', MOVE_LEASE_UNTIL = " + (NOW + 1000)
+        + " WHERE WORK_FLOW_ID = 1");
+    moveService.sweep();
+    assertFalse(moveService.stopExhaustedMove(1L, 1L), "the last pass may still run");
+    assertEquals(NOW, longValue("MOVE_NEXT_ATTEMPT"));
+    verifyNotStopped();
+
+    now = NOW + 1001;
+    ProcessesProjectMoveService losing = spy(moveService);
+    doReturn(moveService.getExhaustedMoves()).when(losing).getExhaustedMoves();
+    moveService.sweep();
+    losing.sweep();
+    assertNull(stringValue("MOVE_NEXT_ATTEMPT"));
+    assertTrue(pending());
+    verify(taskService, never()).updateTask(any(TaskDto.class));
+    verifyStoppedOnce(1L);
+  }
+
+  /**
+   * A move a save restarted after the sweep read it as used up is not stopped.
+   * Mutation: drop the sequence, or the attempts, from the stop and the save's
+   * move is stopped.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aMoveRestartedMeanwhileIsNotStoppedByTheSweep() throws Exception {
+    failingRequest();
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 10 WHERE WORK_FLOW_ID = 1");
+    assertEquals(1L, moveService.getExhaustedMoves().get(1L).seq());
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_SEQ = 2 WHERE WORK_FLOW_ID = 1");
+    assertFalse(moveService.stopExhaustedMove(1L, 1L));
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 0 WHERE WORK_FLOW_ID = 1");
+    assertFalse(moveService.stopExhaustedMove(1L, 2L));
+    assertEquals(NOW, longValue("MOVE_NEXT_ATTEMPT"));
+  }
+
+  /**
+   * A maximum lowered below a move's attempts stops it at the next sweep, and
+   * its claim is refused, as at exactly the maximum. Mutation: read only the
+   * moves at exactly the maximum and it is never stopped; claim with <= and an
+   * attempt more than the maximum starts.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aLoweredMaximumStopsAMoveAlreadyPastIt() throws Exception {
+    failingRequest();
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 5 WHERE WORK_FLOW_ID = 1");
+    ProcessesProjectMoveService lowered = moveService("retryMaxAttempts", "3");
+    assertNull(lowered.claimMove(1L, "token"), "no attempt is left to claim");
+    assertNull(moveService("retryMaxAttempts", "5").claimMove(1L, "token"), "the last attempt was already started");
+    lowered.sweep();
+    assertNull(stringValue("MOVE_NEXT_ATTEMPT"));
+    verify(taskService, never()).updateTask(any(TaskDto.class));
+    verifyStoppedOnce(1L);
+  }
+
+  /**
+   * A last pass that lost its lease writes no stop and tells nothing: the pass
+   * that took over, or the sweep, does. Mutation: drop the lease from the
+   * pass's stop and it is written.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aLastPassThatLostItsLeaseStopsNothing() throws Exception {
+    failingRequest();
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 9 WHERE WORK_FLOW_ID = 1");
+    doAnswer(invocation -> {
+      now = NOW + 600_001L;
+      throw new IllegalStateException("Task refused after the lease");
+    }).when(taskService).updateTask(any(TaskDto.class));
+    moveService.runMove(1L);
+    assertEquals(NOW, longValue("MOVE_NEXT_ATTEMPT"));
+    verifyNotStopped();
+    assertFalse(moveService.stopMove(1L, 1L, "another token"));
+  }
+
+  /**
+   * A pass that leaves no request outside the project resets the attempts, so
+   * that a later failure has them all; one that failed on a request found in
+   * the project afterwards ends the move. Mutation: keep the attempts in the
+   * verification's schedule and they stay at 9.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aPassThatLeavesNoRequestBehindResetsTheAttempts() throws Exception {
+    request(101L, "Request", false);
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 8 WHERE WORK_FLOW_ID = 1");
+    moveService.runMove(1L);
+    assertEquals(0, longValue("MOVE_ATTEMPTS"));
+    assertTrue(pending());
+
+    now = NOW + 600_000L;
+    when(taskService.getTask(101L)).thenThrow(new IllegalStateException("Task unavailable"));
+    moveService.runMove(1L);
+    assertFalse(pending());
+    assertEquals(0, longValue("MOVE_ATTEMPTS"));
+  }
+
+  /**
+   * A save restarts a stopped move at its first attempt, and the process stops
+   * reading as stopped. Mutation: leave the attempts in the request of the move
+   * and it is stopped again without a pass.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aSaveRestartsAStoppedMove() throws Exception {
+    request(101L, "Request", false);
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 10, MOVE_NEXT_ATTEMPT = NULL WHERE WORK_FLOW_ID = 1");
+    assertEquals(Map.of(1L, TARGET_ID), storage.getStoppedProjectMoves(List.of(1L, 2L)));
+    assertEquals(Map.of(), storage.getStoppedProjectMoves(List.of()));
+
+    entityManager.getTransaction().begin();
+    storage.requestProjectMove(1L, "john", now);
+    entityManager.getTransaction().commit();
+    assertEquals(Map.of(), storage.getStoppedProjectMoves(List.of(1L)));
+    moveService.sweep();
+    verify(taskService, times(1)).updateTask(any(TaskDto.class));
+    verifyNotStopped();
+  }
+
+  /**
+   * A stop whose requests can't be counted is still told, with no count.
+   * Mutation: let the count's failure escape and nothing is told.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aStopIsToldEvenWhenItsRequestsCannotBeCounted() throws Exception {
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 10 WHERE WORK_FLOW_ID = 1");
+    when(taskService.countTasks(any(TaskQuery.class))).thenThrow(new IllegalStateException("count"));
+    moveService.sweep();
+    verifyStoppedOnce(null);
+  }
+
+  /**
+   * A pass that fails before its end counts its attempt and waits its delay,
+   * the claim released; after the last attempt the next sweep stops the move.
+   * Mutation: schedule nothing on the failure and every sweep uses an attempt.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aPassThatFailsBeforeItsEndWaitsItsDelay() throws Exception {
+    when(taskService.countTasks(any(TaskQuery.class))).thenThrow(new IllegalStateException("count"));
+    moveService.sweep();
+    assertEquals(1, longValue("MOVE_ATTEMPTS"));
+    assertEquals(NOW + 60_000L, longValue("MOVE_NEXT_ATTEMPT"));
+    assertNull(stringValue("MOVE_OWNER"));
+    now = NOW + 60_000L;
+    moveService.sweep();
+    assertEquals(now + 120_000L, longValue("MOVE_NEXT_ATTEMPT"));
+
+    sql("UPDATE PROCESSES_WORK_FLOW SET MOVE_ATTEMPTS = 9, MOVE_NEXT_ATTEMPT = " + now + " WHERE WORK_FLOW_ID = 1");
+    moveService.sweep();
+    assertEquals(10, longValue("MOVE_ATTEMPTS"));
+    verifyNotStopped();
+    moveService.sweep();
+    assertNull(stringValue("MOVE_NEXT_ATTEMPT"));
+    verifyStoppedOnce(null);
+  }
+
+  /**
+   * Each request's turn, and each pass, starts a new persistence context, so a
+   * turn reads the database and not a task an earlier one loaded. Mutation:
+   * drop the restart of the turn and one is counted instead of three.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void eachTurnReadsTheDatabaseAgain() throws Exception {
+    request(101L, "Request", false);
+    request(102L, "Request", false);
+    moveService.runMove(1L);
+    requestLifeCycle.verify(RequestLifeCycle::restartTransaction, times(3));
+  }
+
+  /**
+   * A sweep whose reads fail does not throw, and one failing move leaves the
+   * others run. Mutation: let a failure escape and the sweep throws.
+   */
+  @Test
+  void aSweepSurvivesItsFailures() {
+    ProcessesProjectMoveService sweeping = spy(moveService);
+    doThrow(new IllegalStateException("exhausted")).when(sweeping).getExhaustedMoves();
+    doReturn(List.of(3L, 4L)).when(sweeping).getDueMoves();
+    doThrow(new IllegalStateException("claim")).when(sweeping).claimMove(eq(3L), any());
+    doReturn(null).when(sweeping).claimMove(eq(4L), any());
+    sweeping.sweep();
+    verify(sweeping).claimMove(eq(4L), any());
+
+    doThrow(new IllegalStateException("due")).when(sweeping).getDueMoves();
+    sweeping.sweep();
+  }
+
+  /**
+   * A setting out of its range is replaced by its default, the initial delay
+   * and the maximum one bounding each other. Mutation: keep a value read out
+   * of its range and the delays differ.
+   */
+  @Test
+  void aSettingOutOfItsRangeIsReplacedByItsDefault() {
+    assertEquals(60L, moveService("retryInitialDelaySeconds", "0").retryDelaySeconds(1));
+    assertEquals(60L, moveService("retryInitialDelaySeconds", "soon").retryDelaySeconds(1));
+    assertEquals(60L, moveService("retryInitialDelaySeconds", "3601").retryDelaySeconds(1), "above the maximum delay");
+    assertEquals(90L, moveService("retryInitialDelaySeconds", "90").retryDelaySeconds(1));
+    assertEquals(3600L, moveService("retryMaxDelaySeconds", "30").retryDelaySeconds(50), "below the initial delay");
+    assertEquals(3600L, moveService("retryMaxDelaySeconds", "86401").retryDelaySeconds(50));
+    assertEquals(86400L, moveService("retryMaxDelaySeconds", "86400").retryDelaySeconds(50));
   }
 
   /**
@@ -715,12 +974,44 @@ class ProcessesProjectMoveTest {
     InitParams params = new InitParams();
     for (String[] entry : new String[][] { { "leaseSeconds", "600" }, { "retryInitialDelaySeconds", "60" },
         { "retryMaxDelaySeconds", "3600" }, { "verifyDelaySeconds", "600" } }) {
-      ValueParam param = new ValueParam();
-      param.setName(entry[0]);
-      param.setValue(entry[1]);
-      params.addParameter(param);
+      addParam(params, entry[0], entry[1]);
     }
     return params;
+  }
+
+  private static void addParam(InitParams params, String name, String value) {
+    ValueParam param = new ValueParam();
+    param.setName(name);
+    param.setValue(value);
+    params.addParameter(param);
+  }
+
+  /**
+   * Builds a move service on the test's storage and clocks with one more
+   * parameter.
+   */
+  private ProcessesProjectMoveService moveService(String name, String value) {
+    InitParams params = new InitParams();
+    addParam(params, name, value);
+    ProcessesProjectMoveService service = new ProcessesProjectMoveService(storage, projectService, userACL, listenerService, params);
+    service.setClocks(() -> now, () -> 0L);
+    return service;
+  }
+
+  /**
+   * Leaves request 101 in the former project whatever the pass.
+   */
+  private void failingRequest() throws Exception {
+    request(101L, "Request", false);
+    doThrow(new IllegalStateException("Task refused")).when(taskService).updateTask(any(TaskDto.class));
+  }
+
+  private void verifyStoppedOnce(Long remaining) throws Exception {
+    verify(listenerService, times(1)).broadcast(ProcessesEvents.PROJECT_MOVE_STOPPED, 1L, remaining);
+  }
+
+  private void verifyNotStopped() throws Exception {
+    verify(listenerService, never()).broadcast(eq(ProcessesEvents.PROJECT_MOVE_STOPPED), any(), any());
   }
 
   private boolean pending() throws SQLException {

@@ -16,6 +16,7 @@ import org.exoplatform.commons.utils.TimeConvertUtils;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.processes.notification.plugin.CancelRequestPlugin;
 import org.exoplatform.processes.notification.plugin.CreateRequestPlugin;
+import org.exoplatform.processes.notification.plugin.ProjectMoveStoppedPlugin;
 import org.exoplatform.processes.notification.plugin.RequestCommentPlugin;
 import org.exoplatform.processes.notification.utils.NotificationArguments;
 import org.exoplatform.processes.notification.utils.NotificationUtils;
@@ -31,7 +32,8 @@ import java.util.Locale;
 @TemplateConfigs(templates = {
     @TemplateConfig(pluginId = CreateRequestPlugin.ID, template = "war:/notification/templates/mail/CreateRequestPlugin.gtmpl"),
     @TemplateConfig(pluginId = CancelRequestPlugin.ID, template = "war:/notification/templates/mail/CancelRequestPlugin.gtmpl"),
-    @TemplateConfig(pluginId = RequestCommentPlugin.ID, template = "war:/notification/templates/mail/RequestCommentPlugin.gtmpl"),})
+    @TemplateConfig(pluginId = RequestCommentPlugin.ID, template = "war:/notification/templates/mail/RequestCommentPlugin.gtmpl"),
+    @TemplateConfig(pluginId = ProjectMoveStoppedPlugin.ID, template = "war:/notification/templates/mail/ProjectMoveStoppedPlugin.gtmpl"),})
 public class MailTemplateProvider extends TemplateProvider {
 
   /**
@@ -54,6 +56,7 @@ public class MailTemplateProvider extends TemplateProvider {
     this.templateBuilders.put(PluginKey.key(CreateRequestPlugin.ID), new TemplateBuilder());
     this.templateBuilders.put(PluginKey.key(CancelRequestPlugin.ID), new TemplateBuilder());
     this.templateBuilders.put(PluginKey.key(RequestCommentPlugin.ID), new RequestCommentTemplateBuilder());
+    this.templateBuilders.put(PluginKey.key(ProjectMoveStoppedPlugin.ID), new ProjectMoveStoppedTemplateBuilder());
   }
 
   private class TemplateBuilder extends AbstractTemplateBuilder {
@@ -119,6 +122,29 @@ public class MailTemplateProvider extends TemplateProvider {
     }
   }
 
+  private class ProjectMoveStoppedTemplateBuilder extends AbstractTemplateBuilder {
+
+    @Override
+    protected MessageInfo makeMessage(NotificationContext notificationContext) {
+      NotificationInfo notificationInfo = notificationContext.getNotificationInfo();
+      String language = getLanguage(notificationInfo);
+      HTMLEntityEncoder encoder = HTMLEntityEncoder.getInstance();
+      TemplateContext templateContext = newTemplateContext(notificationInfo.getKey().getId(), notificationInfo, language);
+      String processTitle = encodedProcessTitle(notificationInfo, language, encoder);
+      String processUrl = encoder.encode(notificationInfo.getValueOwnerParameter(NotificationArguments.PROCESS_URL.getKey()));
+      templateContext.put("PROCESS_TITLE", processTitle);
+      String subject = TemplateUtils.processSubject(templateContext);
+      // The subject is plain text: its rendering decodes the context's values,
+      // which the HTML body takes encoded
+      templateContext.put("PROCESS_TITLE", processTitle);
+      templateContext.put("PROCESS_URL", processUrl);
+      buildReceiverTemplateParams(templateContext, notificationInfo, language, encoder);
+      String body = TemplateUtils.processGroovy(templateContext);
+      notificationContext.setException(templateContext.getException());
+      return new MessageInfo().subject(subject).body(body).end();
+    }
+  }
+
   /**
    * Creates the template context of a mail notification, naming the user it is
    * addressed to so that the content links of the rich text it renders are
@@ -160,7 +186,22 @@ public class MailTemplateProvider extends TemplateProvider {
     templateContext.put("USER", encoder.encode(userProfile.getFullName()));
     templateContext.put("PROFILE_URL", encoder.encode(userProfile.getUrl()));
     templateContext.put("AVATAR", encoder.encode(LinkProviderUtils.getUserAvatarUrl(userProfile)));
+    buildReceiverTemplateParams(templateContext, notificationInfo, language, encoder);
+  }
 
+  /**
+   * Binds what every mail reads, whoever it is about: its date, its state, its
+   * recipient's first name and the footer's links.
+   *
+   * @param templateContext the context to fill
+   * @param notificationInfo the notification
+   * @param language the recipient's language
+   * @param encoder the mail's HTML encoder
+   */
+  private void buildReceiverTemplateParams(TemplateContext templateContext,
+                                           NotificationInfo notificationInfo,
+                                           String language,
+                                           HTMLEntityEncoder encoder) {
     Calendar lastModified = Calendar.getInstance();
     lastModified.setTimeInMillis(notificationInfo.getLastModifiedDate());
     templateContext.put("LAST_UPDATED_TIME",

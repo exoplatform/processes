@@ -118,8 +118,8 @@ class WorkflowCardHeaderStructureTest {
     String card = read(CARD);
     // the content of a role="button" card is not read out: its categories are named in the card's own label
     assertTrue(card.contains("role=\"button\""), "the card is a button");
-    assertTrue(card.contains("return this.categoriesLabel ? `${label}. ${this.categoriesLabel}` : label;"),
-               "the card's accessible name ends with its categories");
+    assertTrue(card.contains("return [label, this.categoriesLabel, this.stoppedMoveLabel].filter(part => part).join('. ');"),
+               "the card's accessible name lists its categories after its label");
     assertFalse(headerBlock(card).contains("role=\"list"), "no list role the button's content would flatten");
   }
 

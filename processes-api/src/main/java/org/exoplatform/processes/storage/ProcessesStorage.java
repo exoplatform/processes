@@ -635,16 +635,18 @@ public interface ProcessesStorage {
   void requestProjectMove(long workFlowId, String requestedBy, long now);
 
   /**
-   * Claims the move of a process for one pass, when a move is pending, its
-   * next attempt is due and no other pass holds an unexpired claim.
+   * Claims the move of a process for one pass, and counts the attempt, when a
+   * move is pending, its next attempt is due, fewer than the maximum were
+   * started and no other pass holds an unexpired claim.
    *
    * @param workFlowId the process id
    * @param token the pass's own random token
    * @param now the current time, in epoch milliseconds
    * @param until when the claim expires, in epoch milliseconds
+   * @param maxAttempts how many passes may start before the move stops
    * @return the state the pass starts from, or null when it holds no claim
    */
-  ProjectMoveState claimProjectMove(long workFlowId, String token, long now, long until);
+  ProjectMoveState claimProjectMove(long workFlowId, String token, long now, long until, int maxAttempts);
 
   /**
    * Extends the claim a pass holds, while it has not expired.
@@ -667,16 +669,50 @@ public interface ProcessesStorage {
   void releaseProjectMove(long workFlowId, String token);
 
   /**
-   * Stops the move of a process whose project no longer exists, until a save
-   * sets another project; written only when no save changed the project since
-   * the pass started and the pass still holds the claim.
+   * Stops the move of a process from the pass that holds it, until a save
+   * restarts it, conditioned as
+   * {@link #clearProjectMove(long, long, String, long)}.
    *
    * @param workFlowId the process id
    * @param seq the move sequence the pass started with
    * @param token the pass's token
+   * @param now the current time, in epoch milliseconds
    * @return true when the move was stopped
    */
-  boolean stopProjectMove(long workFlowId, long seq, String token);
+  boolean stopProjectMove(long workFlowId, long seq, String token, long now);
+
+  /**
+   * Reads the moves whose attempts are used up and that no pass holds: their
+   * last pass ended without writing its result, or the maximum was lowered.
+   *
+   * @param maxAttempts how many passes may start before the move stops
+   * @param now the current time, in epoch milliseconds
+   * @return the state of each move, by process id
+   */
+  Map<Long, ProjectMoveState> getExhaustedProjectMoves(int maxAttempts, long now);
+
+  /**
+   * Stops a move whose attempts are used up, when it is still as read: one
+   * node only stops it, and never one a save restarted meanwhile.
+   *
+   * @param workFlowId the process id
+   * @param seq the move sequence read
+   * @param maxAttempts how many passes may start before the move stops
+   * @param now the current time, in epoch milliseconds
+   * @return true when the move was stopped
+   */
+  boolean stopExhaustedProjectMove(long workFlowId, long seq, int maxAttempts, long now);
+
+  /**
+   * Reads, among processes, those whose move is stopped: some of their
+   * requests may be outside their project and no pass runs until a save
+   * restarts the move.
+   *
+   * @param workFlowIds the process ids
+   * @return the project id of each process whose move is stopped, by process
+   *         id
+   */
+  Map<Long, Long> getStoppedProjectMoves(Collection<Long> workFlowIds);
 
   /**
    * Clears the move flag of a process; written only when no save changed the
@@ -700,8 +736,9 @@ public interface ProcessesStorage {
    * @param token the pass's token
    * @param now the current time, in epoch milliseconds
    * @param nextAttempt when the next pass is due, in epoch milliseconds
-   * @param failed true to count a failed attempt, false for the verification
-   *          pass after a pass that moved requests
+   * @param failed true for a retry, which keeps the attempts counted, false
+   *          for the verification of a pass that left no request outside the
+   *          project, which resets them
    * @return true when the next pass was scheduled
    */
   boolean rescheduleProjectMove(long workFlowId, long seq, String token, long now, long nextAttempt, boolean failed);

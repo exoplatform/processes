@@ -169,6 +169,45 @@
                 </object-param>
             </init-params>
         </component-plugin>
+        <component-plugin>
+            <name>notification.plugins</name>
+            <set-method>addPlugin</set-method>
+            <type>org.exoplatform.processes.notification.plugin.ProjectMoveStoppedPlugin</type>
+            <description>Initial information for plugin ProjectMoveStoppedPlugin</description>
+            <init-params>
+                <object-param>
+                    <name>template.ProjectMoveStoppedPlugin</name>
+                    <description>The notification of a stopped move of requests</description>
+                    <object type="org.exoplatform.commons.api.notification.plugin.config.PluginConfig">
+                        <field name="pluginId">
+                            <string>ProjectMoveStoppedPlugin</string>
+                        </field>
+                        <field name="resourceBundleKey">
+                            <string>UINotification.label.ProjectMoveStoppedPlugin</string>
+                        </field>
+                        <field name="order">
+                            <string>4</string>
+                        </field>
+                        <field name="defaultConfig">
+                            <collection type="java.util.ArrayList">
+                                <value>
+                                    <string>Instantly</string>
+                                </value>
+                            </collection>
+                        </field>
+                        <field name="groupId">
+                            <string>process</string>
+                        </field>
+                        <field name="bundlePath">
+                            <string>locale.notification.ProcessesNotification</string>
+                        </field>
+                        <field name="mutable">
+                            <boolean>false</boolean>
+                        </field>
+                    </object>
+                </object-param>
+            </init-params>
+        </component-plugin>
     </external-component-plugins>
 
 

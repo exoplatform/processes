@@ -38,10 +38,17 @@ public final class ProcessesEvents {
   /**
    * A process's task project was changed, its save committed with the move of
    * its requests pending. The source is the process id, the data the user id
-   * of the editor. The move runs in the background: a listener only hands it
-   * over.
+   * of the editor. The move itself runs later, in the background.
    */
   public static final String PROCESS_PROJECT_CHANGED = "exo.process.projectChanged";
+
+  /**
+   * The move of a process's requests to its new task project stopped after its
+   * last attempt, the stop committed; broadcast once per stop, by the node that
+   * wrote it. The source is the process id, the data the number of requests
+   * left outside the project, null when it could not be read.
+   */
+  public static final String PROJECT_MOVE_STOPPED = "exo.process.projectMoveStopped";
 
   /**
    * A request was cancelled by its requester, its cancel committed. The
