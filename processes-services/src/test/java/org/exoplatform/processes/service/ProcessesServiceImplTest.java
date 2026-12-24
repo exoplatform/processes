@@ -1860,6 +1860,23 @@ public class ProcessesServiceImplTest {
     return ((java.util.Collection<?>) single.getValue()).stream().map(String::valueOf).collect(Collectors.toSet());
   }
 
+  /**
+   * The Forms add-on narrows its task queries to the requests of given
+   * processes through this method: nothing in this repository calls it, so this
+   * test keeps it. Mutation: remove it, or drop the process ids, and this test
+   * fails.
+   */
+  @Test
+  public void theRequestsOfGivenProcessesRestrictATaskQueryOfAnotherAddon() {
+    jakarta.persistence.criteria.CriteriaBuilder cb = mock(jakarta.persistence.criteria.CriteriaBuilder.class);
+    jakarta.persistence.criteria.CommonAbstractCriteria query = mock(jakarta.persistence.criteria.CommonAbstractCriteria.class);
+    jakarta.persistence.criteria.Expression<Long> taskId = mock();
+    jakarta.persistence.criteria.Predicate restriction = mock(jakarta.persistence.criteria.Predicate.class);
+    when(processesStorage.requestOf(cb, query, taskId, List.of(7L, 8L))).thenReturn(restriction);
+
+    assertEquals(restriction, processesService.requestOf(cb, query, taskId, List.of(7L, 8L)));
+  }
+
   private void mockOtherProject() throws Exception {
     ProjectDto processProject = projectService.getProject(PROCESS_PROJECT_ID);
     ProjectDto otherProject = new ProjectDto();

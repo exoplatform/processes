@@ -626,6 +626,17 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
+  public Predicate requestOf(CriteriaBuilder cb,
+                             CommonAbstractCriteria query,
+                             Expression<Long> taskId,
+                             Collection<Long> workFlowIds) {
+    return processesStorage.requestOf(cb, query, taskId, workFlowIds);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId) {
     return processesStorage.isRequest(cb, query, taskId);
   }
