@@ -39,6 +39,8 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script>
+import {statusLabel} from '../../js/MyRequestsFilters.js';
+
 export default {
   props: {
     status: {
@@ -83,7 +85,7 @@ export default {
     },
     /**
      * Reads the chip's label: « Draft », « Canceled » for a request its requester canceled, else the
-     * translated name of the column the request sits in, whose wording the board's owners choose.
+     * translated name of the column the request sits in, « Validated » for a decided one in none.
      *
      * @returns {String} the label
      */
@@ -95,9 +97,7 @@ export default {
         // a cancel leaves the request in its column: the chip says the cancel
         return this.$t('processes.request.state.canceled');
       }
-      const key = `tasks.status.${this.status}`;
-      const translation = this.$t(key);
-      return translation === key && (this.status || '') || translation;
+      return statusLabel(this.status, this.isCompleted, key => this.$t(key));
     },
     /**
      * Picks the chip's colour for the request's state, never for its column, whose names the board's

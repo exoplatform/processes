@@ -32,7 +32,7 @@
 </template>
 
 <script>
-import {CAPPED_GROUP_SIZE, GROUP_BY_NONE, GROUP_BY_PROCESS, GROUP_BY_STATUS, matchesQuery, processesOf, sortRecentFirst, statusesOf, workflowIdOf, isFinished} from '../js/MyRequestsFilters.js';
+import {CAPPED_GROUP_SIZE, GROUP_BY_NONE, GROUP_BY_PROCESS, GROUP_BY_STATUS, matchesQuery, processesOf, sortRecentFirst, statusLabel, statusesOf, workflowIdOf, isFinished} from '../js/MyRequestsFilters.js';
 import MyWorkListUpdatesMixin from '../js/MyWorkListUpdatesMixin.js';
 
 export default {
@@ -324,7 +324,7 @@ export default {
      */
     matches(work) {
       return (!this.filter.workflowId || workflowIdOf(work) === this.filter.workflowId)
-        && matchesQuery(work, this.filter.query, this.statusI18n(work.status));
+        && matchesQuery(work, this.filter.query, statusLabel(work.status, isFinished(work), key => this.$t(key)));
     },
     /**
      * Resets the text, the process and the status filters, the grouping, and the toolbar that holds them.
