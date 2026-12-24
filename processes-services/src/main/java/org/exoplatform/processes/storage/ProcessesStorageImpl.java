@@ -1380,6 +1380,21 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
+  @ContainerTransactional(atomic = true)
+  public void fillRequestStates(List<Long> workIds, boolean canceled, boolean archived, boolean complete) {
+    int written = requestDAO.fillState(workIds, canceled, archived);
+    if (written != workIds.size()) {
+      throw new IllegalStateException("Only " + written + " of the " + workIds.size() + " requests have no state");
+    }
+    if (complete) {
+      taskService.markCompletedSilently(workIds);
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public boolean clearLeftoverCancel(long workId) {
     RequestEntity request = requestDAO.find(workId);
     if (request == null || !Boolean.TRUE.equals(request.getCanceled())) {

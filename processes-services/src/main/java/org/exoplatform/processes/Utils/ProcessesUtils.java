@@ -7,6 +7,8 @@ import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
@@ -136,6 +138,22 @@ public class ProcessesUtils {
     }
     LOG.warn("The property {}={} is not an integer from {} to {}, its default {} is used", property, value, min, max, defaultValue);
     return defaultValue;
+  }
+
+  /**
+   * Runs a work as the system: the services it calls read the system as the
+   * current user. The conversation of the thread is put back afterwards.
+   *
+   * @param work the work to run
+   */
+  public static void runAsSystem(Runnable work) {
+    ConversationState formerState = ConversationState.getCurrent();
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(IdentityConstants.SYSTEM)));
+    try {
+      work.run();
+    } finally {
+      ConversationState.setCurrent(formerState);
+    }
   }
 
   public static <S, D> void broadcast(ListenerService listenerService, String eventName, S source, D data) {

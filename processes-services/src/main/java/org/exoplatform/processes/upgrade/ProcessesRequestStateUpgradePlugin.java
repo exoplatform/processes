@@ -16,59 +16,49 @@
  */
 package org.exoplatform.processes.upgrade;
 
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 import jakarta.persistence.EntityManager;
 
 import org.exoplatform.commons.persistence.impl.EntityManagerService;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.xml.InitParams;
+import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.storage.ProcessesStorage;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
-import org.exoplatform.task.dto.StatusDto;
-import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.TaskService;
 
 /**
  * Carries the meaning of the requests created before EXO-94923 over to their
- * own state, once: a request's progress was then read from the names of the
- * columns processes created, which it now never reads. Those names are read
- * here, once, as data; the columns stay on the boards as ordinary columns.
- * Each task stays where it is. Per request, on its record still without state:
- * <ul>
- * <li>in « Canceled »: cancelled, its task completed, archived when its task
- * was completed (cancelled requests were listed with the archived ones);</li>
- * <li>in « Validated » or « Refused », not completed: its task is completed,
- * so it reads decided and not pending, not archived;</li>
- * <li>in « Validated » or « Refused », completed: archived;</li>
- * <li>in another column, completed (archived while open): archived, its task
- * left completed, so it reads closed;</li>
- * <li>in another column, open: neither, it stays pending.</li>
- * </ul>
- * Each request's flags and its task's completion are written in one
- * transaction by {@link ProcessesStorage#saveRequestState}, the task staying in
- * the project it is in; only the records whose flags are both null are read,
- * and a request created since names its state, so a rerun after a failure
- * handles only what is left of the older requests. Each task it completes fires Task's update listeners once. It runs
- * after {@link ProcessesRequestUpgradePlugin}, which records the older
- * requests first. A failure is thrown, so the upgrade is not recorded as done.
+ * own state: a request's progress was then read from the names of the columns
+ * processes created, which it now never reads. Those names are read here, as
+ * data; the columns stay on the boards as ordinary columns, and each task stays
+ * where it is. {@link LegacyRequestState} tells what each request becomes.
+ * <p>
+ * The requests of a page that become the same are written together, their
+ * marks and the completion of their tasks in one transaction, by
+ * {@link ProcessesStorage#fillRequestStates}: the completions are silent. When
+ * that write fails, each of them is written alone; one that can't be read or
+ * written is logged with its id and counted, and the upgrade goes on.
+ * <p>
+ * Only the records with no state are read, and a request created since names
+ * its state. The upgrade runs once, after {@link ProcessesRequestUpgradePlugin},
+ * which records the older requests; a request it could not write is not tried
+ * again, since a completion made by a user since would read as an archive.
  */
 public class ProcessesRequestStateUpgradePlugin extends UpgradeProductPlugin {
 
-  private static final Log           LOG                = ExoLogger.getLogger(ProcessesRequestStateUpgradePlugin.class);
+  private static final Log           LOG       = ExoLogger.getLogger(ProcessesRequestStateUpgradePlugin.class);
 
   /** How many records one page reads. */
-  static final int                   PAGE_SIZE          = 200;
-
-  /** The column of a cancelled request, as processes created it. */
-  static final String                LEGACY_CANCELED    = "Canceled";
-
-  /** The columns of a decided request, as processes created them. */
-  static final List<String>          LEGACY_DECIDED     = List.of("Validated", "Refused");
+  static final int                   PAGE_SIZE = 200;
 
   private final RequestDAO           requestDAO;
 
@@ -84,10 +74,10 @@ public class ProcessesRequestStateUpgradePlugin extends UpgradeProductPlugin {
    * @param initParams the plugin's parameters
    * @param requestDAO the request records' storage
    * @param taskService the Task add-on's tasks
-   * @param processesStorage writes a request's state and its task's
+   * @param processesStorage writes the requests' states and their tasks'
    *          completion, both or neither
    * @param entityManagerService the entity manager of the startup, cleared
-   *          after each page
+   *          after each page and after a failure
    */
   public ProcessesRequestStateUpgradePlugin(InitParams initParams,
                                             RequestDAO requestDAO,
@@ -103,106 +93,124 @@ public class ProcessesRequestStateUpgradePlugin extends UpgradeProductPlugin {
 
   /**
    * Fills the state of every request record that has none, page by page in
-   * task id order.
+   * task id order, as the system.
    *
    * @param oldVersion the version upgraded from
    * @param newVersion the version upgraded to
    */
   @Override
   public void processUpgrade(String oldVersion, String newVersion) {
+    ProcessesUtils.runAsSystem(this::fillStates);
+  }
+
+  private void fillStates() {
     long start = System.currentTimeMillis();
-    StateCount count = new StateCount();
+    Map<LegacyRequestState, Integer> counts = new EnumMap<>(LegacyRequestState.class);
+    int failed = 0;
     long afterTaskId = 0;
-    List<RequestEntity> page;
+    List<Long> page;
     do {
-      page = requestDAO.findWithoutStateAfter(afterTaskId, PAGE_SIZE);
-      for (RequestEntity request : page) {
-        upgradeRequest(request.getTaskId(), count);
-        afterTaskId = request.getTaskId();
+      page = requestDAO.findWithoutStateAfter(afterTaskId, PAGE_SIZE).stream().map(RequestEntity::getTaskId).toList();
+      if (!page.isEmpty()) {
+        failed += fillPage(page, counts);
+        afterTaskId = page.get(page.size() - 1);
       }
-      EntityManager entityManager = entityManagerService.getEntityManager();
-      if (entityManager != null) {
-        entityManager.clear();
-      }
+      clearEntityManager();
     } while (page.size() == PAGE_SIZE);
-    LOG.info("Processes request state upgrade: {} cancelled, {} decided requests closed, {} archived, {} pending, {} with no task, in {} ms",
-             count.canceled,
-             count.closed,
-             count.archived,
-             count.pending,
-             count.noTask,
+    LOG.info("Processes request state upgrade: {} cancelled, {} decided requests closed, {} archived, {} pending, {} with no task, {} failed, in {} ms",
+             count(counts, LegacyRequestState.CANCELED) + count(counts, LegacyRequestState.CANCELED_ARCHIVED),
+             count(counts, LegacyRequestState.DECIDED),
+             count(counts, LegacyRequestState.ARCHIVED),
+             count(counts, LegacyRequestState.PENDING),
+             count(counts, LegacyRequestState.NO_TASK),
+             failed,
              System.currentTimeMillis() - start);
   }
 
   /**
-   * Fills the state of one request from its task's column and completion.
+   * Fills the state of a page of requests.
+   *
+   * @param taskIds the requests' task ids
+   * @param counts the requests written so far by state, incremented
+   * @return how many requests could not be read or written
+   */
+  private int fillPage(List<Long> taskIds, Map<LegacyRequestState, Integer> counts) {
+    int failed = 0;
+    Map<LegacyRequestState, List<Long>> tasksByState = new EnumMap<>(LegacyRequestState.class);
+    for (Long taskId : taskIds) {
+      try {
+        tasksByState.computeIfAbsent(readState(taskId), state -> new ArrayList<>()).add(taskId);
+      } catch (RuntimeException e) {
+        failed++;
+        logFailure(taskId, e);
+      }
+    }
+    for (Map.Entry<LegacyRequestState, List<Long>> entry : tasksByState.entrySet()) {
+      int written = fillState(entry.getKey(), entry.getValue());
+      counts.merge(entry.getKey(), written, Integer::sum);
+      failed += entry.getValue().size() - written;
+    }
+    return failed;
+  }
+
+  /**
+   * Reads what a request becomes from its task.
    *
    * @param taskId the request's task id
-   * @param count the counts of the upgrade, incremented
+   * @return its state
    */
-  void upgradeRequest(long taskId, StateCount count) {
-    TaskDto task;
+  private LegacyRequestState readState(long taskId) {
     try {
-      task = taskService.getTask(taskId);
+      return LegacyRequestState.of(taskService.getTask(taskId));
     } catch (EntityNotFoundException e) {
-      task = null;
-    }
-    if (task == null) {
-      // Its task is gone: the record gets a state, so no rerun reads it again
-      processesStorage.saveRequestState(taskId, Boolean.FALSE, Boolean.FALSE, null);
-      count.noTask++;
-      return;
-    }
-    String column = columnName(task.getStatus());
-    boolean completed = task.isCompleted();
-    if (LEGACY_CANCELED.equalsIgnoreCase(column)) {
-      processesStorage.saveRequestState(taskId, Boolean.TRUE, completed, completed ? null : Boolean.TRUE);
-      count.canceled++;
-    } else if (LEGACY_DECIDED.stream().anyMatch(name -> name.equalsIgnoreCase(column))) {
-      processesStorage.saveRequestState(taskId, Boolean.FALSE, completed, completed ? null : Boolean.TRUE);
-      if (completed) {
-        count.archived++;
-      } else {
-        count.closed++;
-      }
-    } else {
-      processesStorage.saveRequestState(taskId, Boolean.FALSE, completed, null);
-      if (completed) {
-        count.archived++;
-      } else {
-        count.pending++;
-      }
+      return LegacyRequestState.NO_TASK;
     }
   }
 
   /**
-   * Reads the trimmed name of a task's column.
+   * Writes one state on requests, together, else one by one.
    *
-   * @param status the task's column, or null
-   * @return its trimmed name, or an empty text when it has none
+   * @param state the state
+   * @param taskIds the requests' task ids
+   * @return how many requests were written
    */
-  private static String columnName(StatusDto status) {
-    return status == null || status.getName() == null ? "" : status.getName().trim();
+  private int fillState(LegacyRequestState state, List<Long> taskIds) {
+    try {
+      write(state, taskIds);
+      return taskIds.size();
+    } catch (RuntimeException e) {
+      LOG.debug("{} requests could not be written together, each is written alone", taskIds.size(), e);
+      clearEntityManager();
+    }
+    int written = 0;
+    for (Long taskId : taskIds) {
+      try {
+        write(state, List.of(taskId));
+        written++;
+      } catch (RuntimeException e) {
+        logFailure(taskId, e);
+      }
+    }
+    return written;
   }
 
-  /**
-   * The counts an upgrade logs.
-   */
-  static class StateCount {
+  private void write(LegacyRequestState state, List<Long> taskIds) {
+    processesStorage.fillRequestStates(taskIds, state.isCanceled(), state.isArchived(), state.isToComplete());
+  }
 
-    /** The requests read as cancelled. */
-    int canceled;
+  private void logFailure(long taskId, RuntimeException e) {
+    LOG.warn("The state of the request {} could not be upgraded, and no later startup tries again", taskId, e);
+    clearEntityManager();
+  }
 
-    /** The decided requests whose task the upgrade completed. */
-    int closed;
+  private void clearEntityManager() {
+    EntityManager entityManager = entityManagerService.getEntityManager();
+    if (entityManager != null) {
+      entityManager.clear();
+    }
+  }
 
-    /** The requests read as archived. */
-    int archived;
-
-    /** The requests left pending. */
-    int pending;
-
-    /** The records whose task is gone. */
-    int noTask;
+  private static int count(Map<LegacyRequestState, Integer> counts, LegacyRequestState state) {
+    return counts.getOrDefault(state, 0);
   }
 }

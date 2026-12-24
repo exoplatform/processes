@@ -113,6 +113,24 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
   }
 
   /**
+   * Writes the state of the request records that have none, neither cancelled
+   * nor archived being known, in the caller's transaction. A record whose state
+   * is known is left as it is.
+   *
+   * @param taskIds the task ids of the records, those of one page
+   * @param canceled whether the requests are cancelled
+   * @param archived whether the requests are archived
+   * @return how many records were written
+   */
+  public int fillState(Collection<Long> taskIds, boolean canceled, boolean archived) {
+    return getEntityManager().createNamedQuery("ProcessesRequest.fillState")
+                             .setParameter("canceled", canceled)
+                             .setParameter("archived", archived)
+                             .setParameter("taskIds", taskIds)
+                             .executeUpdate();
+  }
+
+  /**
    * Reads the task ids of every request record of a process, whether the task
    * still exists or not.
    *

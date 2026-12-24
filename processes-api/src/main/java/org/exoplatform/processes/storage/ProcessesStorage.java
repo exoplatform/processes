@@ -312,6 +312,22 @@ public interface ProcessesStorage {
   Work saveRequestState(long workId, Boolean canceled, Boolean archived, Boolean completed);
 
   /**
+   * Writes the state of requests whose record has none, and completes their
+   * tasks when asked, all of it or nothing. The completion is silent: no
+   * notification, no points, no history entry. It is for data upgrades only.
+   * The tasks are not read again: one that changed column since the caller read
+   * it gets the state the caller gives.
+   *
+   * @param workIds the request ids, those of one page
+   * @param canceled whether the requests are cancelled
+   * @param archived whether the requests are archived
+   * @param complete whether their tasks still open are completed
+   * @throws IllegalStateException when a request has a state, or no record:
+   *           nothing is written
+   */
+  void fillRequestStates(List<Long> workIds, boolean canceled, boolean archived, boolean complete);
+
+  /**
    * Clears the cancelled mark that an open request may still carry, when its
    * task is completed by someone else than its cancel, so that it reads
    * decided. The cancel itself marks the record after its completion, in the
