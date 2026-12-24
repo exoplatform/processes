@@ -187,6 +187,7 @@ public class ProcessesServiceImplTest {
                                                               invocation.getArgument(1))).when(processesService)
                                                                                          .saveWorkFlowRows(any(), anyLong());
     when(processesStorage.createProject(any())).thenAnswer(invocation -> invocation.getArgument(0));
+    when(processesStorage.saveWorkFlow(any(), anyLong())).thenAnswer(invocation -> invocation.getArgument(0));
     disabledWorkFlow = new WorkFlow();
     disabledWorkFlow.setEnabled(false);
     enabledWorkFlow = new WorkFlow();

@@ -204,7 +204,8 @@ public class EntityBuilder {
                               null,
                               null,
                               null,
-                              null);
+                              null,
+                              workFlow.getWarnings());
   }
 
   /**

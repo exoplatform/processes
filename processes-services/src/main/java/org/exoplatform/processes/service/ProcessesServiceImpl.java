@@ -95,6 +95,12 @@ public class ProcessesServiceImpl implements ProcessesService {
 
   private static final String      BASE64_DATA_PREFIX    = "base64,";
 
+  /** The warning of a saved process whose attachments could not be linked */
+  static final String              ATTACHMENTS_FAILED   = "processes.save.attachmentsFailed";
+
+  /** The warning of a saved process whose translations could not be saved */
+  static final String              TRANSLATIONS_FAILED  = "processes.save.translationsFailed";
+
   private static final String      REQUEST_CLOSED       = "processes.request.closed";
 
   private static final String      PROJECT_NOT_ELIGIBLE = "processes.project.notEligible";
@@ -319,30 +325,9 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                                 Collections.emptyList(),
                                                                                 aclIdentity);
     workFlow.setRequesterFormIds(requesterFormIds == null ? Collections.emptyList() : requesterFormIds);
-    // Task commits each project, status and label it creates, before the
-    // process's own rows are saved
-    ProjectDto project = existingProject;
-    // An existing project keeps its columns as they are
-    if (existingProject == null) {
-      workFlow = processesStorage.createProject(workFlow);
-    }
-    WorkFlow savedWorkFlow;
-    try {
-      if (existingProject == null && labelChoices != null && !labelChoices.isEmpty()) {
-        project = getProject(workFlow.getProjectId());
-      }
-      workFlow.setLabels(createLabels(labelChoices, project, aclIdentity.getUserId()));
-      savedWorkFlow = saveWorkFlowRows(workFlow, userId, labelChoices);
-    } catch (RuntimeException | IllegalAccessException e) {
-      if (existingProject == null) {
-        // Task committed the new project: it stays, empty
-        LOG.warn("The project {} was created for a process whose save failed", workFlow.getProjectId());
-      }
-      throw e;
-    }
+    WorkFlow savedWorkFlow = saveProcess(workFlow, userId, existingProject, labelChoices, existingProject == null, null);
     ProcessesUtils.broadcast(listenerService, "exo.process.created", userId, savedWorkFlow);
-    processesStorage.linkWorkFlowAttachments(savedWorkFlow, workFlow.getAttachments(), userId);
-    saveTranslations(savedWorkFlow, workFlow);
+    linkAttachmentsAndTranslations(savedWorkFlow, workFlow, userId);
     return savedWorkFlow;
   }
 
@@ -452,8 +437,7 @@ public class ProcessesServiceImpl implements ProcessesService {
    * Writes the translations a process save states for the saved process,
    * once its rows are committed: social's translation write ends the
    * container transaction it runs in, so it can't join the rows' atomic
-   * save. A failure answers the save with an error, the process saved; saving
-   * again writes them.
+   * save.
    *
    * @param savedWorkFlow the process as saved, with its id
    * @param workFlow the process as the save states it
@@ -484,48 +468,67 @@ public class ProcessesServiceImpl implements ProcessesService {
   }
 
   /**
-   * Saves a process's own rows, logging the labels the save created in Task
-   * when the rows can't be saved: Task committed them, and they stay.
+   * Saves a process with what it needs in Task, in one transaction: its new
+   * project with its columns, the labels typed in the editor, then its own rows
+   * and the move its requests wait for. Task's writes join the transaction, so
+   * a failure at any step leaves no project, no label and no process.
    *
-   * @param workFlow the process, its labels resolved
+   * @param workFlow the process, checked
    * @param userId the saving user's identity id
-   * @param labelChoices the checked labels, or null
-   * @return the saved process
-   */
-  private WorkFlow saveWorkFlowRows(WorkFlow workFlow, long userId, List<LabelChoice> labelChoices) throws IllegalAccessException {
-    return saveWorkFlowRows(workFlow, userId, labelChoices, null);
-  }
-
-  /**
-   * Saves a process's own rows, and flags the move of its requests when the
-   * save changed its project, logging the labels the save created in Task
-   * when the rows can't be saved: Task committed them, and they stay.
-   *
-   * @param workFlow the process, its labels resolved
-   * @param userId the saving user's identity id
-   * @param labelChoices the checked labels, or null
+   * @param project the project its labels belong to, null with a new project
+   * @param labelChoices the checked labels, null to keep those of the process
+   * @param newProject whether to create its project
    * @param moveRequestedBy the user id of the editor who changed the project,
    *          null when the save keeps the project
    * @return the saved process
+   * @throws IllegalAccessException when the user isn't active any more
    */
-  private WorkFlow saveWorkFlowRows(WorkFlow workFlow,
-                                    long userId,
-                                    List<LabelChoice> labelChoices,
-                                    String moveRequestedBy) throws IllegalAccessException {
-    try {
-      return moveRequestedBy == null ? saveWorkFlowRows(workFlow, userId)
-                                     : saveWorkFlowRowsAndRequestMove(workFlow, userId, moveRequestedBy);
-    } catch (RuntimeException | IllegalAccessException e) {
-      if (labelChoices != null && workFlow.getLabels() != null) {
-        Set<Long> keptIds = new HashSet<>();
-        labelChoices.stream().filter(choice -> choice.existing() != null).forEach(choice -> keptIds.add(choice.existing().getId()));
-        List<Long> createdIds = workFlow.getLabels().stream().map(WorkFlowLabel::getId).filter(id -> !keptIds.contains(id)).toList();
-        if (!createdIds.isEmpty()) {
-          LOG.warn("The labels {} were created in the project {} by a process save that failed", createdIds, workFlow.getProjectId());
-        }
-      }
-      throw e;
+  @ContainerTransactional(atomic = true)
+  WorkFlow saveProcess(WorkFlow workFlow,
+                       long userId,
+                       ProjectDto project,
+                       List<LabelChoice> labelChoices,
+                       boolean newProject,
+                       String moveRequestedBy) throws IllegalAccessException {
+    WorkFlow toSave = newProject ? processesStorage.createProject(workFlow) : workFlow;
+    if (labelChoices != null) {
+      ProjectDto labelsProject = newProject && !labelChoices.isEmpty() ? getProject(toSave.getProjectId()) : project;
+      toSave.setLabels(createLabels(labelChoices, labelsProject, getAclIdentity(userId).getUserId()));
     }
+    return moveRequestedBy == null ? saveWorkFlowRows(toSave, userId)
+                                   : saveWorkFlowRowsAndRequestMove(toSave, userId, moveRequestedBy);
+  }
+
+  /**
+   * Links a saved process's attachments and writes its translations, which
+   * their own stores commit apart from its rows. A failure of either leaves the
+   * process saved, and is told by a warning, so that saving again updates it.
+   *
+   * @param savedWorkFlow the process as saved, which gets the warnings
+   * @param workFlow the process as the save states it
+   * @param userId the saving user's identity id
+   */
+  private void linkAttachmentsAndTranslations(WorkFlow savedWorkFlow, WorkFlow workFlow, long userId) {
+    List<String> warnings = new ArrayList<>();
+    boolean linked = false;
+    try {
+      linked = processesStorage.linkWorkFlowAttachments(savedWorkFlow, workFlow.getAttachments(), userId);
+    } catch (RuntimeException e) {
+      LOG.warn("The attachments of the saved process {} could not be linked", savedWorkFlow.getId(), e);
+    }
+    if (!linked) {
+      warnings.add(ATTACHMENTS_FAILED);
+    }
+    try {
+      saveTranslations(savedWorkFlow, workFlow);
+    } catch (RuntimeException e) {
+      LOG.warn("The translations of the saved process {} could not be saved", savedWorkFlow.getId(), e);
+      warnings.add(TRANSLATIONS_FAILED);
+    }
+    if (workFlow.getId() != 0) {
+      processTranslationService.keepDefaultLanguage(savedWorkFlow);
+    }
+    savedWorkFlow.setWarnings(warnings);
   }
 
   /**
@@ -1061,7 +1064,7 @@ public class ProcessesServiceImpl implements ProcessesService {
     // A save that sends the request makers keeps the stored ones the editor
     // could not show; one the group store fails to read fails it before the
     // first write. The storage reads the store again: a store that fails only
-    // at that second read refuses the save after the labels were created
+    // at that second read refuses the save, which then writes nothing
     if (workFlow.getRequestsCreators() != null) {
       checkRequestMakersReadable(oldWorkFlow);
     }
@@ -1069,28 +1072,16 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                                 workFlow.getId(),
                                                                                 oldWorkFlow.getProjectId(),
                                                                                 workFlow.getAttachments()));
-    // Task commits each project, status and label it creates, before the
-    // process's own rows are saved
-    // An existing target project keeps its columns as they are
-    if (targetProject == null && newProject) {
+    if (newProject) {
       workFlow.setSpaceId(targetSpaceId);
-      workFlow = processesStorage.createProject(workFlow);
-      if (labelChoices != null && !labelChoices.isEmpty()) {
-        project = getProject(workFlow.getProjectId());
-      }
-    }
-    if (labelChoices != null) {
-      workFlow.setLabels(createLabels(labelChoices, project, aclIdentity.getUserId()));
     }
     String moveRequestedBy = projectChanged ? aclIdentity.getUserId() : null;
-    WorkFlow savedWorkFlow = saveWorkFlowRows(workFlow, userId, labelChoices, moveRequestedBy);
+    WorkFlow savedWorkFlow = saveProcess(workFlow, userId, project, labelChoices, newProject, moveRequestedBy);
     if (projectChanged) {
       // The move of its requests runs in the background, after this commit
       ProcessesUtils.broadcast(listenerService, ProcessesEvents.PROCESS_PROJECT_CHANGED, savedWorkFlow.getId(), moveRequestedBy);
     }
-    processesStorage.linkWorkFlowAttachments(savedWorkFlow, workFlow.getAttachments(), userId);
-    saveTranslations(savedWorkFlow, workFlow);
-    processTranslationService.keepDefaultLanguage(savedWorkFlow);
+    linkAttachmentsAndTranslations(savedWorkFlow, workFlow, userId);
     return savedWorkFlow;
   }
 
@@ -1215,43 +1206,31 @@ public class ProcessesServiceImpl implements ProcessesService {
 
   /**
    * Creates in the process's project the labels a save names but the project
-   * lacks, with no color, each committed by Task, and gives the labels the
+   * lacks, with no color, in the save's transaction, and gives the labels the
    * process saves.
    *
-   * @param choices the checked labels, or null to keep the process's labels
+   * @param choices the checked labels
    * @param project the process's project
    * @param userName the saving user's name, the creator of the new labels
-   * @return the labels with their ids, or null when choices is null
+   * @return the labels with their ids
    * @throws IllegalArgumentException processes.label.notInProject when a label
    *           must be created and the process has no project
    */
   private List<WorkFlowLabel> createLabels(List<LabelChoice> choices, ProjectDto project, String userName) {
-    if (choices == null) {
-      return null;
-    }
     List<WorkFlowLabel> labels = new ArrayList<>();
-    List<Long> createdIds = new ArrayList<>();
-    try {
-      for (LabelChoice choice : choices) {
-        LabelDto label = choice.existing();
-        if (label == null) {
-          if (project == null) {
-            throw new IllegalArgumentException(LABEL_NOT_IN_PROJECT);
-          }
-          LabelDto newLabel = new LabelDto();
-          newLabel.setName(choice.name());
-          newLabel.setUsername(userName);
-          newLabel.setProject(project);
-          label = labelService.createLabel(newLabel);
-          createdIds.add(label.getId());
+    for (LabelChoice choice : choices) {
+      LabelDto label = choice.existing();
+      if (label == null) {
+        if (project == null) {
+          throw new IllegalArgumentException(LABEL_NOT_IN_PROJECT);
         }
-        labels.add(new WorkFlowLabel(label.getId(), label.getName()));
+        LabelDto newLabel = new LabelDto();
+        newLabel.setName(choice.name());
+        newLabel.setUsername(userName);
+        newLabel.setProject(project);
+        label = labelService.createLabel(newLabel);
       }
-    } catch (RuntimeException e) {
-      if (!createdIds.isEmpty()) {
-        LOG.warn("The labels {} were created in the project {} by a process save that failed", createdIds, project.getId());
-      }
-      throw e;
+      labels.add(new WorkFlowLabel(label.getId(), label.getName()));
     }
     labels.sort(Comparator.comparingLong(WorkFlowLabel::getId));
     return labels;

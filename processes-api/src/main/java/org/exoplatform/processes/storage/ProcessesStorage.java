@@ -135,8 +135,9 @@ public interface ProcessesStorage {
    * @param savedWorkFlow the saved process
    * @param attachments the attachments the Service selected
    * @param userId the saving user's identity id
+   * @return true when every attachment was linked
    */
-  void linkWorkFlowAttachments(WorkFlow savedWorkFlow, Attachment[] attachments, long userId);
+  boolean linkWorkFlowAttachments(WorkFlow savedWorkFlow, Attachment[] attachments, long userId);
 
   /**
    * Retrieves list of filtered works

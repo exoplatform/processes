@@ -122,6 +122,9 @@ class ProcessesProjectMoveTest {
 
   private EntityManager                     entityManager;
 
+  /** Held here: the container context keeps only a weak reference to it */
+  private ExoContainer container;
+
   private MockedStatic<EntityManagerHolder> entityManagerHolder;
 
   private MockedStatic<RequestLifeCycle>    requestLifeCycle;
@@ -210,7 +213,7 @@ class ProcessesProjectMoveTest {
     EntityManagerService entityManagerService = mock(EntityManagerService.class);
     when(entityManagerService.getEntityManager()).thenReturn(entityManager);
     when(entityManagerService.getEntityManagerFactory()).thenReturn(entityManagerFactory);
-    ExoContainer container = mock(ExoContainer.class);
+    container = mock(ExoContainer.class);
     when(container.getComponentInstanceOfType(EntityManagerService.class)).thenReturn(entityManagerService);
     ExoContainerContext.setCurrentContainer(container);
     requestLifeCycle = mockStatic(RequestLifeCycle.class);

@@ -42,6 +42,7 @@ import javax.jcr.*;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -130,17 +131,21 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   @Override
-  public void linkAttachmentsToEntity(Attachment[] attachments, Long userId, Long entityId, String entityType, Long projectId) {
-    if (attachments != null && attachments.length > 0) {
-      Arrays.stream(attachments).map(Attachment::getId).forEach(attachmentId -> {
-        try {
-          attachmentService.linkAttachmentToEntity(userId, entityId, entityType, attachmentId);
-        } catch (Exception e) {
-          LOG.error("Error while attaching files to entity", e);
-        }
-      });
-      moveOrCopyAttachmentsJcrNodes(Arrays.asList(attachments), entityId, entityType, entityId, entityType, false, projectId);
+  public boolean linkAttachmentsToEntity(Attachment[] attachments, Long userId, Long entityId, String entityType, Long projectId) {
+    if (attachments == null || attachments.length == 0) {
+      return true;
     }
+    boolean linked = true;
+    for (Attachment attachment : attachments) {
+      try {
+        attachmentService.linkAttachmentToEntity(userId, entityId, entityType, attachment.getId());
+      } catch (Exception e) {
+        LOG.error("Error while attaching files to entity", e);
+        linked = false;
+      }
+    }
+    return moveOrCopyAttachmentsJcrNodes(Arrays.asList(attachments), entityId, entityType, entityId, entityType, false, projectId)
+        && linked;
   }
 
   private void linkFromEntityToEntity(Long userId,
@@ -186,8 +191,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @param copy true to copy every attachment, false to move each one that
    *          wasn't picked from a drive
    * @param projectId the id of the Task project of the process
+   * @return true when every attachment was moved or copied
    */
-  private void moveOrCopyAttachmentsJcrNodes(List<Attachment> attachments,
+  private boolean moveOrCopyAttachmentsJcrNodes(List<Attachment> attachments,
                                              Long sourceEntityId,
                                              String sourceEntityType,
                                              Long destEntityId,
@@ -219,19 +225,20 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       }
     } catch (EntityNotFoundException e) {
       LOG.error("Task project not found", e);
-      return;
+      return false;
     }
     Session jcrSession;
     try {
       jcrSession = Utils.getSystemSession(this.sessionProviderService, this.repositoryService);
     } catch (RepositoryException e) {
       LOG.error("Error while getting jcr session", e);
-      return;
+      return false;
     }
     final Session session = jcrSession;
     final ProjectDto project = projectDto;
     // The source entity folder a moved attachment left, removed once every attachment is processed
     AtomicReference<Node> sourceEntityFolder = new AtomicReference<>();
+    AtomicBoolean done = new AtomicBoolean(true);
     IntStream.range(0, attachments.size()).forEach(index -> {
       Attachment attachment = attachments.get(index);
       String attachmentId = attachment.getId();
@@ -291,6 +298,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         }
       } catch (Exception e) {
         LOG.error("Error while moving or copying attachments", e);
+        done.set(false);
       }
     });
     removeEmptySourceEntityFolder(sourceEntityFolder.get());
@@ -298,6 +306,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       session.logout();
     }
     updatedAttachments.forEach(attachments::set);
+    return done.get();
   }
 
   @Override
