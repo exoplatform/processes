@@ -139,7 +139,6 @@ export default {
           this.showWorkflowFilter = this.workflows.length > 0;
         }
       } else {
-        this.query = '';
         // whether the user manages a process is read once: the toolbar then offers its « Disabled » view
         this.managesWorkflow = this.managesWorkflow || this.$processesService.getWorkFlows({manager: true}, 0, 1)
           .then(managedWorkflows => managedWorkflows.length > 0)
