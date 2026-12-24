@@ -167,6 +167,27 @@ public class ProcessesToolDefinitionUpgradeTest {
   }
 
   /**
+   * The text of get_pending_approvals that listed the requests to every member
+   * of a process's space is replaced by the shipped one at the upgrade
+   * (EXO-97357), so a saved copy of it doesn't keep describing the former rule.
+   *
+   * @throws Exception when the resource can't be read
+   */
+  @Test
+  public void theFormerTextOfThePendingRequestsIsReplaced() throws Exception {
+    Set<String> replaced = new HashSet<>();
+    JsonMapper.shared()
+              .readTree(getClass().getResourceAsStream("/ai-tool-definition-upgrades.json"))
+              .get("tools")
+              .forEach(tool -> {
+                if ("get_pending_approvals".equals(tool.get("name").asString())) {
+                  tool.get("replaced_definitions").forEach(digest -> replaced.add(digest.asString()));
+                }
+              });
+    assertTrue(replaced.contains("cc8572a9ba96c239b46d4e61260eee2cc5427a17b6c8f8939fd9ecf2c348ff8a"));
+  }
+
+  /**
    * Each other tool EXO-94923 rewords lists the text it shipped with the five
    * former columns, never its current one, so a booted instance takes the new
    * text unless an administrator edited it. Mutation: drop a tool's entry, or

@@ -248,4 +248,21 @@ public class RequestDAOTest {
     query.select(task).where(RequestDAO.requestOf(cb, query, task.<Long> get("id"), workFlowIds));
     return entityManager.createQuery(query).getResultList().stream().map(t -> t.id).collect(Collectors.toSet());
   }
+
+  /**
+   * Deleting the record of a task deletes that one only, and answers how many
+   * went. Mutation: drop the task condition and this test fails.
+   */
+  @Test
+  public void deleteByTaskIdDeletesTheRecordOfThatTaskOnly() {
+    entityManager.getTransaction().begin();
+    try {
+      assertEquals(1, requestDAO.deleteByTaskId(1L));
+      assertEquals(0, requestDAO.deleteByTaskId(1L));
+      assertEquals(null, entityManager.find(RequestEntity.class, 1L));
+      assertEquals(Long.valueOf(PROCESS), entityManager.find(RequestEntity.class, 2L).getWorkFlowId());
+    } finally {
+      entityManager.getTransaction().rollback();
+    }
+  }
 }

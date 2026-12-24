@@ -92,6 +92,9 @@ public class WorkEntity {
    */
   private boolean          archived;
 
+  /** Whether the current user edits, completes, reopens and deletes the request */
+  private boolean            canDecide;
+
   public WorkEntity(long id,
                     String title,
                     String description,

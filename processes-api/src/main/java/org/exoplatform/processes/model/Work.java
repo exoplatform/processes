@@ -106,6 +106,15 @@ public class Work {
   private boolean  archived;
 
   /**
+   * Whether the user the request was read for edits, completes, reopens and
+   * deletes it in the Process app: a manager of the project its task is in, or
+   * a processes administrator. False on a request read for no user, and on a
+   * draft
+   */
+  @EqualsAndHashCode.Exclude
+  private boolean  canDecide;
+
+  /**
    * constructor for Work task object
    *
    * @param id Work id

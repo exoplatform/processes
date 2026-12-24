@@ -21,6 +21,7 @@ import static org.mockito.Mockito.mockStatic;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import org.hibernate.jpa.HibernatePersistenceConfiguration;
 import org.junit.After;
@@ -156,6 +157,19 @@ public class WorkFlowDAOProcessesOfProjectsTest {
     assertEquals(List.of(trainingRequest, expenseReport), ids.subList(0, 2));
     assertEquals(List.of(laptopRequest), workFlowDAO.findWorkFlowIdsByProjectId(11L));
     assertEquals(List.of(), workFlowDAO.findWorkFlowIdsByProjectId(12L));
+  }
+
+  /**
+   * The titles of several processes come back in one read, by process id; an
+   * id no process has is left out, and no id reads nothing. Mutation: drop the
+   * id condition and this test fails.
+   */
+  @Test
+  public void theTitlesOfTheProcessesComeBackById() {
+    assertEquals(Map.of(trainingRequest, "Training request", laptopRequest, "Laptop request"),
+                 workFlowDAO.findTitles(List.of(trainingRequest, laptopRequest, laptopRequest, 9999L)));
+    assertEquals(Map.of(), workFlowDAO.findTitles(List.of()));
+    assertEquals(Map.of(), workFlowDAO.findTitles(null));
   }
 
   /**

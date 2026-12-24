@@ -17,9 +17,9 @@
 package org.exoplatform.processes.mcp;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.List;
 import java.util.Locale;
@@ -346,61 +346,47 @@ public class ProcessesMcpTool implements McpToolPlugin {
   }
 
   /**
-   * Lists the requests awaiting a decision: tasks a process created whose
-   * task is not completed, whatever column they sit in, of the enabled
-   * processes whose space the current user is a member of, or of every enabled
-   * process that has a space for a platform administrator, within the
-   * MAX_WORKFLOWS and MAX_PENDING caps, each named by the title of the process
-   * that created it in the user's language. A task created in Tasks, in a
-   * project processes feed, is not listed. Use the returned task_id with the
-   * Task MCP tools to respond: update_task_status to the project's column that
-   * words the outcome, complete_task to decide it, add_task_comment. READ.
+   * Lists the requests awaiting a decision the current user can take as a
+   * manager: tasks a process created whose task is not completed, whatever
+   * column they sit in, in the projects the user manages, a project the task
+   * was moved to by hand included; or in any project for a processes
+   * administrator. It answers at most MAX_PENDING requests, the most recent
+   * first, each named by the title of the process that created it in the
+   * user's language. A task created in Tasks, in a project processes feed, is
+   * not listed. Use the returned task_id with the Task MCP tools to respond:
+   * update_task_status to the project's column that words the outcome,
+   * complete_task to decide it, add_task_comment. READ.
    *
    * @return the pending requests
-   * @throws Exception when the processes or the tasks can't be read
+   * @throws Exception when the projects or the tasks can't be read
    */
   public List<PendingApprovalModel> getPendingApprovals() throws Exception {
     long userIdentityId = getCurrentUserIdentityId();
-    ProcessesFilter filter = buildEnabledProcessesFilter();
-    List<WorkFlow> workFlows = processesService.getWorkFlows(filter, 0, MAX_WORKFLOWS, userIdentityId);
-    // Keep only the processes whose pending requests the current user may see
-    // (member of the process's space, or platform administrator), with their
-    // title, and the projects they feed
-    Map<Long, String> shownProcesses = new LinkedHashMap<>();
-    Set<Long> projectIds = new LinkedHashSet<>();
-    Locale locale = getCurrentUserLocale();
-    for (WorkFlow workFlow : workFlows) {
-      if (workFlow != null && workFlow.isCanShowPending() && workFlow.getProjectId() > 0) {
-        shownProcesses.put(workFlow.getId(), processTranslationService.getTitle(workFlow, locale));
-        projectIds.add(workFlow.getProjectId());
+    TaskQuery taskQuery = new TaskQuery();
+    if (!processesService.isProcessesAdministrator(userIdentityId)) {
+      List<Long> projectIds = processesService.getManagedProjectIds(userIdentityId);
+      if (projectIds.isEmpty()) {
+        return new ArrayList<>();
       }
+      taskQuery.setProjectIds(projectIds);
     }
-    if (shownProcesses.isEmpty()) {
-      return new ArrayList<>();
-    }
-    List<Long> shownProcessIds = new ArrayList<>(shownProcesses.keySet());
     // A request is pending while its task is not completed, whatever column
     // of its project it sits in
-    TaskQuery taskQuery = new TaskQuery();
-    taskQuery.setProjectIds(new ArrayList<>(projectIds));
     taskQuery.setCompleted(Boolean.FALSE);
-    // Only the requests of the shown processes: the other tasks of a shared
-    // project, and the requests of another process feeding it, are left out
-    taskQuery.add(new PredicateCondition<Task>((cb,
-                                                query,
-                                                root) -> processesService.requestOf(cb,
-                                                                                    query,
-                                                                                    root.<Long> get("id"),
-                                                                                    shownProcessIds)));
+    // Only requests: the other tasks of the projects are left out
+    taskQuery.add(new PredicateCondition<Task>((cb, query, root) -> processesService.isRequest(cb,
+                                                                                               query,
+                                                                                               root.<Long> get("id"))));
     List<OrderBy> orderByList = new ArrayList<>();
     orderByList.add(new OrderBy("id", false));
     taskQuery.setOrderBy(orderByList);
     List<TaskDto> tasks = taskService.findTasks(taskQuery, 0, MAX_PENDING);
     Map<Long, Long> processOfTask = processesService.getRequestWorkFlowIds(tasks.stream().map(TaskDto::getId).toList());
+    Map<Long, String> processTitles = getProcessTitles(processOfTask.values());
     List<PendingApprovalModel> pending = new ArrayList<>();
     for (TaskDto task : tasks) {
       Long workFlowId = processOfTask.get(task.getId());
-      pending.add(toPendingApprovalModel(task, workFlowId == null ? null : shownProcesses.get(workFlowId)));
+      pending.add(toPendingApprovalModel(task, workFlowId == null ? null : processTitles.get(workFlowId)));
     }
     return pending;
   }
@@ -408,6 +394,19 @@ public class ProcessesMcpTool implements McpToolPlugin {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  // Reads the titles of processes, in the current user's language, by process id
+  private Map<Long, String> getProcessTitles(Collection<Long> workFlowIds) {
+    Locale locale = getCurrentUserLocale();
+    Map<Long, String> titles = new HashMap<>();
+    processesService.getWorkFlowTitles(workFlowIds).forEach((id, storedTitle) -> {
+      WorkFlow workFlow = new WorkFlow();
+      workFlow.setId(id);
+      workFlow.setTitle(storedTitle);
+      titles.put(id, processTranslationService.getTitle(workFlow, locale));
+    });
+    return titles;
+  }
 
   // Builds the filter used to list the enabled process types the current user
   // sees.

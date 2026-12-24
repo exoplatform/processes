@@ -488,6 +488,7 @@ public class EntityBuilder {
     workEntity.setCommentsCount(work.getCommentsCount());
     workEntity.setCanceled(work.isCanceled());
     workEntity.setArchived(work.isArchived());
+    workEntity.setCanDecide(work.isCanDecide());
     workEntity.setAttachments(work.getAttachments());
 
     try {

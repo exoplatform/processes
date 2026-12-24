@@ -30,7 +30,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import io.meeds.common.ContainerTransactional;
@@ -54,12 +56,14 @@ import org.exoplatform.processes.storage.ProcessesStorage;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.task.dao.OrderBy;
+import org.exoplatform.task.dao.ProjectQuery;
 import org.exoplatform.task.dto.LabelDto;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.dto.StatusDto;
@@ -67,6 +71,7 @@ import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.LabelService;
 import org.exoplatform.task.service.ProjectService;
 import org.exoplatform.task.service.StatusService;
+import org.exoplatform.task.util.ProjectUtil;
 import org.exoplatform.task.util.UserUtil;
 import java.util.Collection;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
@@ -621,11 +626,41 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
-  public Predicate requestOf(CriteriaBuilder cb,
-                             CommonAbstractCriteria query,
-                             Expression<Long> taskId,
-                             Collection<Long> workFlowIds) {
-    return processesStorage.requestOf(cb, query, taskId, workFlowIds);
+  public Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId) {
+    return processesStorage.isRequest(cb, query, taskId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public List<Long> getManagedProjectIds(long userIdentityId) throws IllegalAccessException {
+    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
+    Set<Long> projectIds = new LinkedHashSet<>(ProjectUtil.getProjectIdsNamingUser(projectService, aclIdentity, true));
+    Set<String> memberships = new LinkedHashSet<>(UserUtil.getMembershipsWithoutUserId(aclIdentity));
+    // The query matches strings, where canEdit counts a '*' membership as a
+    // project's 'manager:' and 'member:' entries of the same group
+    aclIdentity.getMemberships()
+               .stream()
+               .filter(membership -> MembershipEntry.ANY_TYPE.equals(membership.getMembershipType()))
+               .forEach(membership -> {
+                 memberships.add(ProcessesUtils.MANAGER_MEMBERSHIP_TYPE + ":" + membership.getGroup());
+                 memberships.add(ProcessesUtils.MEMBER_MEMBERSHIP_TYPE + ":" + membership.getGroup());
+               });
+    if (!memberships.isEmpty()) {
+      ProjectQuery query = new ProjectQuery();
+      query.setManager(new ArrayList<>(memberships));
+      projectService.findProjects(query, 0, -1).stream().map(ProjectDto::getId).forEach(projectIds::add);
+    }
+    return new ArrayList<>(projectIds);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds) {
+    return processesStorage.getWorkFlowTitles(workFlowIds);
   }
 
   /**
@@ -1237,8 +1272,9 @@ public class ProcessesServiceImpl implements ProcessesService {
 
   @Override
   public List<Work> getWorks(long userIdentityId, WorkFilter workFilter, int offset, int limit) throws Exception {
-
-    return processesStorage.getWorks(userIdentityId, workFilter, offset, limit);
+    List<Work> works = processesStorage.getWorks(userIdentityId, workFilter, offset, limit);
+    setCanDecide(works, userIdentityId);
+    return works;
   }
 
   /**
@@ -1368,7 +1404,7 @@ public class ProcessesServiceImpl implements ProcessesService {
       if (!formValues.isEmpty()) {
         throw new IllegalArgumentException(FORM_VALUES_UNSUPPORTED);
       }
-      return processesStorage.saveWork(work, userId);
+      return withCanDecide(processesStorage.saveWork(work, userId), userId);
     }
     // The values are checked before the task exists, so a refused value
     // creates nothing; the draft's own values are checked with them
@@ -1384,7 +1420,7 @@ public class ProcessesServiceImpl implements ProcessesService {
       processesStorage.removeRequest(request.getId());
       throw e;
     }
-    return processesStorage.completeRequest(request, work, userId);
+    return withCanDecide(processesStorage.completeRequest(request, work, userId), userId);
   }
 
   /**
@@ -1407,20 +1443,13 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (work.getId() == 0) {
       throw new IllegalArgumentException("work id must not be equal to 0");
     }
-    Work oldWork = getManageableWork(work.getId(), userId);
-    // The request stays in its process project, whatever the client sent
+    Work oldWork = getDecidableWork(work.getId(), userId);
+    // The request stays in the project its task is in, whatever the client sent
     work.setProjectId(oldWork.getProjectId());
-    if (!checkRequesterChange(oldWork, work.getStatus(), work.isCompleted(), userId)) {
-      // A requester who doesn't manage the process changes neither the column,
-      // the completion nor the content here: cancel and archive have their own
-      // calls
-      work.setTitle(oldWork.getTitle());
-      work.setDescription(oldWork.getDescription());
-    }
     if (oldWork.equals(work)) {
       throw new IllegalArgumentException("there are no changes to save");
     }
-    return processesStorage.saveWork(work, userId);
+    return withCanDecide(processesStorage.saveWork(work, userId), userId);
   }
 
   /**
@@ -1696,15 +1725,18 @@ public class ProcessesServiceImpl implements ProcessesService {
   }
 
   /**
-   * {@inheritDoc}
+   * {@inheritDoc} The task's removal commits on its own, so the record is
+   * deleted after it, in a transaction of its own: a failure between them
+   * leaves a record without its task, which no list shows.
    */
   @Override
   public void deleteWorkById(Long workId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
     if (workId == null) {
       throw new IllegalArgumentException("Work Id is mandatory");
     }
-    getManageableWork(workId, userIdentityId);
+    getDecidableWork(workId, userIdentityId);
     processesStorage.deleteWorkById(workId);
+    processesStorage.deleteRequestRecord(workId);
   }
 
   /**
@@ -1728,12 +1760,8 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (workId == null) {
       throw new IllegalArgumentException("Work id is mandatory");
     }
-    Work work = getManageableWork(workId, userIdentityId);
-    if (!isWorkFlowManager(getAclIdentity(userIdentityId), work.getProjectId())) {
-      throw new IllegalAccessException("User " + userIdentityId + " can't decide or reopen the request " + workId
-          + ": only a manager of its process completes its task");
-    }
-    return processesStorage.updateWorkCompleted(workId, completed);
+    getDecidableWork(workId, userIdentityId);
+    return withCanDecide(processesStorage.updateWorkCompleted(workId, completed), userIdentityId);
   }
 
   /**
@@ -1743,14 +1771,14 @@ public class ProcessesServiceImpl implements ProcessesService {
   public Work cancelWork(long workId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
     Work work = getOwnRequest(workId, userIdentityId);
     if (RequestState.isCanceled(work)) {
-      return work;
+      return withCanDecide(work, userIdentityId);
     }
     if (!RequestState.isPending(work)) {
       throw new IllegalAccessException("User " + userIdentityId + " can't cancel the closed request " + workId);
     }
     Work canceled = processesStorage.saveRequestState(workId, Boolean.TRUE, null, Boolean.TRUE);
     processesStorage.broadcastRequestCanceled(workId);
-    return canceled;
+    return withCanDecide(canceled, userIdentityId);
   }
 
   /**
@@ -1764,9 +1792,9 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalAccessException("User " + userIdentityId + " can't archive the pending request " + workId);
     }
     if (work.isArchived() == archived) {
-      return work;
+      return withCanDecide(work, userIdentityId);
     }
-    return processesStorage.saveRequestState(workId, null, archived, null);
+    return withCanDecide(processesStorage.saveRequestState(workId, null, archived, null), userIdentityId);
   }
 
   /**
@@ -2019,7 +2047,9 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (workId == null) {
       throw new IllegalArgumentException("Work id is mandatory");
     }
-    return processesStorage.getWorkById(userIdentityId, workId);
+    Work work = processesStorage.getWorkById(userIdentityId, workId);
+    // A task no process created is no request: nobody decides it here
+    return work == null || work.getWorkFlowId() == 0 ? work : withCanDecide(work, userIdentityId);
   }
 
   @Override
@@ -2185,6 +2215,69 @@ public class ProcessesServiceImpl implements ProcessesService {
     return work;
   }
 
+  /**
+   * Reads a request a user may edit, complete, reopen or delete in the Process
+   * app.
+   *
+   * @param workId the request id
+   * @param userIdentityId the user's identity id
+   * @return the request
+   * @throws ObjectNotFoundException when the request does not exist
+   * @throws IllegalAccessException when the task is no request, or the user is
+   *           neither a manager of the project it is in nor a processes
+   *           administrator, its requester included
+   */
+  private Work getDecidableWork(long workId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
+    Work work = getManageableWork(workId, userIdentityId);
+    if (!isWorkFlowManager(getAclIdentity(userIdentityId), work.getProjectId())) {
+      throw new IllegalAccessException("User " + userIdentityId + " can't edit, decide or delete the request " + workId
+          + ": they don't manage the project its task is in");
+    }
+    return work;
+  }
+
+  /**
+   * Tells on each request whether a user may decide it, by the rule of
+   * {@link #getDecidableWork(long, long)}: the projects of all the requests
+   * are read at once. A user who is not active decides none.
+   *
+   * @param works the requests, or null
+   * @param userIdentityId the user's identity id
+   */
+  private void setCanDecide(List<Work> works, long userIdentityId) {
+    if (CollectionUtils.isEmpty(works)) {
+      return;
+    }
+    org.exoplatform.services.security.Identity aclIdentity;
+    try {
+      aclIdentity = getAclIdentity(userIdentityId);
+    } catch (IllegalAccessException e) {
+      LOG.debug("The user {} isn't active and decides no request", userIdentityId, e);
+      return;
+    }
+    if (isProcessesAdministrator(aclIdentity)) {
+      works.forEach(work -> work.setCanDecide(true));
+      return;
+    }
+    Set<Long> projectIds = works.stream().map(Work::getProjectId).filter(id -> id > 0).collect(Collectors.toSet());
+    if (projectIds.isEmpty()) {
+      return;
+    }
+    Set<Long> managedProjectIds = projectService.getProjects(projectIds)
+                                                .stream()
+                                                .filter(project -> isProjectManager(aclIdentity, project))
+                                                .map(ProjectDto::getId)
+                                                .collect(Collectors.toSet());
+    works.forEach(work -> work.setCanDecide(managedProjectIds.contains(work.getProjectId())));
+  }
+
+  private Work withCanDecide(Work work, long userIdentityId) {
+    if (work != null) {
+      setCanDecide(List.of(work), userIdentityId);
+    }
+    return work;
+  }
+
   private Work getOwnWorkDraft(long draftId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
     Work draft = processesStorage.getWorkDraftyId(draftId);
     if (draft == null || !Boolean.TRUE.equals(draft.getIsDraft())) {
@@ -2194,36 +2287,6 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalAccessException("User " + userIdentityId + " isn't the creator of the request draft " + draftId);
     }
     return draft;
-  }
-
-  /**
-   * Checks the change a user asks on a request they may manage: a manager of
-   * the process may set any column and any completion. The requester alone
-   * changes neither: they cancel through {@link #cancelWork(long, long)} and
-   * archive through {@link #archiveWork(long, boolean, long)}.
-   *
-   * @param storedWork the request as stored
-   * @param status the column name the user sent
-   * @param completed the completion the user sent
-   * @param userIdentityId the user's identity id
-   * @return true when the user manages the request's process, false when the
-   *         user is its requester only and changes neither
-   * @throws IllegalAccessException when the requester changes the column or
-   *           the completion
-   */
-  private boolean checkRequesterChange(Work storedWork,
-                                       String status,
-                                       boolean completed,
-                                       long userIdentityId) throws IllegalAccessException {
-    if (isWorkFlowManager(getAclIdentity(userIdentityId), storedWork.getProjectId())) {
-      return true;
-    }
-    boolean statusChanged = status != null && !status.equals(storedWork.getStatus());
-    if (statusChanged || completed != storedWork.isCompleted()) {
-      throw new IllegalAccessException("User " + userIdentityId + " can't change the column or the completion of the request "
-          + storedWork.getId() + ": a requester cancels or archives it");
-    }
-    return false;
   }
 
   /**
@@ -2314,13 +2377,17 @@ public class ProcessesServiceImpl implements ProcessesService {
     return ProcessesUtils.getProjectParentSpace(projectService, spaceService, storedWorkFlow.getProjectId());
   }
 
+  private static boolean isProjectManager(org.exoplatform.services.security.Identity aclIdentity, ProjectDto project) {
+    return project != null && project.getManager() != null && project.canEdit(aclIdentity);
+  }
+
   private boolean isWorkFlowManager(org.exoplatform.services.security.Identity aclIdentity, long projectId) {
     if (isProcessesAdministrator(aclIdentity)) {
       return true;
     }
     try {
       ProjectDto project = projectService.getProject(projectId);
-      return project != null && project.getManager() != null && project.canEdit(aclIdentity);
+      return isProjectManager(aclIdentity, project);
     } catch (EntityNotFoundException e) {
       return false;
     }

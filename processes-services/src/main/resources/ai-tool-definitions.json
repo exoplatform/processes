@@ -139,8 +139,8 @@
     },
     {
       "name": "get_pending_approvals",
-      "title": "List pending requests I can see",
-      "description": "Lists the requests still pending a decision in the enabled processes whose space the current user is a member of, or, for a platform administrator, in every enabled process that has a space. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most 200 processes and 100 requests. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when the user is neither a member of a process space nor a platform administrator, or has nothing pending.",
+      "title": "List pending requests I can decide",
+      "description": "Lists the requests still pending a decision in the task projects the current user manages, or, for a processes administrator, in every project. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most the 100 most recent requests. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when no request is pending there.",
       "input_schema": {
         "type": "object",
         "properties": {}

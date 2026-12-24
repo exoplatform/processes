@@ -306,20 +306,6 @@ public class ProcessesMcpToolTest {
   }
 
   @Test
-  public void getPendingApprovalsListsEnabledProcesses() throws Exception {
-    when(processesService.getWorkFlows(any(ProcessesFilter.class),
-                                       anyInt(),
-                                       anyInt(),
-                                       anyLong())).thenReturn(Collections.emptyList());
-
-    tool.getPendingApprovals();
-
-    ArgumentCaptor<ProcessesFilter> captor = ArgumentCaptor.forClass(ProcessesFilter.class);
-    verify(processesService).getWorkFlows(captor.capture(), anyInt(), anyInt(), anyLong());
-    assertEquals(Boolean.TRUE, captor.getValue().getEnabled());
-  }
-
-  @Test
   public void getMyRequestsReturnsMappedRequestsForCurrentUser() throws Exception {
     Work work = new Work();
     work.setId(10L);
@@ -879,45 +865,56 @@ public class ProcessesMcpToolTest {
     verify(processesService, never()).cancelWork(anyLong(), anyLong());
   }
 
-  @Test
-  public void getPendingApprovalsReturnsEmptyWhenNoManagedProcess() throws Exception {
-    WorkFlow workFlow = new WorkFlow();
-    workFlow.setProjectId(5L);
-    workFlow.setCanShowPending(false);
-    when(processesService.getWorkFlows(any(ProcessesFilter.class), anyInt(), anyInt(), anyLong())).thenReturn(Collections.singletonList(workFlow));
-
-    List<PendingApprovalModel> pending = tool.getPendingApprovals();
-
-    assertTrue(pending.isEmpty());
-    verify(taskService, never()).findTasks(any(TaskQuery.class), anyInt(), anyInt());
-  }
-
   /**
-   * The pending requests are the tasks of the shown processes' requests only,
-   * not completed, read in one query that names no column (EXO-94923): the
-   * task query is restricted to their request records, and each request is
-   * named by the process its record names, even when two processes share its
-   * project. Mutation: drop the restriction, restrict it to another list, name
-   * the request by its project, or query by a column name again, and this
+   * A user who manages no project decides no request, a member of a process's
+   * space included: nothing is read. Mutation: query with no project and this
    * test fails.
    *
    * @throws Exception never, the mocks throw nothing
    */
   @Test
+  public void getPendingApprovalsIsEmptyForAUserWhoManagesNoProject() throws Exception {
+    when(processesService.getManagedProjectIds(anyLong())).thenReturn(List.of());
+
+    assertTrue(tool.getPendingApprovals().isEmpty());
+    verify(taskService, never()).findTasks(any(TaskQuery.class), anyInt(), anyInt());
+  }
+
+  /**
+   * A processes administrator decides every request: the query names no
+   * project. Mutation: restrict it to the projects they manage and this test
+   * fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsReadsEveryProjectForAnAdministrator() throws Exception {
+    when(processesService.isProcessesAdministrator(anyLong())).thenReturn(true);
+
+    tool.getPendingApprovals();
+
+    ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
+    verify(taskService).findTasks(query.capture(), anyInt(), anyInt());
+    assertNull(query.getValue().getProjectIds());
+    verify(processesService, never()).getManagedProjectIds(anyLong());
+  }
+
+  /**
+   * The pending requests are the open tasks a process created in the projects
+   * the user manages, read in one query that names no column (EXO-94923), and
+   * each is named by the process its record names, in the user's language,
+   * the titles being read at once. The user's own list of processes plays no
+   * part. Mutation: drop the restriction to the requests or to the projects,
+   * name a request by its project, or query by a column name, and this test
+   * fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
   @SuppressWarnings("unchecked")
-  public void getPendingApprovalsListsOnlyTheRequestsOfTheShownProcesses() throws Exception {
-    WorkFlow onboarding = workFlow(7L, 5L);
-    onboarding.setTitle("Onboarding");
-    onboarding.setCanShowPending(true);
-    WorkFlow leave = workFlow(8L, 5L);
-    leave.setTitle("Leave");
-    leave.setCanShowPending(true);
-    WorkFlow hidden = workFlow(9L, 5L);
-    hidden.setTitle("Hidden");
-    hidden.setCanShowPending(false);
-    when(processesService.getWorkFlows(any(ProcessesFilter.class), anyInt(), anyInt(), anyLong())).thenReturn(List.of(onboarding,
-                                                                                                                       leave,
-                                                                                                                       hidden));
+  public void getPendingApprovalsListsTheRequestsOfTheManagedProjects() throws Exception {
+    when(processesService.getManagedProjectIds(anyLong())).thenReturn(List.of(5L, 6L));
+    when(processesService.getWorkFlowTitles(any())).thenReturn(Map.of(7L, "Onboarding", 8L, "Leave"));
     TaskDto onboardingRequest = pendingTask(21L, 5L);
     TaskDto leaveRequest = pendingTask(22L, 5L);
     when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(onboardingRequest, leaveRequest));
@@ -929,9 +926,12 @@ public class ProcessesMcpToolTest {
     assertEquals("Onboarding", pending.get(0).processTitle());
     assertEquals("Leave", pending.get(1).processTitle());
     assertEquals(5L, pending.get(0).projectId());
+    verify(processesService, times(1)).getWorkFlowTitles(any());
+    verify(processesService, never()).getWorkFlows(any(), anyInt(), anyInt(), anyLong());
 
     ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
     verify(taskService, times(1)).findTasks(query.capture(), anyInt(), anyInt());
+    assertEquals(List.of(5L, 6L), query.getValue().getProjectIds());
     java.util.List<String> fields = new java.util.ArrayList<>();
     collectFields(query.getValue().getCondition(), fields);
     assertTrue("the pending requests are the open tasks: " + fields, fields.contains("completed"));
@@ -948,7 +948,7 @@ public class ProcessesMcpToolTest {
     jakarta.persistence.criteria.Path<Object> id = mock(jakarta.persistence.criteria.Path.class);
     when(root.get("id")).thenReturn(id);
     restriction.getBuilder().build(cb, criteria, root);
-    verify(processesService).requestOf(eq(cb), eq(criteria), eq((jakarta.persistence.criteria.Path) id), eq(List.of(7L, 8L)));
+    verify(processesService).isRequest(eq(cb), eq(criteria), eq((jakarta.persistence.criteria.Path) id));
   }
 
   /**

@@ -927,6 +927,35 @@ public class ProcessesStorageImplTest {
     verify(taskService, times(2)).countTasks(any());
   }
 
+  /**
+   * A task outside any project has no status: it is deleted like another, so
+   * the caller goes on to delete its record. Mutation: read the project of the
+   * missing status and this test fails.
+   *
+   * @throws EntityNotFoundException never, the mocks throw nothing
+   */
+  @Test
+  public void aRequestWhoseTaskHasNoStatusIsDeleted() throws EntityNotFoundException {
+    when(taskService.getTask(1L)).thenReturn(new TaskDto());
+    processesStorage.deleteWorkById(1L);
+    verify(taskService).removeTask(1L);
+  }
+
+  /**
+   * The record's deletion is a bulk statement, which needs a transaction, and
+   * a request's deletion opens none around it. Mutation: drop the annotation
+   * and this test fails.
+   *
+   * @throws NoSuchMethodException when the method is renamed
+   */
+  @Test
+  public void theRecordIsDeletedInATransaction() throws NoSuchMethodException {
+    io.meeds.common.ContainerTransactional transactional =
+                                                         ProcessesStorageImpl.class.getMethod("deleteRequestRecord", long.class)
+                                                                                   .getAnnotation(io.meeds.common.ContainerTransactional.class);
+    assertTrue(transactional != null && transactional.atomic());
+  }
+
   @Test
   public void deleteWorkById() throws EntityNotFoundException {
     TaskDto taskDto = mock(TaskDto.class);

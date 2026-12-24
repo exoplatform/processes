@@ -489,17 +489,23 @@ public interface ProcessesStorage {
   List<Long> getWorkFlowIdsByProjectId(long projectId);
 
   /**
-   * Builds the restriction of a query to the tasks that are requests of some
-   * processes. See
-   * {@link org.exoplatform.processes.service.ProcessesService#requestOf}.
+   * Builds the restriction of a Task query to the tasks that are requests of
+   * any process
    *
    * @param cb the criteria builder of the query
    * @param query the query, to create the subquery from
    * @param taskId the task id expression of the query
-   * @param workFlowIds the process ids
-   * @return the restriction; one that no task meets when no process is given
+   * @return the restriction
    */
-  Predicate requestOf(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId, Collection<Long> workFlowIds);
+  Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId);
+
+  /**
+   * Reads the stored titles of processes, in one query
+   *
+   * @param workFlowIds the process ids
+   * @return the title of each process that exists, by process id
+   */
+  Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds);
 
   /**
    * Reads what describes some request drafts, one query per page of 1,000 ids.
