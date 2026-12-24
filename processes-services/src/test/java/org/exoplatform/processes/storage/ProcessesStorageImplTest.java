@@ -1020,6 +1020,8 @@ public class ProcessesStorageImplTest {
     when(projectService.getProject(work.getProjectId())).thenThrow(EntityNotFoundException.class);
 
     work.setId(1L);
+    assertThrows(IllegalArgumentException.class, () -> this.processesStorage.saveWork(work, 1L));
+    when(requestDAO.findForUpdate(1L)).thenReturn(new RequestEntity(1L, 2L, 1L));
     when(taskService.getTask(work.getId())).thenReturn(taskDto);
     TaskDto updatedTask = new TaskDto();
     updatedTask.setCompleted(true);
@@ -1032,14 +1034,15 @@ public class ProcessesStorageImplTest {
     statuses.add(statusDto1);
     when(statusService.getStatuses(1L)).thenReturn(statuses);
     work.setStatus("Canceled");
-    processesStorage.saveWork(work, 1L);
+    processesStorage.updateRequest(work, false);
     // A column named « Canceled » is a label: only the requester's cancel broadcasts (EXO-94923)
     PROCESSES_UTILS.verify(() -> ProcessesUtils.broadcast(any(), eq("exo.process.request.canceled"), any(), any()), never());
     verify(taskService, times(1)).updateTask(taskDto);
 
     when(taskService.getTask(work.getId())).thenThrow(EntityNotFoundException.class);
-    Throwable exception3 = assertThrows(IllegalArgumentException.class, () -> this.processesStorage.saveWork(work, 1l));
-    assertEquals("Task not found", exception3.getMessage());
+    Throwable exception3 = assertThrows(jakarta.persistence.EntityNotFoundException.class,
+                                        () -> this.processesStorage.updateRequest(work, false));
+    assertEquals("work not found", exception3.getMessage());
 
     work.setId(0L);
     Throwable exception4 = assertThrows(IllegalArgumentException.class, () -> this.processesStorage.saveWork(work, 1l));
@@ -1191,6 +1194,7 @@ public class ProcessesStorageImplTest {
 
     assertNotNull(works1);
 
+    when(requestDAO.findForUpdate(1L)).thenReturn(new RequestEntity(1L, 2L, 1L));
     when(taskService.getTask(1L)).thenReturn(taskDto);
     processesStorage.updateWorkCompleted(1L, true);
     verify(taskService, times(1)).updateTask(taskDto);
@@ -1271,6 +1275,7 @@ public class ProcessesStorageImplTest {
     RequestEntity record = new RequestEntity();
     record.setTaskId(22014L);
     record.setWorkFlowId(2L);
+    when(requestDAO.findForUpdate(22014L)).thenReturn(record);
     when(requestDAO.find(22014L)).thenReturn(record);
     TaskDto task = new TaskDto();
     task.setId(22014L);
@@ -1293,7 +1298,7 @@ public class ProcessesStorageImplTest {
     edit.setStatus("Request");
     edit.setTitle("edited");
 
-    assertEquals(2L, processesStorage.saveWork(edit, 1L).getWorkFlowId());
+    assertEquals(2L, processesStorage.updateRequest(edit, true).getWorkFlowId());
   }
 
   /**

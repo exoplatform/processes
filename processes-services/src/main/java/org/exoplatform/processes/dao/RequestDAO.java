@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
@@ -42,6 +43,13 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
 
   /** The most task ids one IN clause carries. */
   public static final int REQUEST_CHUNK_SIZE = 1000;
+
+  /**
+   * How long a change of a request waits for another one's lock, in
+   * milliseconds: PostgreSQL applies it, MySQL waits for its own
+   * innodb_lock_wait_timeout
+   */
+  static final int        LOCK_TIMEOUT_MS    = 10_000;
 
   /**
    * Reads the processes of the tasks that are requests, by chunks of
@@ -128,6 +136,27 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
                              .setParameter("afterTaskId", afterTaskId)
                              .setMaxResults(limit)
                              .getResultList();
+  }
+
+  /**
+   * Reads a request record and locks it until the end of the transaction. The
+   * persistence context is cleared first: a lock on a record it already holds
+   * would not read it again, nor the task the caller reads next.
+   *
+   * @param taskId the task id
+   * @return the record, or null when there is none
+   */
+  public RequestEntity findForUpdate(long taskId) {
+    getEntityManager().flush();
+    getEntityManager().clear();
+    return getEntityManager().createNamedQuery("ProcessesRequest.findByTaskId", RequestEntity.class)
+                             .setParameter("taskId", taskId)
+                             .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                             .setHint("jakarta.persistence.lock.timeout", LOCK_TIMEOUT_MS)
+                             .getResultList()
+                             .stream()
+                             .findFirst()
+                             .orElse(null);
   }
 
   /**

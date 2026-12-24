@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,11 +39,14 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import io.meeds.common.ContainerTransactional;
+
 import org.exoplatform.processes.constant.ProcessesEvents;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.RequestEntity;
+import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.social.core.space.model.Space;
@@ -111,31 +115,26 @@ class ProcessesStorageRequestStateTest {
   }
 
   /**
-   * The state's write sets the flags it is given on the record, keeps the
-   * others, then writes the task's completion through Task, which commits and
-   * broadcasts it on its own; with no completion the task is not written.
-   * Mutation: overwrite a flag given as null, write the task before the
-   * record, or complete the task when not asked, and this test fails.
+   * The state's write completes the task first, then sets the flags it is
+   * given on the record and keeps the others; with no completion the task is
+   * not written. Mutation: overwrite a flag given as null, write the record
+   * before the task, or complete the task when not asked, and this test fails.
    *
    * @throws Exception never, the mocks throw nothing
    */
   @Test
-  void theStateWritesTheGivenFlagsThenTheCompletion() throws Exception {
+  void theStateWritesTheCompletionThenTheGivenFlags() throws Exception {
     RequestEntity record = new RequestEntity(40L, 3L, 1L, null, Boolean.TRUE);
     when(requestDAO.find(40L)).thenReturn(record);
-    TaskDto task = new TaskDto();
-    task.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(task);
-    when(taskService.updateTask(task)).thenReturn(task);
+    TaskDto task = openTask(40L);
 
     processesStorage.saveRequestState(40L, Boolean.TRUE, null, Boolean.TRUE);
 
-    ArgumentCaptor<RequestEntity> written = ArgumentCaptor.forClass(RequestEntity.class);
     InOrder order = inOrder(requestDAO, taskService);
-    order.verify(requestDAO).update(written.capture());
     order.verify(taskService).updateTask(task);
-    assertEquals(Boolean.TRUE, written.getValue().getCanceled());
-    assertEquals(Boolean.TRUE, written.getValue().getArchived());
+    order.verify(requestDAO).update(record);
+    assertEquals(Boolean.TRUE, record.getCanceled());
+    assertEquals(Boolean.TRUE, record.getArchived());
     assertTrue(task.isCompleted());
 
     processesStorage.saveRequestState(40L, null, Boolean.FALSE, null);
@@ -145,29 +144,144 @@ class ProcessesStorageRequestStateTest {
   }
 
   /**
-   * When the write-back fails too, the task's failure is the one thrown, the
-   * write-back's attached to it as suppressed, so the cause stays the task's.
-   * Mutation: drop the write-back's catch and the DAO's failure is thrown
-   * instead.
+   * Every write of a request's state, column or completion is one atomic
+   * transaction. Mutation: drop the annotation of one and this test fails.
    *
-   * @throws Exception never, the mocks throw nothing but the stubbed failures
+   * @throws NoSuchMethodException when a method is renamed
    */
   @Test
-  void aFailingWriteBackKeepsTheTasksFailure() throws Exception {
-    when(requestDAO.find(40L)).thenReturn(new RequestEntity(40L, 3L, 1L));
+  void theWritesOfARequestAreAtomic() throws NoSuchMethodException {
+    for (java.lang.reflect.Method write : java.util.List.of(ProcessesStorageImpl.class.getMethod("cancelRequest", long.class),
+                                                            ProcessesStorageImpl.class.getMethod("updateWorkCompleted",
+                                                                                                 Long.class,
+                                                                                                 boolean.class),
+                                                            ProcessesStorageImpl.class.getMethod("updateRequest",
+                                                                                                 Work.class,
+                                                                                                 boolean.class),
+                                                            ProcessesStorageImpl.class.getMethod("saveRequestState",
+                                                                                                 long.class,
+                                                                                                 Boolean.class,
+                                                                                                 Boolean.class,
+                                                                                                 Boolean.class))) {
+      ContainerTransactional transactional = write.getAnnotation(ContainerTransactional.class);
+      assertTrue(transactional != null && transactional.atomic(), write.getName());
+    }
+  }
+
+  /**
+   * A cancel completes the open task and marks the record, its own completion
+   * never clearing its mark, a mark an interrupted cancel left included; done
+   * again, it answers that nothing changed; on a request decided meanwhile it
+   * is refused. Mutation: write the mark before the completion, drop the state
+   * check, or answer true twice, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  void aCancelMarksTheRequestAfterItsOwnCompletion() throws Exception {
+    for (Boolean formerMark : new Boolean[] { null, Boolean.TRUE }) {
+      RequestEntity record = lockedRecord(new RequestEntity(40L, 3L, 1L, formerMark, null));
+      TaskDto task = openTask(40L);
+
+      assertTrue(processesStorage.cancelRequest(40L));
+      assertEquals(Boolean.TRUE, record.getCanceled());
+      assertTrue(task.isCompleted());
+      assertFalse(processesStorage.cancelRequest(40L));
+    }
+    RequestEntity decided = lockedRecord(new RequestEntity(41L, 3L, 1L));
+    openTask(41L).setCompleted(true);
+    IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> processesStorage.cancelRequest(41L));
+    assertEquals("processes.request.closed", refusal.getMessage());
+    assertNull(decided.getCanceled());
+    assertThrows(jakarta.persistence.EntityNotFoundException.class, () -> processesStorage.cancelRequest(42L));
+  }
+
+  /**
+   * A decision clears the mark an interrupted cancel left, and is refused on a
+   * request closed meanwhile, while a reopen is not. Mutation: drop the state
+   * check, or apply it to a reopen, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  void aDecisionIsRefusedOnAClosedRequest() throws Exception {
+    RequestEntity record = lockedRecord(new RequestEntity(40L, 3L, 1L, Boolean.TRUE, null));
+    TaskDto task = openTask(40L);
+
+    processesStorage.updateWorkCompleted(40L, true);
+    assertEquals(Boolean.FALSE, record.getCanceled());
+    assertTrue(task.isCompleted());
+
+    assertEquals("processes.request.closed",
+                 assertThrows(IllegalArgumentException.class, () -> processesStorage.updateWorkCompleted(40L, true)).getMessage());
+    verify(taskService).updateTask(task);
+    processesStorage.updateWorkCompleted(40L, false);
+    assertFalse(task.isCompleted());
+  }
+
+  /**
+   * An edit made on an open request is refused once the request is closed, so
+   * it never reopens it; an edit of a request already closed is saved.
+   * Mutation: drop the check, or refuse every edit of a closed request, and
+   * this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  void anEditNeverReopensARequestClosedMeanwhile() throws Exception {
+    lockedRecord(new RequestEntity(40L, 3L, 1L));
+    TaskDto task = openTask(40L);
+    task.setCompleted(true);
+    Work edit = new Work();
+    edit.setId(40L);
+    edit.setTitle("Edited");
+
+    assertEquals("processes.request.closed",
+                 assertThrows(IllegalArgumentException.class, () -> processesStorage.updateRequest(edit, false)).getMessage());
+    verify(taskService, never()).updateTask(any());
+
+    edit.setCompleted(true);
+    processesStorage.updateRequest(edit, true);
+    assertEquals("Edited", task.getTitle());
+    assertTrue(task.isCompleted());
+
+    // Reopened since: the edit leaves it open
+    task.setCompleted(false);
+    processesStorage.updateRequest(edit, true);
+    assertFalse(task.isCompleted());
+  }
+
+  /**
+   * Stubs a request's record, read with and without its lock.
+   *
+   * @param record the record
+   * @return the record
+   */
+  private RequestEntity lockedRecord(RequestEntity record) {
+    lenient().when(requestDAO.findForUpdate(record.getTaskId())).thenReturn(record);
+    lenient().when(requestDAO.find(record.getTaskId())).thenReturn(record);
+    return record;
+  }
+
+  /**
+   * Stubs an open task, whose update runs the completion's listener on the same
+   * thread, as Task does.
+   *
+   * @param taskId the task id
+   * @return the task
+   * @throws Exception never, the mocks throw nothing
+   */
+  private TaskDto openTask(long taskId) throws Exception {
     TaskDto task = new TaskDto();
-    task.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(task);
-    IllegalStateException taskFailure = new IllegalStateException("task write refused");
-    when(taskService.updateTask(task)).thenThrow(taskFailure);
-    IllegalStateException restoreFailure = new IllegalStateException("record write refused");
-    when(requestDAO.update(any(RequestEntity.class))).thenAnswer(invocation -> invocation.getArgument(0)).thenThrow(restoreFailure);
-
-    IllegalStateException thrown = assertThrows(IllegalStateException.class,
-                                                () -> processesStorage.saveRequestState(40L, Boolean.TRUE, null, Boolean.TRUE));
-
-    assertEquals(taskFailure, thrown);
-    assertEquals(restoreFailure, thrown.getSuppressed()[0]);
+    task.setId(taskId);
+    when(taskService.getTask(taskId)).thenReturn(task);
+    lenient().when(taskService.updateTask(task)).thenAnswer(invocation -> {
+      if (task.isCompleted()) {
+        processesStorage.clearLeftoverCancel(taskId);
+      }
+      return task;
+    });
+    return task;
   }
 
   /**
@@ -180,165 +294,6 @@ class ProcessesStorageRequestStateTest {
                  () -> processesStorage.saveRequestState(41L, Boolean.TRUE, null, Boolean.TRUE));
     verify(requestDAO, never()).update(any());
     verify(requestDAO, never()).create(any());
-  }
-
-  /**
-   * A completion that fails after the flags were written writes the former
-   * flags back, a null one included, and throws: no cancel stays without its
-   * completion, and an upgrade step is read again by the next run. Mutation:
-   * drop the write-back, or write the task first, and this test fails.
-   *
-   * @throws Exception never, the mocks throw nothing but the stubbed failure
-   */
-  @Test
-  void aFailingCompletionWritesTheFormerFlagsBack() throws Exception {
-    RequestEntity record = new RequestEntity(40L, 3L, 1L);
-    when(requestDAO.find(40L)).thenReturn(record);
-    TaskDto task = new TaskDto();
-    task.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(task);
-    when(taskService.updateTask(task)).thenThrow(new IllegalStateException("task write refused"));
-    java.util.List<Boolean[]> written = new java.util.ArrayList<>();
-    org.mockito.Mockito.doAnswer(invocation -> {
-      RequestEntity entity = invocation.getArgument(0);
-      written.add(new Boolean[] { entity.getCanceled(), entity.getArchived() });
-      return entity;
-    }).when(requestDAO).update(any(RequestEntity.class));
-
-    assertThrows(IllegalStateException.class, () -> processesStorage.saveRequestState(40L, Boolean.TRUE, Boolean.FALSE, Boolean.TRUE));
-
-    assertEquals(2, written.size());
-    assertEquals(Boolean.TRUE, written.get(0)[0]);
-    assertNull(written.get(1)[0]);
-    assertNull(written.get(1)[1]);
-    assertNull(record.getCanceled());
-  }
-
-  /**
-   * The cancel's own completion keeps its mark: Task's update listener, run
-   * on the cancel's thread while Task broadcasts, finds this completion
-   * marked and clears nothing. Once the cancel returned, the mark is no
-   * longer the cancel's own (EXO-94985). Mutation: drop the thread's marker,
-   * or leave it set after the write, and this test fails.
-   *
-   * @throws Exception never, the mocks throw nothing
-   */
-  @Test
-  void theCancelsOwnCompletionKeepsItsMark() throws Exception {
-    RequestEntity record = new RequestEntity(40L, 3L, 1L);
-    when(requestDAO.find(40L)).thenReturn(record);
-    TaskDto task = new TaskDto();
-    task.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(task);
-    java.util.List<Boolean> clearedDuringCompletion = new java.util.ArrayList<>();
-    when(taskService.updateTask(task)).thenAnswer(invocation -> {
-      clearedDuringCompletion.add(processesStorage.clearLeftoverCancel(40L));
-      return task;
-    });
-
-    processesStorage.saveRequestState(40L, Boolean.TRUE, null, Boolean.TRUE);
-
-    assertEquals(java.util.List.of(Boolean.FALSE), clearedDuringCompletion);
-    assertEquals(Boolean.TRUE, record.getCanceled());
-    assertTrue(processesStorage.clearLeftoverCancel(40L));
-    assertEquals(Boolean.FALSE, record.getCanceled());
-  }
-
-  /**
-   * A cancel retried by the requester on a request whose mark an interrupted
-   * cancel left keeps the mark through its own completion: the request reads
-   * cancelled (EXO-94985). Mutation: drop the thread's marker check and this
-   * test fails.
-   *
-   * @throws Exception never, the mocks throw nothing
-   */
-  @Test
-  void aRetriedCancelOverALeftoverMarkReadsCancelled() throws Exception {
-    RequestEntity record = new RequestEntity(40L, 3L, 1L, Boolean.TRUE, null);
-    when(requestDAO.find(40L)).thenReturn(record);
-    TaskDto task = new TaskDto();
-    task.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(task);
-    java.util.List<Boolean> clearedDuringCompletion = new java.util.ArrayList<>();
-    when(taskService.updateTask(task)).thenAnswer(invocation -> {
-      clearedDuringCompletion.add(processesStorage.clearLeftoverCancel(40L));
-      return task;
-    });
-
-    processesStorage.saveRequestState(40L, Boolean.TRUE, null, Boolean.TRUE);
-
-    assertEquals(java.util.List.of(Boolean.FALSE), clearedDuringCompletion);
-    assertEquals(Boolean.TRUE, record.getCanceled());
-    assertTrue(task.isCompleted());
-  }
-
-  /**
-   * A mark left by a cancel interrupted before its completion is cleared when
-   * a manager completes the task, here through processes with Task's
-   * listener run on the same thread: the request then reads decided, not
-   * cancelled. A completion of another task inside a cancel's own clears
-   * that other task's mark too (EXO-94985). Mutation: keep the mark on every
-   * completion, or match any marked completion whatever its task, and this
-   * test fails.
-   *
-   * @throws Exception never, the mocks throw nothing
-   */
-  @Test
-  void aLeftoverMarkIsClearedByAManagersCompletion() throws Exception {
-    RequestEntity leftover = new RequestEntity(41L, 3L, 1L, Boolean.TRUE, null);
-    when(requestDAO.find(41L)).thenReturn(leftover);
-    TaskDto task = new TaskDto();
-    task.setId(41L);
-    when(taskService.getTask(41L)).thenReturn(task);
-    when(taskService.updateTask(task)).thenAnswer(invocation -> {
-      processesStorage.clearLeftoverCancel(41L);
-      return task;
-    });
-
-    processesStorage.updateWorkCompleted(41L, true);
-
-    assertEquals(Boolean.FALSE, leftover.getCanceled());
-    assertTrue(task.isCompleted());
-
-    RequestEntity canceling = new RequestEntity(40L, 3L, 1L);
-    when(requestDAO.find(40L)).thenReturn(canceling);
-    TaskDto canceled = new TaskDto();
-    canceled.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(canceled);
-    leftover.setCanceled(Boolean.TRUE);
-    java.util.List<Boolean> otherCleared = new java.util.ArrayList<>();
-    when(taskService.updateTask(canceled)).thenAnswer(invocation -> {
-      otherCleared.add(processesStorage.clearLeftoverCancel(41L));
-      return canceled;
-    });
-
-    processesStorage.saveRequestState(40L, Boolean.TRUE, null, Boolean.TRUE);
-
-    assertEquals(java.util.List.of(Boolean.TRUE), otherCleared);
-    assertEquals(Boolean.FALSE, leftover.getCanceled());
-    assertEquals(Boolean.TRUE, canceling.getCanceled());
-  }
-
-  /**
-   * A cancel whose completion fails leaves no marker on its thread: a later
-   * completion of that task clears a mark that stayed (EXO-94985). Mutation:
-   * remove the marker only on success and this test fails.
-   *
-   * @throws Exception never, the mocks throw nothing but the stubbed failure
-   */
-  @Test
-  void aFailedCancelLeavesNoMarker() throws Exception {
-    RequestEntity record = new RequestEntity(40L, 3L, 1L);
-    when(requestDAO.find(40L)).thenReturn(record);
-    TaskDto task = new TaskDto();
-    task.setId(40L);
-    when(taskService.getTask(40L)).thenReturn(task);
-    when(taskService.updateTask(task)).thenThrow(new IllegalStateException("task write refused"));
-    assertThrows(IllegalStateException.class, () -> processesStorage.saveRequestState(40L, Boolean.TRUE, null, Boolean.TRUE));
-
-    record.setCanceled(Boolean.TRUE);
-    assertTrue(processesStorage.clearLeftoverCancel(40L));
-    assertEquals(Boolean.FALSE, record.getCanceled());
   }
 
   /**

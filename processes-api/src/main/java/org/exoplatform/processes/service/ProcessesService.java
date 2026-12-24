@@ -283,7 +283,10 @@ public interface ProcessesService {
    * @param userId the user identity id
    * @return the saved request
    * @throws IllegalArgumentException when the request is null, has no id or
-   *           changes nothing
+   *           changes nothing, or with the code
+   *           {@code processes.request.closed} when it was closed since
+   * @throws org.exoplatform.processes.exception.RequestBusyException when
+   *           another change holds the request
    * @throws ObjectNotFoundException when the request doesn't exist
    * @throws IllegalAccessException when the task isn't a request of a process,
    *           or when the user may not decide it
@@ -390,6 +393,11 @@ public interface ProcessesService {
    * @param completed work completed property, can be true or false
    * @param userIdentityId user identity id
    * @return {@link Work}
+   * @throws IllegalArgumentException with the code
+   *           {@code processes.request.closed} when a request to complete is
+   *           already closed
+   * @throws org.exoplatform.processes.exception.RequestBusyException when
+   *           another change holds the request
    * @throws ObjectNotFoundException when the work doesn't exist
    * @throws IllegalAccessException when the task isn't a request of a process,
    *           or when the user isn't allowed to manage it
@@ -398,19 +406,21 @@ public interface ProcessesService {
                                                                                 IllegalAccessException;
 
   /**
-   * Cancels a pending request, when the user is its requester: its record
-   * says cancelled, then its task is completed through Task, its column left
-   * as it is, the flag written back when the completion fails
-   * ({@link org.exoplatform.processes.storage.ProcessesStorage#saveRequestState});
-   * its managers are then notified. An already cancelled
-   * request is returned as it is.
+   * Cancels a pending request, when the user is its requester: its task is
+   * completed, its column left as it is, and its record says cancelled, both or
+   * neither; its managers are then notified. An already cancelled request is
+   * returned as it is.
    *
    * @param workId the request's task id
    * @param userIdentityId the user's identity id
    * @return the cancelled request
    * @throws ObjectNotFoundException when the request doesn't exist
-   * @throws IllegalAccessException when the task isn't a request, the user
-   *           isn't its requester, or the request is closed
+   * @throws IllegalAccessException when the task isn't a request, or the user
+   *           isn't its requester
+   * @throws IllegalArgumentException with the code
+   *           {@code processes.request.closed} when the request is closed
+   * @throws org.exoplatform.processes.exception.RequestBusyException when
+   *           another change holds the request
    */
   Work cancelWork(long workId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException;
 

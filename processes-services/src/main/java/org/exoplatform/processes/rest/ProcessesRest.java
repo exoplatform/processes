@@ -40,6 +40,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.apache.commons.lang3.StringUtils;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.portal.application.localization.LocalizationFilter;
+import org.exoplatform.processes.exception.RequestBusyException;
 import org.exoplatform.processes.model.*;
 import org.exoplatform.processes.rest.model.DocumentToFillEntity;
 import org.exoplatform.processes.rest.model.WorkEntity;
@@ -509,6 +510,7 @@ public class ProcessesRest implements ResourceContainer {
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
           @ApiResponse(responseCode = "401", description = "Unauthorized operation"),
           @ApiResponse(responseCode = "403", description = "Forbidden operation"),
+          @ApiResponse(responseCode = "409", description = "Another change holds the request"),
           @ApiResponse(responseCode = "404", description = "Object not found"),
           @ApiResponse(responseCode = "500", description = "Internal server error"), })
   public Response updateWork(@RequestBody(description = "Work object to update", required = true)
@@ -531,6 +533,9 @@ public class ProcessesRest implements ResourceContainer {
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to update this request").build();
     } catch (IllegalArgumentException e) {
       return Response.status(Response.Status.BAD_REQUEST).entity(e.getMessage()).build();
+    } catch (RequestBusyException e) {
+      LOG.debug("The request is held by another change", e);
+      return Response.status(Response.Status.CONFLICT).entity(RequestBusyException.MESSAGE_CODE).build();
     } catch (Exception e) {
       LOG.warn("Error updating a work workFlow", e);
       return Response.serverError().entity(e.getMessage()).build();
@@ -955,6 +960,7 @@ public class ProcessesRest implements ResourceContainer {
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
           @ApiResponse(responseCode = "401", description = "Unauthorized operation"),
           @ApiResponse(responseCode = "403", description = "Forbidden operation"),
+          @ApiResponse(responseCode = "409", description = "Another change holds the request"),
           @ApiResponse(responseCode = "404", description = "Object not found"),
           @ApiResponse(responseCode = "500", description = "Internal server error"), })
   public Response updateWorkCompleted(@Parameter(description = "completed object property", required = true) Map<String,Boolean> completed,
@@ -983,6 +989,11 @@ public class ProcessesRest implements ResourceContainer {
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to update the request '{}'", currentIdentityId, workId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to update this request").build();
+    } catch (RequestBusyException e) {
+      LOG.debug("The request is held by another change", e);
+      return Response.status(Response.Status.CONFLICT).entity(RequestBusyException.MESSAGE_CODE).build();
+    } catch (IllegalArgumentException e) {
+      return Response.status(Response.Status.BAD_REQUEST).entity(e.getMessage()).build();
     } catch (Exception e) {
       LOG.error("Error while canceling a work", e);
       return Response.status(Response.Status.INTERNAL_SERVER_ERROR).build();
@@ -1007,7 +1018,9 @@ public class ProcessesRest implements ResourceContainer {
           method = "POST")
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "401", description = "Unauthorized operation"),
-          @ApiResponse(responseCode = "403", description = "Not the requester, or the request is closed"),
+          @ApiResponse(responseCode = "400", description = "The request is closed"),
+          @ApiResponse(responseCode = "403", description = "Not the requester"),
+          @ApiResponse(responseCode = "409", description = "Another change holds the request"),
           @ApiResponse(responseCode = "404", description = "Object not found"),
           @ApiResponse(responseCode = "500", description = "Internal server error"), })
   public Response cancelWork(@Parameter(description = "the request id", required = true) @PathParam("workId") long workId) {
@@ -1023,6 +1036,11 @@ public class ProcessesRest implements ResourceContainer {
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' can't cancel the request '{}'", currentIdentityId, workId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to cancel this request").build();
+    } catch (RequestBusyException e) {
+      LOG.debug("The request is held by another change", e);
+      return Response.status(Response.Status.CONFLICT).entity(RequestBusyException.MESSAGE_CODE).build();
+    } catch (IllegalArgumentException e) {
+      return Response.status(Response.Status.BAD_REQUEST).entity(e.getMessage()).build();
     } catch (Exception e) {
       LOG.warn("Error while cancelling the request {}", workId, e);
       return Response.status(Response.Status.INTERNAL_SERVER_ERROR).build();

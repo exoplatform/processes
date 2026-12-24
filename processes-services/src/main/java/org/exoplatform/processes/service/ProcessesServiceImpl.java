@@ -30,10 +30,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.springframework.dao.PessimisticLockingFailureException;
 
 import io.meeds.common.ContainerTransactional;
 import io.meeds.social.category.model.CategoryObject;
@@ -45,6 +48,7 @@ import org.exoplatform.commons.file.services.FileStorageException;
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.processes.exception.RequestBusyException;
 import org.exoplatform.processes.constant.ProcessCategories;
 import org.exoplatform.processes.constant.ProjectMode;
 import org.exoplatform.processes.model.*;
@@ -74,6 +78,8 @@ import org.exoplatform.task.service.StatusService;
 import org.exoplatform.task.util.ProjectUtil;
 import org.exoplatform.task.util.UserUtil;
 import java.util.Collection;
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.PessimisticLockException;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
@@ -88,6 +94,8 @@ public class ProcessesServiceImpl implements ProcessesService {
   static final long                MAX_ILLUSTRATION_SIZE = 1024L * 1024L;
 
   private static final String      BASE64_DATA_PREFIX    = "base64,";
+
+  private static final String      REQUEST_CLOSED       = "processes.request.closed";
 
   private static final String      PROJECT_NOT_ELIGIBLE = "processes.project.notEligible";
 
@@ -1460,7 +1468,8 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (oldWork.equals(work)) {
       throw new IllegalArgumentException("there are no changes to save");
     }
-    return withCanDecide(processesStorage.saveWork(work, userId), userId);
+    processesStorage.applyPendingMove(work.getId());
+    return withCanDecide(writeRequest(() -> processesStorage.updateRequest(work, oldWork.isCompleted())), userId);
   }
 
   /**
@@ -1759,7 +1768,8 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (workId == null) {
       throw new IllegalArgumentException("Work id is mandatory");
     }
-    return processesStorage.updateWorkCompleted(workId, completed);
+    processesStorage.applyPendingMove(workId);
+    return writeRequest(() -> processesStorage.updateWorkCompleted(workId, completed));
   }
 
   /**
@@ -1772,7 +1782,8 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalArgumentException("Work id is mandatory");
     }
     getDecidableWork(workId, userIdentityId);
-    return withCanDecide(processesStorage.updateWorkCompleted(workId, completed), userIdentityId);
+    processesStorage.applyPendingMove(workId);
+    return withCanDecide(writeRequest(() -> processesStorage.updateWorkCompleted(workId, completed)), userIdentityId);
   }
 
   /**
@@ -1785,11 +1796,13 @@ public class ProcessesServiceImpl implements ProcessesService {
       return withCanDecide(work, userIdentityId);
     }
     if (!RequestState.isPending(work)) {
-      throw new IllegalAccessException("User " + userIdentityId + " can't cancel the closed request " + workId);
+      throw new IllegalArgumentException(REQUEST_CLOSED);
     }
-    Work canceled = processesStorage.saveRequestState(workId, Boolean.TRUE, null, Boolean.TRUE);
-    processesStorage.broadcastRequestCanceled(workId);
-    return withCanDecide(canceled, userIdentityId);
+    processesStorage.applyPendingMove(workId);
+    if (writeRequest(() -> processesStorage.cancelRequest(workId))) {
+      processesStorage.broadcastRequestCanceled(workId);
+    }
+    return withCanDecide(processesStorage.getWorkById(workId), userIdentityId);
   }
 
   /**
@@ -2280,6 +2293,30 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                 .map(ProjectDto::getId)
                                                 .collect(Collectors.toSet());
     works.forEach(work -> work.setCanDecide(managedProjectIds.contains(work.getProjectId())));
+  }
+
+  /**
+   * Runs a change that waits for a request's lock.
+   *
+   * @param <T> what the change answers
+   * @param change the change
+   * @return what the change answered
+   * @throws RequestBusyException when another writer held the request past the
+   *           wait: nothing was written
+   */
+  private static <T> T writeRequest(Supplier<T> change) {
+    try {
+      return change.get();
+    } catch (RuntimeException e) {
+      if (ExceptionUtils.getThrowableList(e)
+                        .stream()
+                        .anyMatch(cause -> cause instanceof LockTimeoutException || cause instanceof PessimisticLockException
+                            || cause instanceof org.hibernate.PessimisticLockException
+                            || cause instanceof PessimisticLockingFailureException)) {
+        throw new RequestBusyException(e);
+      }
+      throw e;
+    }
   }
 
   private Work withCanDecide(Work work, long userIdentityId) {

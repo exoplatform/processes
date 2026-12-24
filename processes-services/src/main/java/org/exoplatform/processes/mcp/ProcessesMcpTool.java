@@ -33,6 +33,7 @@ import org.springframework.stereotype.Service;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.PortalContainer;
+import org.exoplatform.processes.exception.RequestBusyException;
 import org.exoplatform.processes.Utils.RequestFormValues;
 import org.exoplatform.processes.mcp.model.MyRequestsModel;
 import org.exoplatform.processes.mcp.model.PendingApprovalModel;
@@ -342,7 +343,18 @@ public class ProcessesMcpTool implements McpToolPlugin {
       throw new IllegalArgumentException(("Request %d is already closed (column '%s') and can no longer be canceled.")
           .formatted(requestId, work.getStatus()));
     }
-    return toRequestModel(processesService.cancelWork(requestId, userIdentityId));
+    try {
+      return toRequestModel(processesService.cancelWork(requestId, userIdentityId));
+    } catch (IllegalArgumentException e) {
+      if (!"processes.request.closed".equals(e.getMessage())) {
+        throw e;
+      }
+      // Closed since it was read above
+      throw new IllegalArgumentException("Request %d was closed meanwhile and can no longer be canceled.".formatted(requestId), e);
+    } catch (RequestBusyException e) {
+      throw new IllegalStateException(("Someone else is changing request %d. Nothing was canceled: try again in a moment.").formatted(requestId),
+                                      e);
+    }
   }
 
   /**

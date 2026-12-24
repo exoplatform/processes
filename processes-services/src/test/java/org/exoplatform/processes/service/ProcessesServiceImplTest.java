@@ -47,6 +47,7 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.processes.exception.RequestBusyException;
 import org.exoplatform.processes.model.WorkFlowLabel;
 import org.exoplatform.processes.Utils.EntityMapper;
 import org.exoplatform.task.dao.ProjectQuery;
@@ -1410,26 +1411,26 @@ public class ProcessesServiceImplTest {
     work.setId(0L);
     Throwable exception1 = assertThrows(IllegalArgumentException.class, () -> this.processesService.updateWork(null, 1L));
     assertEquals("Work is mandatory", exception1.getMessage());
-    verify(processesStorage, times(0)).saveWork(work, 1L);
+    verify(processesStorage, times(0)).updateRequest(work, false);
 
     Throwable exception2 = assertThrows(IllegalArgumentException.class, () -> this.processesService.updateWork(work, 1L));
     assertEquals("work id must not be equal to 0", exception2.getMessage());
-    verify(processesStorage, times(0)).saveWork(work, 1L);
+    verify(processesStorage, times(0)).updateRequest(work, false);
 
     work.setId(UNKNOWN_ID);
     assertThrows(ObjectNotFoundException.class, () -> this.processesService.updateWork(work, CREATOR_ID));
-    verify(processesStorage, times(0)).saveWork(work, CREATOR_ID);
+    verify(processesStorage, times(0)).updateRequest(work, false);
 
     Work sameWork = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     Throwable exception4 = assertThrows(IllegalArgumentException.class,
                                         () -> this.processesService.updateWork(sameWork, PROJECT_MANAGER_ID));
     assertEquals("there are no changes to save", exception4.getMessage());
-    verify(processesStorage, times(0)).saveWork(sameWork, PROJECT_MANAGER_ID);
+    verify(processesStorage, times(0)).updateRequest(sameWork, false);
 
     Work newWork = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     newWork.setDescription("anything");
     processesService.updateWork(newWork, PROJECT_MANAGER_ID);
-    verify(processesStorage, times(1)).saveWork(newWork, PROJECT_MANAGER_ID);
+    verify(processesStorage, times(1)).updateRequest(newWork, false);
   }
 
   /**
@@ -1445,7 +1446,7 @@ public class ProcessesServiceImplTest {
     processesService.updateWork(work, PROJECT_MANAGER_ID);
 
     ArgumentCaptor<Work> saved = ArgumentCaptor.forClass(Work.class);
-    verify(processesStorage).saveWork(saved.capture(), anyLong());
+    verify(processesStorage).updateRequest(saved.capture(), anyBoolean());
     assertEquals(PROCESS_PROJECT_ID, saved.getValue().getProjectId());
   }
 
@@ -1468,7 +1469,7 @@ public class ProcessesServiceImplTest {
     for (long refusedUserId : Arrays.asList(CREATOR_ID, NON_MEMBER_ID, OTHER_SPACE_ID, PARTICIPANT_ID, DISABLED_USER_ID, UNKNOWN_ID)) {
       assertThrows("user " + refusedUserId + " must be refused", IllegalAccessException.class, () -> move.run(WORK_ID, refusedUserId));
     }
-    verify(processesStorage, never()).saveWork(any(), anyLong());
+    verify(processesStorage, never()).updateRequest(any(), anyBoolean());
     for (long allowedUserId : Arrays.asList(PROJECT_MANAGER_ID, PROCESSES_ADMIN_ID, PLATFORM_ADMIN_ID)) {
       try {
         move.run(WORK_ID, allowedUserId);
@@ -1476,7 +1477,7 @@ public class ProcessesServiceImplTest {
         throw new AssertionError("user " + allowedUserId + " must be allowed", e);
       }
     }
-    verify(processesStorage, times(3)).saveWork(any(), anyLong());
+    verify(processesStorage, times(3)).updateRequest(any(), anyBoolean());
   }
 
   /**
@@ -1503,10 +1504,10 @@ public class ProcessesServiceImplTest {
     Work rewrite = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     rewrite.setDescription("rewritten");
     assertThrows(IllegalAccessException.class, () -> processesService.updateWork(rewrite, CREATOR_ID));
-    verify(processesStorage, never()).saveWork(any(), anyLong());
+    verify(processesStorage, never()).updateRequest(any(), anyBoolean());
 
     processesService.updateWork(validation, PROJECT_MANAGER_ID);
-    verify(processesStorage).saveWork(validation, PROJECT_MANAGER_ID);
+    verify(processesStorage).updateRequest(validation, false);
   }
 
   /**
@@ -1528,35 +1529,73 @@ public class ProcessesServiceImplTest {
   }
 
   /**
-   * The requester cancels their pending request: its record says cancelled
-   * and its task is completed by one state write, its column left as it is, and the
-   * cancel is broadcast once, after the write; a request already cancelled is
-   * answered as it is, a closed one and a manager who isn't the requester are
-   * refused (EXO-94923). Mutation: write the cancel without the completion or
-   * without the flag, drop the broadcast, cancel a closed request, or let a
+   * The requester cancels their pending request: a pending move is applied
+   * first, then the cancel is written, then it is broadcast, once; a request
+   * already cancelled, before or meanwhile, is answered as it is with no
+   * broadcast; a closed one is refused with its code, and a manager who isn't
+   * the requester is refused (EXO-94923). Mutation: move the task inside or
+   * after the write, broadcast before it or whatever it answers, or let a
    * manager cancel another's request, and this test fails.
+   *
+   * @throws Exception on an unexpected refusal
    */
   @Test
   public void cancelWorkCancelsThePendingRequestOfItsRequesterOnly() throws Exception {
-    Work canceled = storedWork(WORK_ID, PROCESS_PROJECT_ID);
-    canceled.setCompleted(true);
-    canceled.setCanceled(true);
-    when(processesStorage.saveRequestState(WORK_ID, Boolean.TRUE, null, Boolean.TRUE)).thenReturn(canceled);
+    when(processesStorage.cancelRequest(WORK_ID)).thenReturn(true, false);
 
-    assertEquals(canceled, processesService.cancelWork(WORK_ID, CREATOR_ID));
+    processesService.cancelWork(WORK_ID, CREATOR_ID);
     InOrder order = inOrder(processesStorage);
-    order.verify(processesStorage).saveRequestState(WORK_ID, Boolean.TRUE, null, Boolean.TRUE);
+    order.verify(processesStorage).applyPendingMove(WORK_ID);
+    order.verify(processesStorage).cancelRequest(WORK_ID);
     order.verify(processesStorage).broadcastRequestCanceled(WORK_ID);
 
-    assertThrows(IllegalAccessException.class, () -> processesService.cancelWork(DECIDED_WORK_ID, CREATOR_ID));
+    processesService.cancelWork(WORK_ID, CREATOR_ID);
+    verify(processesStorage, times(2)).cancelRequest(WORK_ID);
+    verify(processesStorage, times(1)).broadcastRequestCanceled(anyLong());
+
+    assertEquals("processes.request.closed",
+                 assertThrows(IllegalArgumentException.class,
+                              () -> processesService.cancelWork(DECIDED_WORK_ID, CREATOR_ID)).getMessage());
     assertThrows(IllegalAccessException.class, () -> processesService.cancelWork(WORK_ID, PROJECT_MANAGER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.cancelWork(UNKNOWN_ID, CREATOR_ID));
     assertThrows(IllegalAccessException.class, () -> processesService.cancelWork(NON_PROCESS_TASK_ID, CREATOR_ID));
 
+    Work canceled = storedWork(WORK_ID, PROCESS_PROJECT_ID);
+    canceled.setCompleted(true);
+    canceled.setCanceled(true);
     when(processesStorage.getWorkById(WORK_ID)).thenReturn(canceled);
     assertEquals(canceled, processesService.cancelWork(WORK_ID, CREATOR_ID));
-    verify(processesStorage, times(1)).saveRequestState(anyLong(), any(), any(), any());
-    verify(processesStorage, times(1)).broadcastRequestCanceled(anyLong());
+    verify(processesStorage, times(2)).cancelRequest(anyLong());
+  }
+
+  /**
+   * A cancel, a decision or an edit that waited too long for the request's lock
+   * says the request is busy, however the engine words it, and sends nothing;
+   * another failure is thrown as it is. Mutation: drop one of the three wraps
+   * or one of the recognised causes, and this test fails.
+   *
+   * @throws Exception on an unexpected refusal
+   */
+  @Test
+  public void aChangeThatWaitedTooLongSaysTheRequestIsBusy() throws Exception {
+    Work edit = storedWork(WORK_ID, PROCESS_PROJECT_ID);
+    edit.setTitle("edited");
+    for (RuntimeException timeout : List.of(new jakarta.persistence.LockTimeoutException(),
+                                            new jakarta.persistence.PessimisticLockException(),
+                                            new org.hibernate.exception.LockTimeoutException("timeout", new java.sql.SQLException(), null),
+                                            new org.springframework.dao.PessimisticLockingFailureException("timeout"))) {
+      RuntimeException wrapped = new IllegalStateException(timeout);
+      org.mockito.Mockito.doThrow(wrapped).when(processesStorage).cancelRequest(WORK_ID);
+      org.mockito.Mockito.doThrow(wrapped).when(processesStorage).updateWorkCompleted(WORK_ID, true);
+      org.mockito.Mockito.doThrow(wrapped).when(processesStorage).updateRequest(any(), anyBoolean());
+      assertThrows(RequestBusyException.class, () -> processesService.cancelWork(WORK_ID, CREATOR_ID));
+      assertThrows(RequestBusyException.class, () -> processesService.updateWorkCompleted(WORK_ID, true, PROJECT_MANAGER_ID));
+      assertThrows(RequestBusyException.class, () -> processesService.updateWork(edit, PROJECT_MANAGER_ID));
+    }
+    verify(processesStorage, never()).broadcastRequestCanceled(anyLong());
+    org.mockito.Mockito.doThrow(new IllegalStateException("other")).when(processesStorage).cancelRequest(WORK_ID);
+    assertEquals("other",
+                 assertThrows(IllegalStateException.class, () -> processesService.cancelWork(WORK_ID, CREATOR_ID)).getMessage());
   }
 
   /**
@@ -1825,8 +1864,9 @@ public class ProcessesServiceImplTest {
 
     // A manager who made the request themselves edits, cancels and archives it
     when(processesStorage.getWorkById(WORK_ID)).thenAnswer(invocation -> managersOwnRequest(false));
-    when(processesStorage.saveWork(any(), anyLong())).thenAnswer(invocation -> managersOwnRequest(false));
+    when(processesStorage.updateRequest(any(), anyBoolean())).thenAnswer(invocation -> managersOwnRequest(false));
     when(processesStorage.saveRequestState(anyLong(), any(), any(), any())).thenAnswer(invocation -> managersOwnRequest(true));
+    when(processesStorage.cancelRequest(anyLong())).thenReturn(true);
     Work edited = managersOwnRequest(false);
     edited.setDescription("edited");
     assertTrue(processesService.updateWork(edited, PROJECT_MANAGER_ID).isCanDecide());

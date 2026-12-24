@@ -42,6 +42,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.processes.exception.RequestBusyException;
 import org.exoplatform.processes.model.EligibleProjects;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessesFilter;
@@ -977,6 +978,35 @@ public class ProcessesRestTest {
     verify(processesService).countWorks(eq(1L), counted.capture());
     assertEquals(Boolean.TRUE, counted.getValue().getArchived());
     assertEquals(null, counted.getValue().getCompleted());
+  }
+
+  /**
+   * A cancel, a decision and an edit of a request closed meanwhile answer 400
+   * and one held by another change answers 409, each with the code the client
+   * shows a label for. Mutation: drop one of the catches and it answers 500.
+   *
+   * @throws Exception never, the mocks throw what is stubbed
+   */
+  @Test
+  public void aClosedOrBusyRequestAnswersItsCode() throws Exception {
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    WorkEntity edit = new WorkEntity();
+    edit.setId(1L);
+    for (Map.Entry<RuntimeException, Integer> refusal : Map.of(new IllegalArgumentException("processes.request.closed"),
+                                                               400,
+                                                               new RequestBusyException(null),
+                                                               409)
+                                                           .entrySet()) {
+      doThrow(refusal.getKey()).when(processesService).cancelWork(1L, 1L);
+      doThrow(refusal.getKey()).when(processesService).updateWorkCompleted(1L, true, 1L);
+      doThrow(refusal.getKey()).when(processesService).updateWork(any(), anyLong());
+      for (Response response : List.of(processesRest.cancelWork(1L),
+                                       processesRest.updateWorkCompleted(Map.of("value", true), 1L),
+                                       processesRest.updateWork(edit))) {
+        assertEquals(refusal.getValue().intValue(), response.getStatus());
+        assertEquals(refusal.getKey().getMessage(), response.getEntity());
+      }
+    }
   }
 
   /**

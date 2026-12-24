@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import jakarta.persistence.Query;
@@ -475,5 +476,20 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
                       .getResultList()
                       .forEach(row -> titles.put((Long) row[0], (String) row[1]));
     return titles;
+  }
+
+  /**
+   * Reads the project a process's requests are being moved to.
+   *
+   * @param workFlowId the process id
+   * @return the project id, or null when no move of the process is pending
+   */
+  public Long findPendingMoveProjectId(long workFlowId) {
+    return getEntityManager().createNamedQuery("WorkFlow.findPendingMoveProjectId", Long.class)
+                             .setParameter("id", workFlowId)
+                             .getResultStream()
+                             .filter(Objects::nonNull)
+                             .findFirst()
+                             .orElse(null);
   }
 }

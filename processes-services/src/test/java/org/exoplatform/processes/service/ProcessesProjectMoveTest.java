@@ -541,6 +541,7 @@ class ProcessesProjectMoveTest {
     when(labelService.findLabelsByTask(any(TaskDto.class), eq(FORMER_ID), any(Identity.class), anyInt(), anyInt())).thenReturn(List.of(label));
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
 
+    storage.applyPendingMove(101L);
     storage.updateWorkCompleted(101L, true);
 
     InOrder order = inOrder(labelService, taskService);
@@ -550,21 +551,38 @@ class ProcessesProjectMoveTest {
     assertEquals(2001L, tasks.get(101L).getStatus().getId());
 
     request(102L, "Request", false);
-    org.exoplatform.social.core.identity.model.Identity mary =
-                                                             new org.exoplatform.social.core.identity.model.Identity("organization",
-                                                                                                                     "mary");
-    mary.setId("5");
-    when(identityManager.getIdentity(5L)).thenReturn(mary);
     org.exoplatform.processes.model.Work update = new org.exoplatform.processes.model.Work();
     update.setId(102L);
     update.setTitle("Leave");
     update.setDescription("d");
     update.setStatus("Validated");
     update.setProjectId(FORMER_ID);
-    storage.saveWork(update, 5L);
+    storage.applyPendingMove(102L);
+    storage.updateRequest(update, false);
     ArgumentCaptor<TaskDto> updated = ArgumentCaptor.forClass(TaskDto.class);
     verify(taskService, times(4)).updateTask(updated.capture());
     assertEquals(2002L, updated.getValue().getStatus().getId());
+  }
+
+  /**
+   * With no move of the process pending, a request whose task was moved by hand
+   * to another project is decided where its task is (D14). Mutation: move the
+   * task whenever its project is not the process's and this test fails.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aDecisionWithoutAPendingMoveLeavesTheTaskWhereItIs() throws Exception {
+    request(101L, "Request", false);
+    sql("UPDATE PROCESSES_WORK_FLOW SET PROJECT_MOVE_PENDING = FALSE");
+
+    storage.applyPendingMove(101L);
+    storage.updateWorkCompleted(101L, true);
+
+    ArgumentCaptor<TaskDto> updated = ArgumentCaptor.forClass(TaskDto.class);
+    verify(taskService).updateTask(updated.capture());
+    assertEquals(FORMER_ID, updated.getValue().getStatus().getProject().getId());
+    assertTrue(updated.getValue().isCompleted());
   }
 
   /**
@@ -579,6 +597,7 @@ class ProcessesProjectMoveTest {
     request(101L, "Request", false);
     when(projectService.getProject(TARGET_ID)).thenThrow(new EntityNotFoundException(TARGET_ID, ProjectDto.class));
 
+    storage.applyPendingMove(101L);
     storage.updateWorkCompleted(101L, true);
 
     ArgumentCaptor<TaskDto> updated = ArgumentCaptor.forClass(TaskDto.class);
