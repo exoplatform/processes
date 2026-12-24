@@ -8,7 +8,7 @@
       @add="open"
       @change="applyFilter" />
     <v-container
-      v-if="!loading && workflowList.length"
+      v-if="!loading && workflows.length"
       id="processesCardList"
       class="pa-0 pt-2"
       fluid>
@@ -21,40 +21,17 @@
           <h2 class="processes-category-group-title text-header text-truncate mb-1">
             {{ group.category && group.category.path.join(' › ') || $t('processes.workflow.filter.noCategory') }}
           </h2>
-          <v-row class="mx-n2 my-0">
-            <v-col
-              v-for="workflow in group.workflows"
-              :key="workflow.id"
-              class="px-2 py-2"
-              cols="12"
-              sm="6"
-              md="4"
-              lg="4"
-              xl="3">
-              <workflow-card-item
-                :is-processes-manager="isProcessesManager"
-                :categories="categoriesOf(workflow)"
-                :workflow="workflow" />
-            </v-col>
-          </v-row>
+          <workflow-cards-row
+            :workflows="group.workflows"
+            :categories-of="categoriesOf"
+            :is-processes-manager="isProcessesManager" />
         </section>
       </template>
-      <v-row v-else class="mx-n2 my-0">
-        <v-col
-          v-for="workflow in workflowList"
-          :key="workflow.id"
-          class="px-2 py-2"
-          cols="12"
-          sm="6"
-          md="4"
-          lg="4"
-          xl="3">
-          <workflow-card-item
-            :is-processes-manager="isProcessesManager"
-            :categories="categoriesOf(workflow)"
-            :workflow="workflow" />
-        </v-col>
-      </v-row>
+      <workflow-cards-row
+        v-else
+        :workflows="workflows"
+        :categories-of="categoriesOf"
+        :is-processes-manager="isProcessesManager" />
       <v-btn
         v-if="hasMore"
         id="processesLoadMoreButton"
@@ -80,19 +57,13 @@
 </template>
 
 <script>
-import {categoriesOf, groupByCategory, isFiledUnder, loadCategories} from '../js/ProcessCategories.js';
+import WorkFlowListCategoriesMixin from '../js/WorkFlowListCategoriesMixin.js';
+import WorkFlowListDataMixin from '../js/WorkFlowListDataMixin.js';
 
 export default {
+  mixins: [WorkFlowListDataMixin, WorkFlowListCategoriesMixin],
   props: {
-    workflows: {
-      type: Array,
-      default: () => [],
-    },
-    hasMore: {type: Boolean, default: false},
-    loading: {type: Boolean, default: false},
-    loadingMore: {type: Boolean, default: false},
     isProcessesManager: {type: Boolean, default: false},
-    showWorkflowFilter: {type: Boolean, default: false},
   },
   data: () => ({
     filter: null,
@@ -100,99 +71,29 @@ export default {
     allDisabled: false,
     checkingDisabled: false,
     checkId: 0,
-    grouped: false,
-    categoryId: null,
-    categories: new Map(),
-    categoriesReadId: 0,
   }),
   computed: {
-    workflowList() {
-      return this.workflows || [];
-    },
-    categoryGroups() {
-      return groupByCategory(this.workflowList, this.categories);
-    },
     showsEmptyDefaultView() {
-      return this.isProcessesManager && !this.loading && !this.workflowList.length && !this.isFiltered;
+      return this.isProcessesManager && !this.loading && !this.workflows.length && !this.isFiltered;
     },
   },
   watch: {
-    showsEmptyDefaultView: {
-      immediate: true,
-      handler(value) {
-        if (value) {
-          this.checkAllDisabled();
-        }
-      },
+    showsEmptyDefaultView(value) {
+      if (value) {
+        this.checkAllDisabled();
+      }
     },
   },
   created() {
     this.filter = this.isProcessesManager ? 'activated' : null;
     this.$root.$on('workflow-updated', this.replaceWorkflow);
     this.$root.$on('workflow-removed', this.removeWorkflow);
-    this.$root.$on('workflow-categories-updated', this.refreshCategories);
-    this.refreshCategories();
   },
   beforeDestroy() {
     this.$root.$off('workflow-updated', this.replaceWorkflow);
     this.$root.$off('workflow-removed', this.removeWorkflow);
-    this.$root.$off('workflow-categories-updated', this.refreshCategories);
   },
   methods: {
-    /**
-     * Reads the categories the user may filter the processes by again: filing a process under a
-     * category, or out of one, changes them. A category view then drops the processes the new tree
-     * places outside the chosen category. Only the latest read applies, and only when it succeeds: two
-     * saves in a row start two reads, which may answer in either order, and a failed read keeps the
-     * tree the page holds.
-     *
-     * @returns {Promise} resolved once they are read
-     */
-    refreshCategories() {
-      const readId = ++this.categoriesReadId;
-      return loadCategories(this.$categoryService).then(categories => {
-        if (readId !== this.categoriesReadId || !categories) {
-          return;
-        }
-        this.categories = categories;
-        this.dropOutsideChosenCategory();
-      });
-    },
-    /**
-     * Removes from a category view the processes no longer filed under the chosen category or one of
-     * its subcategories, as the page's tree now places them.
-     *
-     * @returns {void}
-     */
-    dropOutsideChosenCategory() {
-      if (!this.categoryId) {
-        return;
-      }
-      for (let index = this.workflowList.length - 1; index >= 0; index--) {
-        if (!this.isUnderChosenCategory(this.workflowList[index])) {
-          this.workflowList.splice(index, 1);
-        }
-      }
-    },
-    /**
-     * @param {Object} workflow a process
-     * @returns {Array<Object>} the categories it is filed under, by name
-     */
-    categoriesOf(workflow) {
-      return categoriesOf(workflow, this.categories);
-    },
-    /**
-     * @param {Object} workflow a process
-     * @returns {Boolean} whether the chosen category, or no category, lists it: filed under that
-     *          category or one of its subcategories, as the server's filter reads it. A process filed
-     *          under a category the page's tree doesn't hold, as one just used for the first time
-     *          while the tree reloads, stays until the reloaded tree places it.
-     */
-    isUnderChosenCategory(workflow) {
-      return !this.categoryId
-        || isFiledUnder(workflow, this.categoryId, this.categories)
-        || (workflow.categoryIds || []).some(id => !this.categories.has(id));
-    },
     /**
      * Replaces an updated process in the list, or removes it when it no longer matches the selected
      * status or category. An answer that carries no categories, as the enable toggle's, keeps the
@@ -203,10 +104,10 @@ export default {
      */
     replaceWorkflow(workflowJson) {
       const workflow = JSON.parse(workflowJson);
-      const index = this.workflowList.findIndex(item => item.id === workflow.id);
+      const index = this.workflows.findIndex(item => item.id === workflow.id);
       if (index >= 0) {
         if (!Array.isArray(workflow.categoryIds)) {
-          workflow.categoryIds = this.workflowList[index].categoryIds;
+          workflow.categoryIds = this.workflows[index].categoryIds;
         }
         // a non-administrator's « I manage » and « All » views list enabled processes only
         const enabledOrAdministrator = this.isProcessesManager || workflow.enabled;
@@ -216,7 +117,7 @@ export default {
           manager: !!(workflow.acl && workflow.acl.canEdit) && enabledOrAdministrator,
         }[this.filter] ?? enabledOrAdministrator;
         const listed = matches !== false && this.isUnderChosenCategory(workflow);
-        this.workflowList.splice(index, 1, ...(listed ? [workflow] : []));
+        this.workflows.splice(index, 1, ...(listed ? [workflow] : []));
       }
     },
     /**
@@ -226,9 +127,9 @@ export default {
      * @returns {void}
      */
     removeWorkflow(workflow) {
-      const index = this.workflowList.indexOf(workflow);
+      const index = this.workflows.indexOf(workflow);
       if (index >= 0) {
-        this.workflowList.splice(index, 1);
+        this.workflows.splice(index, 1);
       }
     },
     /**
@@ -238,14 +139,6 @@ export default {
      */
     open() {
       this.$root.$emit('open-workflow-drawer', {workflow: null, mode: 'create_workflow'});
-    },
-    /**
-     * Asks the application for the next page of processes.
-     *
-     * @returns {void}
-     */
-    loadMore() {
-      this.$root.$emit('load-more-workflows');
     },
     /**
      * Tells whether the processes an administrator does not see on the default view, which lists

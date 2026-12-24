@@ -37,59 +37,12 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
     </template>
     <template #item="{ item }">
       <!-- each row keyed: Vuetify sets no key on rows an #item slot renders -->
-      <tr
-        v-if="item.type === 'header'"
+      <my-requests-info-row
+        v-if="item.type !== 'work'"
         :key="item.key"
-        :id="`myRequestsGroup-${item.hook}`"
-        :class="`my-request-group-${item.hook}`"
-        class="my-request-group-row">
-        <td :colspan="headers.length" class="my-request-group-header text-light-color subtitle-2">
-          {{ item.label }} ({{ item.count }})
-        </td>
-      </tr>
-      <tr
-        v-else-if="item.type === 'more'"
-        :key="item.key"
-        class="my-request-more-row">
-        <td :colspan="headers.length">
-          <v-btn
-            :id="`myRequestsShowMore-${item.hook}`"
-            class="my-requests-show-more text-none"
-            color="primary"
-            small
-            text
-            @click="expand(item.groupKey)">
-            {{ $t('processes.myRequests.showMore', {0: item.hidden}) }}
-          </v-btn>
-        </td>
-      </tr>
-      <tr
-        v-else-if="item.type === 'older'"
-        :key="item.key"
-        class="my-request-older-row">
-        <td :colspan="headers.length">
-          <v-btn
-            id="myRequestsShowOlderCompleted"
-            class="my-requests-show-older text-none"
-            color="primary"
-            small
-            text
-            @click="$root.$emit('load-more-completed-works')">
-            {{ $t('processes.myRequests.showOlderCompleted') }}
-          </v-btn>
-        </td>
-      </tr>
-      <tr
-        v-else-if="item.type === 'hint'"
-        :key="item.key"
-        class="my-request-hint-row">
-        <td
-          id="myRequestsDraftsOnlyHint"
-          :colspan="headers.length"
-          class="caption text-light-color">
-          {{ item.text }}
-        </td>
-      </tr>
+        :item="item"
+        :colspan="headers.length"
+        @expand="expand(item.groupKey)" />
       <work
         v-else
         :key="item.key"

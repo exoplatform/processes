@@ -326,6 +326,25 @@ export function countRequests(workflowId, isCompleted) {
   });
 }
 
+/**
+ * Reads the task of a request, for a user who may read it in the Tasks app.
+ *
+ * @param {Number} taskId the task's id
+ * @return {Promise} the task, or an error when it cannot be read
+ */
+export function getTask(taskId) {
+  return fetch(`${eXo.env.portal.context}/${eXo.env.portal.rest}/tasks/${taskId}`, {
+    method: 'GET',
+    credentials: 'include',
+  }).then(resp => {
+    if (!resp || !resp.ok) {
+      throw new Error('Error while reading the task of a request');
+    } else {
+      return resp.json();
+    }
+  });
+}
+
 export function getWorkComments(workId) {
   return fetch(`${eXo.env.portal.context}/${eXo.env.portal.rest}/tasks/comments/${workId}`, {
     method: 'GET',

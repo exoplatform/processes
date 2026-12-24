@@ -8,12 +8,7 @@
     full-app-left-class="request-full-left grey-lighten1-background-opacity-5"
     class="ProcessesApplication"
     right>
-    <template v-if="expanded && !viewMode" #fullAppLeftTitle>
-      <div class="d-flex align-center align-self-stretch flex-grow-1 text-truncate">
-        {{ work.workFlow.title }}
-      </div>
-    </template>
-    <template v-else-if="expanded && viewMode" #fullAppLeftTitle>
+    <template v-if="expanded" #fullAppLeftTitle>
       <div class="d-flex align-center align-self-stretch flex-grow-1 text-truncate">
         {{ work.workFlow && work.workFlow.title }}
       </div>
@@ -27,23 +22,17 @@
         <v-icon v-text="$refs.work && $refs.work.expandIcon" size="20" />
       </v-btn>
     </template>
-    <template v-if="expanded && !viewMode" #fullAppLeftContent>
+    <!-- in full screen, the process's guide on the grey pane, its help open; and what is left to fill in, until it is sent -->
+    <template v-if="expanded" #fullAppLeftContent>
       <request-guide-card
         :workflow="work.workFlow"
         :avatar-url="workflowAvatarUrl"
         class="ma-4"
         expanded />
       <request-progress-checklist
+        v-if="!viewMode"
         :fill="requestFill"
         class="mx-4 mb-4" />
-    </template>
-    <!-- a sent request in full screen: the process's guide on the grey pane, its help open -->
-    <template v-else-if="expanded && viewMode" #fullAppLeftContent>
-      <request-guide-card
-        :workflow="work.workFlow"
-        :avatar-url="workflowAvatarUrl"
-        class="ma-4"
-        expanded />
     </template>
     <!-- a sent request's actions: Copy link, Open the task, Archive, Cancel request while pending -->
     <template v-if="viewMode && !viewDraft" #titleIcons>
@@ -170,7 +159,6 @@ import '../js/RequestEditorExtension.js';
 
 export default {
   mixins: [RequestDraftMixin, RequestDrawerExtrasMixin, RequestLayoutMixin, RequestDocumentsMixin, RequestCloseMixin, RequestOpenMixin, RequestViewMixin],
-
   data () {
     return {
       work: {
@@ -187,9 +175,6 @@ export default {
       maxLength: 1250,
       valid: false,
       saving: false,
-      rules: {
-        maxLength: len => v => (v || '').length <= len || this.$t('processes.work.form.description.maxLength.message', {0: len}),
-      },
       openKey: 0
     };
   },
@@ -202,26 +187,12 @@ export default {
     document.removeEventListener('open-request-attachments', this.openRequestAttachments);
   },
   computed: {
-    workDescription() {
-      return this.work && this.work.description || '';
-    },
     entityType() {
       return this.editDraft || this.viewDraft ? 'workdraft' : 'task';
-    },
-    validWorkDescription() {
-      return this.work?.description?.length > 0 && this.$utils.htmlToText(this.work.description).length <= this.maxLength;
-    },
-    emptyOrValidWorkDescription() {
-      return this.validWorkDescription || !this.work?.description?.length;
     },
     workflowParentSpace() {
       return this.work && this.work.workflow && this.work.workflow.parentSpace;
     },
-    workflowAvatarUrl() {
-      return this.work.workFlow && this.work.workFlow.illustrativeAttachment
-                                && this.work.workFlow.illustrativeAttachment.id
-                                && `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/processes/illustration/${this.work.workFlow.id}`;
-    }
   },
 };
 </script>

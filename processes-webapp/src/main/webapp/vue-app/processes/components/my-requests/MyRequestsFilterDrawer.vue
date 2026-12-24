@@ -25,70 +25,28 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
         <div class="text-header mx-4 mt-4">
           {{ $t('processes.myRequests.filter.groupBy') }}
         </div>
-        <v-radio-group
+        <filter-radio-group
           id="myRequestsGroupBy"
           v-model="groupBy"
-          class="mt-2 ms-3"
-          mandatory>
-          <v-radio
-            v-for="item in groupByItems"
-            :id="`myRequestsGroupByItem-${item.value}`"
-            :key="item.value"
-            :value="item.value"
-            class="mt-0">
-            <template #label>
-              <div class="text-body">{{ item.text }}</div>
-            </template>
-          </v-radio>
-        </v-radio-group>
+          :items="groupByItems"
+          item-id="myRequestsGroupByItem" />
         <div class="text-header mx-4 mt-4">
           {{ $t('processes.myRequests.filter.status') }}
         </div>
-        <v-radio-group
+        <filter-radio-group
           id="myRequestsStatusFilter"
           v-model="status"
-          class="mt-2 ms-3"
-          mandatory>
-          <v-radio
-            v-for="item in statusItems"
-            :id="`myRequestsStatusFilterItem-${item.value}`"
-            :key="item.value"
-            :value="item.value"
-            class="mt-0">
-            <template #label>
-              <div class="text-body">{{ item.text }}</div>
-            </template>
-          </v-radio>
-        </v-radio-group>
+          :items="statusItems"
+          item-id="myRequestsStatusFilterItem" />
         <div class="text-header mx-4 mt-2">
           {{ $t('processes.myRequests.filter.process') }}
         </div>
-        <v-radio-group
+        <filter-radio-group
           id="myRequestsProcessFilter"
           v-model="workflowId"
-          class="mt-2 ms-3"
-          mandatory>
-          <v-radio
-            :id="`myRequestsProcessFilterItem-${allValue}`"
-            :value="allValue"
-            class="mt-0">
-            <template #label>
-              <div class="text-body">{{ $t('processes.myRequests.filter.allProcesses') }}</div>
-            </template>
-          </v-radio>
-          <v-radio
-            v-for="process in processes"
-            :id="`myRequestsProcessFilterItem-${process.id}`"
-            :key="process.id"
-            :value="process.id"
-            class="mt-0">
-            <template #label>
-              <div class="text-body text-truncate">
-                {{ $t('processes.myRequests.filter.processItem', {0: process.title, 1: process.count}) }}
-              </div>
-            </template>
-          </v-radio>
-        </v-radio-group>
+          :items="processItems"
+          item-id="myRequestsProcessFilterItem"
+          truncate />
       </div>
     </template>
     <template #footer>
@@ -157,6 +115,20 @@ export default {
         {text: this.$t('processes.myRequests.filter.groupBy.none'), value: GROUP_BY_NONE},
         {text: this.$t('processes.myRequests.filter.groupBy.status'), value: GROUP_BY_STATUS},
         {text: this.$t('processes.myRequests.filter.groupBy.process'), value: GROUP_BY_PROCESS},
+      ];
+    },
+    /**
+     * Lists the processes to choose from: all of them, then each one with how many requests it holds.
+     *
+     * @returns {Array} the choices, as {text, value}
+     */
+    processItems() {
+      return [
+        {text: this.$t('processes.myRequests.filter.allProcesses'), value: this.allValue},
+        ...this.processes.map(process => ({
+          text: this.$t('processes.myRequests.filter.processItem', {0: process.title, 1: process.count}),
+          value: process.id,
+        })),
       ];
     },
   },

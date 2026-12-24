@@ -80,9 +80,10 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 <script>
 import FieldMenuWidthMixin from '../js/FieldMenuWidthMixin.js';
+import SpaceProjectsMixin from '../js/SpaceProjectsMixin.js';
 
 export default {
-  mixins: [FieldMenuWidthMixin],
+  mixins: [FieldMenuWidthMixin, SpaceProjectsMixin],
   props: {
     mode: {
       type: String,
@@ -101,22 +102,7 @@ export default {
       default: null,
     },
   },
-  data: () => ({
-    projects: [],
-    size: 0,
-    loading: false,
-    pageSize: 20,
-    maxPagesToFindStored: 5,
-    listedSpaceId: null,
-    loadSequence: 0,
-  }),
   computed: {
-    hasMore() {
-      return this.projects.length < this.size;
-    },
-    selectedProject() {
-      return this.projects.find(project => project.id === this.projectId);
-    },
     /**
      * @returns {String} the name of the project chosen, once it is listed;
      *          null otherwise
@@ -130,8 +116,6 @@ export default {
     },
   },
   watch: {
-    spaceId: 'listProjects',
-    mode: 'listProjects',
     // The host names the project with it, such as the request forms section,
     // on create and, once the stored project is listed, on edit
     selectedProjectName: {
@@ -139,69 +123,6 @@ export default {
       handler(name) {
         this.$emit('update:projectName', name);
       },
-    },
-  },
-  created() {
-    this.listProjects();
-  },
-  methods: {
-    /**
-     * Lists the projects of the managing space from the first page, once the
-     * existing-project mode is chosen; with a project already chosen, the
-     * stored one on edit, pages on until it is listed, so the field can name
-     * it.
-     *
-     * @returns {void}
-     */
-    listProjects() {
-      if (this.mode !== 'EXISTING' || !this.spaceId) {
-        return;
-      }
-      if (this.listedSpaceId === this.spaceId) {
-        return;
-      }
-      this.listedSpaceId = this.spaceId;
-      this.projects = [];
-      this.size = 0;
-      this.loadSequence++;
-      this.loadProjects(this.projectId && this.maxPagesToFindStored);
-    },
-    /**
-     * Loads the next page of eligible projects. A response to a load started
-     * before the latest listing is ignored.
-     *
-     * @param {Number} pagesToFindStored how many more pages to load while the
-     *          stored project is not listed, or a falsy value for one page; a
-     *          stored project the space's processes may not feed is never
-     *          listed, so the field shows empty and the id is still sent back
-     * @return {Promise} the load
-     */
-    loadProjects(pagesToFindStored) {
-      const sequence = this.loadSequence;
-      this.loading = true;
-      return this.$processesService.getSpaceProjects(this.spaceId, this.projects.length, this.pageSize)
-        .then(page => {
-          if (sequence !== this.loadSequence) {
-            return;
-          }
-          this.projects.push(...(page && page.projects || []));
-          this.size = page && page.size || 0;
-          if (pagesToFindStored > 1 && this.hasMore && !this.selectedProject) {
-            return this.loadProjects(pagesToFindStored - 1);
-          }
-        })
-        .catch(() => {
-          // A user who may edit the process but not list the space's projects
-          // sees the field empty: the stored project is kept and sent back
-          if (sequence === this.loadSequence) {
-            this.size = this.projects.length;
-          }
-        })
-        .finally(() => {
-          if (sequence === this.loadSequence) {
-            this.loading = false;
-          }
-        });
     },
   },
 };

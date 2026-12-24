@@ -39,22 +39,11 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
           <div class="text-header mx-4 mt-4">
             {{ $t('processes.workflow.filter.status') }}
           </div>
-          <v-radio-group
+          <filter-radio-group
             id="processesStatusFilter"
             v-model="status"
-            class="mt-2 ms-3"
-            mandatory>
-            <v-radio
-              v-for="item in statusItems"
-              :id="`processesStatusFilterItem-${item.value}`"
-              :key="item.value"
-              :value="item.value"
-              class="mt-0">
-              <template #label>
-                <div class="text-body">{{ item.text }}</div>
-              </template>
-            </v-radio>
-          </v-radio-group>
+            :items="statusItems"
+            item-id="processesStatusFilterItem" />
         </template>
         <div class="text-header mx-4 mt-4">
           {{ $t('processes.workflow.filter.category') }}

@@ -30,46 +30,21 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
       content-link-enabled
       disable-suggester
       @ready="$emit('ready')" />
-    <!-- the list holds the attachments and their events; the task drawer's cards show them -->
-    <processes-attachments
-      v-show="false"
-      ref="supportingDocuments"
-      v-model="attachmentList"
+    <request-message-files
+      ref="files"
+      :attachments.sync="attachmentList"
       :workflow-parent-space="workflowParentSpace"
-      :edit-mode="editDraft"
+      :edit-draft="editDraft"
       :entity-id="entityId"
       :entity-type="entityType"
       :hidden-ids="hiddenIds"
       :preview-workflow-id="previewWorkflowId"
-      :prepare-entity="prepareEntity"
-      class="request-documents full-width mt-1"
-      list-only />
-    <template v-if="cardsReady && cardFiles.length">
-      <div class="attachmentsPreview mt-2">
-        <a
-          class="viewAllAttachments primary--text font-weight-bold text-decoration-underline"
-          role="button"
-          tabindex="0"
-          @click="openAttachmentDrawer"
-          @keydown.enter.prevent="openAttachmentDrawer">
-          {{ $t('attachments.view.all') }} ({{ cardFiles.length }})
-        </a>
-      </div>
-      <notes-attachment-carousel
-        :files="cardFiles"
-        :space-id="workflowParentSpace && workflowParentSpace.id || null"
-        class="request-documents-cards mt-2"
-        allow-to-detach
-        @detach="detachAttachment" />
-    </template>
+      :prepare-entity="prepareEntity" />
   </div>
 </template>
 
 <script>
 export default {
-  data: () => ({
-    cardsReady: !!Vue.options.components['notes-attachment-carousel'],
-  }),
   props: {
     /** The request's message, v-model */
     value: {
@@ -142,30 +117,6 @@ export default {
       set(list) {
         this.$emit('update:attachments', list);
       }
-    },
-    /**
-     * Lists the attachments the cards show: the attached ones, but the documents to fill in. Before the
-     * request has its draft, the list shows the process's documents only, which are not the requester's to
-     * detach: no card then.
-     *
-     * @returns {Array} the attachments shown as cards
-     */
-    cardFiles() {
-      if (!this.entityId) {
-        return [];
-      }
-      const hiddenIds = (this.hiddenIds || []).map(String);
-      return (this.attachments || []).filter(attachment => attachment && attachment.id && !hiddenIds.includes(String(attachment.id)));
-    }
-  },
-  /**
-   * Loads the Documents module that registers the task drawer's cards, when the page has not loaded it yet.
-   *
-   * @returns {void}
-   */
-  created() {
-    if (!this.cardsReady) {
-      window.require(['PORTLET/documents-portlet/AttachmentApp'], () => this.cardsReady = true);
     }
   },
   methods: {
@@ -210,21 +161,21 @@ export default {
      * @returns {Boolean} true when the editor may open it for writing
      */
     isFileEditable(attachment) {
-      return !!this.$refs.supportingDocuments && this.$refs.supportingDocuments.isFileEditable(attachment);
+      return !!this.$refs.files && this.$refs.files.documents().isFileEditable(attachment);
     },
     /**
      * @param {Object} attachment a document
      * @returns {Boolean} true when it is a form to fill
      */
     isFileFillable(attachment) {
-      return !!this.$refs.supportingDocuments && this.$refs.supportingDocuments.isFileFillable(attachment);
+      return !!this.$refs.files && this.$refs.files.documents().isFileFillable(attachment);
     },
     /**
      * @param {Object} attachment a document
      * @returns {Boolean} true when the editor supports it
      */
     isFileSupported(attachment) {
-      return !!this.$refs.supportingDocuments && this.$refs.supportingDocuments.isFileSupported(attachment);
+      return !!this.$refs.files && this.$refs.files.documents().isFileSupported(attachment);
     },
     /**
      * Opens the drawer adding a document, when the list is there.
@@ -232,29 +183,8 @@ export default {
      * @returns {void}
      */
     openAddDocumentDrawer() {
-      if (this.$refs.supportingDocuments) {
-        this.$refs.supportingDocuments.openAddDocumentDrawer();
-      }
-    },
-    /**
-     * Opens the list of the attachments, where they can be added, detached or edited.
-     *
-     * @returns {void}
-     */
-    openAttachmentDrawer() {
-      if (this.$refs.supportingDocuments) {
-        this.$refs.supportingDocuments.openAttachmentDrawer();
-      }
-    },
-    /**
-     * Detaches the attachment a card names, through the list that holds them.
-     *
-     * @param {Object} attachment the attachment
-     * @returns {void}
-     */
-    detachAttachment(attachment) {
-      if (this.$refs.supportingDocuments) {
-        this.$refs.supportingDocuments.detachAttachment(attachment);
+      if (this.$refs.files) {
+        this.$refs.files.documents().openAddDocumentDrawer();
       }
     }
   }

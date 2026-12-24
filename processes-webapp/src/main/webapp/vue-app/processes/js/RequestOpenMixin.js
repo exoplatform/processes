@@ -83,11 +83,6 @@ export default {
         this.viewMode = false;
         this.editDraft = true;
         this.$root.$emit('update-url-path', 'draftDetails', `/myRequests/draftDetails/${this.work.id}`);
-        this.$root.$on('can-show-request-editor',() => {
-          window.setTimeout(() => {
-            this.$refs?.messageRow?.setFocus(true);
-          }, 200);
-        });
       } else {
         this.viewDraft = isDraft || false;
         this.editDraft = false;

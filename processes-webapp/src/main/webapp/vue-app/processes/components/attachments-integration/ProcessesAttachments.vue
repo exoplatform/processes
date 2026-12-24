@@ -73,7 +73,13 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script>
+import AttachmentsDrawerMixin from '../../js/AttachmentsDrawerMixin.js';
+import AttachmentsListMixin from '../../js/AttachmentsListMixin.js';
+import AttachmentSubscriptionsMixin from '../../js/AttachmentSubscriptionsMixin.js';
+import SupportedDocumentsMixin from '../../js/SupportedDocumentsMixin.js';
+
 export default {
+  mixins: [AttachmentsListMixin, AttachmentSubscriptionsMixin, AttachmentsDrawerMixin, SupportedDocumentsMixin],
   data () {
     return {
       attachments: this.files,
@@ -81,12 +87,6 @@ export default {
       entityTypeVal: this.entityId || !this.previewWorkflowId ? this.entityType : 'workflow',
       // True while the list shows another entity's documents, read-only (the editor's view mode), the readable ones only
       preview: !this.entityId && !!this.previewWorkflowId,
-      listRequest: 0,
-      isLoading: false,
-      subscribedDocuments: new Map(),
-      // The ids of the documents whose detach is under way, so that a second click sends no second detach
-      detaching: [],
-      supportedDocuments: null
     };
   },
   props: {
@@ -164,27 +164,6 @@ export default {
     },
   },
   computed: {
-    /**
-     * Builds the configuration Documents' drawers open with: the entity, its files, whether they are attached to
-     * it, and excludedIds, the documents to fill in, which the drawers neither list nor detach.
-     *
-     * @returns {Object} the drawers' opening configuration
-     */
-    attachmentDrawerParams() {
-      return {
-        entityType: this.entityType,
-        entityId: this.entityId,
-        defaultFolder: 'Documents',
-        sourceApp: 'processesApp',
-        attachments: JSON.parse(JSON.stringify(this.attachments)),
-        // the documents another list shows are neither listed nor detached there
-        excludedIds: this.hiddenIds,
-        spaceId: this.workflowParentSpace && this.workflowParentSpace.id,
-        attachToEntity: this.editMode,
-        openAttachmentsInEditor: true,
-        canFillAttachments: !this.editWorkflow
-      };
-    },
     attachmentsLength() {
       return this.shownAttachments.length > 0 ? `(${this.shownAttachments.length})` : '';
     },
@@ -198,7 +177,6 @@ export default {
     if (!Vue.options.components['attachment-item']) {
       window.require(['PORTLET/documents-portlet/AttachmentApp'], () => this.$forceUpdate());
     }
-    this.initEntityAttachmentsList();
     if (this.workflowParentSpace) {
       this.$spaceService.getSpaceByPrettyName(this.workflowParentSpace.prettyName)
         .then(space => {
@@ -209,249 +187,6 @@ export default {
           };
         });
     }
-    document.addEventListener('attachment-added', this.onAttachmentAdded);
-    this.$root.$on('add-new-created-form-document', this.onFormDocumentCreated);
-    document.addEventListener('attachment-removed', this.onAttachmentRemoved);
-    this.$root.$on('reset-list-attachments', this.resetList);
-    this.$root.$on('init-list-attachments', this.initList);
-    document.addEventListener('documents-supported-document-types-updated', this.refreshSupportedDocumentExtensions);
-    this.refreshSupportedDocumentExtensions();
   },
-  beforeDestroy() {
-    // A read still in flight is dropped, so that it subscribes to no document once the list is gone
-    this.listRequest++;
-    // A list re-mounted by its host (the process editor's change of layout) leaves no listener behind
-    document.removeEventListener('attachment-added', this.onAttachmentAdded);
-    this.$root.$off('add-new-created-form-document', this.onFormDocumentCreated);
-    document.removeEventListener('attachment-removed', this.onAttachmentRemoved);
-    this.$root.$off('reset-list-attachments', this.resetList);
-    this.$root.$off('init-list-attachments', this.initList);
-    document.removeEventListener('documents-supported-document-types-updated', this.refreshSupportedDocumentExtensions);
-    for (const docId of this.subscribedDocuments.keys()){
-      this.unsubscribeDocument(docId);
-    }
-  },
-  methods: {
-    /**
-     * Lists a document attached through the attachments drawer.
-     *
-     * @param {CustomEvent} event the attachment-added event
-     * @returns {void}
-     */
-    onAttachmentAdded(event) {
-      this.attachments.push(event.detail.attachment);
-      this.subscribeDocument(event.detail.attachment.id);
-      this.$root.$emit('attachments-updated',this.attachments);
-    },
-    /**
-     * Lists a document created from a form, which its creator edits.
-     *
-     * @param {Object} doc the created document
-     * @returns {void}
-     */
-    onFormDocumentCreated(doc) {
-      doc.acl.canEdit = true;
-      doc.acl.canView = true;
-      this.attachments.push(doc);
-      this.subscribeDocument(doc.id);
-      this.$root.$emit('attachments-updated', this.attachments);
-    },
-    /**
-     * Removes a detached document from the list.
-     *
-     * @param {CustomEvent} event the attachment-removed event
-     * @returns {void}
-     */
-    onAttachmentRemoved(event) {
-      const index = this.attachments.findIndex(attachment => attachment.id === event.detail.id);
-      if (index >= 0) {
-        this.attachments.splice(index, 1);
-      }
-      this.unsubscribeDocument(event.detail.id);
-      this.$root.$emit('attachments-updated', this.attachments);
-    },
-    /** @returns {void} once the list is emptied and its documents' subscriptions released */
-    resetList() {
-      // A read still in flight belongs to the former opening: it is dropped, and so is the loading it shows
-      this.listRequest++;
-      this.isLoading = false;
-      this.attachments = [];
-      // The list stays mounted between the host's openings, which subscribe their own documents
-      [...this.subscribedDocuments.keys()].forEach(docId => this.unsubscribeDocument(docId));
-    },
-    /**
-     * Lists the documents of the entity an opening names.
-     *
-     * @param {Object} event {entityId, entityType, preview}
-     * @returns {void}
-     */
-    initList(event) {
-      this.entityIdVal = event.entityId;
-      this.entityTypeVal = event.entityType;
-      this.preview = !!event.preview;
-      this.initEntityAttachmentsList();
-    },
-    isFileEditable(attachment) {
-      const type = attachment && attachment.mimetype || '';
-      return this.supportedDocuments && this.supportedDocuments.filter(doc => doc.edit && doc.mimeType === type
-                                                                                && !attachment.cloudDriveFile).length > 0;
-    },
-    /**
-     * @param {Object} attachment a listed document
-     * @returns {Boolean} true when the editor supports the document's type, so it opens there in view mode: the
-     *          test attachment-item makes before leaving a document out of its preview
-     */
-    isFileSupported(attachment) {
-      const type = attachment && attachment.mimetype || '';
-      return !!this.supportedDocuments && this.supportedDocuments.some(doc => doc.mimeType === type);
-    },
-    isFileFillable(attachment) {
-      const type = attachment && attachment.mimetype || '';
-      return !this.editWorkflow && type === 'application/pdf';
-    },
-    refreshSupportedDocumentExtensions () {
-      this.supportedDocuments = extensionRegistry.loadExtensions('documents', 'supported-document-types');
-    },
-    /**
-     * Releases a document's subscription. It leaves the map at once, so that
-     * a later subscription to the same document, made before this release is
-     * confirmed, is never the one the confirmation removes.
-     *
-     * @param {Number} docId the document
-     * @returns {void}
-     */
-    unsubscribeDocument(docId) {
-      const subscription = this.subscribedDocuments.get(docId);
-      if (!subscription) {
-        return;
-      }
-      this.subscribedDocuments.delete(docId);
-      cCometd.unsubscribe(subscription, {});
-    },
-    /**
-     * Follows a document's changes in the editor. Its confirmation keeps the
-     * subscription, or releases it at once when the list is gone, the
-     * document was detached, or another subscription to it is held, since
-     * nothing else would release it then.
-     *
-     * @param {Number} docId the document
-     * @returns {void}
-     */
-    subscribeDocument(docId) {
-      const cometdContext = eXo.env.portal.cometdContext;
-      const self = this;
-      const subscription = cCometd.subscribe(`/eXo/Application/Onlyoffice/editor/${docId}`, function (message) {
-        if (message.data && message.data.type === 'DOCUMENT_CHANGED') {
-          self.$root.$emit('attachment-content-updated', docId);
-        }
-      }, cometdContext, function (subscribeReply) {
-        if (!subscribeReply.successful) {
-          return;
-        }
-        if (self._isDestroyed || self.subscribedDocuments.has(docId)
-            || !self.attachments.some(attachment => attachment.id === docId)) {
-          // Confirmed once the list was gone (its host re-mounted it), once the document was detached, or while
-          // another subscription to it is held: released at once, as nothing else would release it
-          cCometd.unsubscribe(subscription, {});
-        } else {
-          self.subscribedDocuments.set(docId, subscription);
-        }
-      });
-    },
-    /**
-     * Detaches a document: from the entity first when the list attaches its documents to it (a draft), as
-     * the Documents drawer does, then from the list, through the attachment-removed event every list of the
-     * page follows.
-     *
-     * @param {Object} attachment the document
-     * @returns {Promise} settled once the document is detached, or its failure shown
-     */
-    detachAttachment(attachment) {
-      if (!attachment || !attachment.id || this.detaching.includes(attachment.id)) {
-        return Promise.resolve();
-      }
-      this.detaching.push(attachment.id);
-      const detached = this.editMode && this.entityId
-        ? this.$processesAttachmentService.removeEntityAttachment(this.entityType, this.entityId, attachment.id)
-        : Promise.resolve();
-      return detached
-        .then(() => document.dispatchEvent(new CustomEvent('attachment-removed', {detail: attachment})))
-        .catch(() => this.$root.$emit('show-alert', {type: 'error', message: this.$t('processes.work.attachment.detach.error')}))
-        .finally(() => this.detaching.splice(this.detaching.indexOf(attachment.id), 1));
-    },
-    /**
-     * Opens the drawer that adds a document to the entity, once it exists.
-     *
-     * @returns {void}
-     */
-    openAddDocumentDrawer() {
-      this.withEntity(() => document.dispatchEvent(new CustomEvent('open-attachments-app-drawer', {detail: this.attachmentDrawerParams})));
-    },
-    /**
-     * Opens the list of the entity's documents, or the drawer that adds one
-     * when it has none. The choice waits for the entity, whose creation may
-     * give it documents.
-     *
-     * @returns {void}
-     */
-    openAttachmentDrawer() {
-      this.withEntity(() => document.dispatchEvent(new CustomEvent(this.attachments.length === 0 ? 'open-attachments-app-drawer'
-        : 'open-attachments-list-drawer', {detail: this.attachmentDrawerParams})));
-    },
-    /**
-     * Runs an action once the attachments have an entity: at once when there
-     * is one or nothing prepares it, else after prepareEntity resolved, the
-     * new entity reached the props and its documents were listed.
-     *
-     * @param {Function} action the action
-     * @returns {void}
-     */
-    withEntity(action) {
-      if (this.entityId || !this.prepareEntity) {
-        action();
-        return;
-      }
-      this.prepareEntity()
-        .then(() => this.$nextTick())
-        .then(() => this.attachmentsLoaded && this.attachmentsLoaded.catch(() => null))
-        .then(action)
-        .catch(() => {
-          // The preparation was refused, and its caller shows why
-        });
-    },
-    /**
-     * Lists the entity's documents. Only the latest read is applied, with the
-     * preview state it was asked with: a preview keeps the readable documents
-     * only and follows no editor change, since they are another entity's.
-     * attachmentsLoaded settles once the list is applied, which withEntity
-     * waits for.
-     *
-     * @returns {void}
-     */
-    initEntityAttachmentsList() {
-      if (this.entityTypeVal && this.entityIdVal) {
-        this.isLoading = true;
-        // Only the latest read is applied, with the preview state it was asked with
-        const request = ++this.listRequest;
-        const preview = this.preview;
-        // Not reactive: settled once the documents are listed, which withEntity waits for
-        this.attachmentsLoaded = this.$processesAttachmentService.getEntityAttachments(this.entityTypeVal, this.entityIdVal).then(attachments => {
-          if (request !== this.listRequest) {
-            return;
-          }
-          if (preview) {
-            attachments = attachments.filter(attachment => attachment.acl && attachment.acl.canAccess);
-          }
-          attachments.forEach(attachment => attachment.name = attachment.title);
-          // Listed first: a subscription's confirmation releases a document the list does not hold
-          this.attachments = attachments;
-          if (!preview) {
-            attachments.forEach(attachment => this.subscribeDocument(attachment.id));
-          }
-          this.isLoading = false;
-        });
-      }
-    },
-  }
 };
 </script>
