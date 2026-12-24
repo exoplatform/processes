@@ -65,11 +65,20 @@ public class ProcessesSkillsTest {
   private static final int          MAX_DESCRIPTION  = 1024;
 
   /**
-   * The SHA-256 of the my-requests body as reviewed (EXO-95692): a change to
-   * any of its sentences fails this test until the rules above and this
+   * The SHA-256 of the my-requests body as reviewed (EXO-95692, EXO-98250): a
+   * change to any of its sentences fails this test until the rules above and this
    * digest are updated together.
    */
-  private static final String       MY_REQUESTS_BODY = "7455d2b480b08bd8033912d9fce50213f38342c406f1720b3dc7c15f5a290358";
+  private static final String       MY_REQUESTS_BODY = "3652632adbeb7910b0494f112eba356fe868377be4790b3d3f4edfb21013b971";
+
+  /**
+   * The SHA-256 of what the assistant compares my-requests with a question
+   * by: its name's words, its description and its examples. The questions of
+   * the ai add-on's test file skill-selection/eva-alerts-to-decide.json were
+   * measured on this text (EXO-98250): whoever updates this digest measures
+   * them again and updates that file, which no build checks against this one.
+   */
+  private static final String       MY_REQUESTS_TEXT = "cb6e285974a4a20f16e25c99943dd0c24a5bc840653803696a93c54cbb2ef0b4";
 
   /**
    * The English chat bundle, in the webapp module, where the assistant reads
@@ -228,6 +237,40 @@ public class ProcessesSkillsTest {
   public void myRequestsBodyIsTheReviewedOne() throws Exception {
     byte[] hash = MessageDigest.getInstance("SHA-256").digest(body(skill("my-requests")).getBytes(StandardCharsets.UTF_8));
     assertEquals(MY_REQUESTS_BODY, HexFormat.of().formatHex(hash));
+  }
+
+  /**
+   * my-requests leaves what the user's digital workers, scheduled agents and
+   * email filters left in EVA › Alerts to the assistant's own tool
+   * (EXO-98250), since the assistant may apply it to such a question too.
+   * Mutation: the rule dropped, or its tool changed, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsLeavesEvaAlertsToTheAssistant() throws Exception {
+    String body = body(skill("my-requests"));
+    assertTrue(body, body.contains("What the user's digital workers, scheduled agents or email filters left for the user's decision"));
+    assertTrue(body, body.contains("the calls kept for later from a chat, what waits in EVA's alerts, or a follow-up on requests already listed from there"));
+    assertTrue(body, body.contains("none of this skill's rules applies to them"));
+    assertTrue(body, body.contains("Never call get_pending_approvals or get_my_requests for them: call get_my_waiting_requests, loading it first"));
+    assertTrue(body, body.contains("or, outside such a follow-up, when the question names nobody (« what requests wait for my approval? »), are not the user's requests"));
+  }
+
+  /**
+   * The text my-requests is matched by is the measured one (EXO-98250), and
+   * short enough for the assistant to read it whole. Mutation: a word of the
+   * description or of the examples changed, and this test fails.
+   *
+   * @throws Exception never
+   */
+  @Test
+  public void myRequestsIsMatchedByTheMeasuredText() throws Exception {
+    Map<String, String> frontmatter = frontmatter(skill("my-requests"));
+    String text = "my requests: " + frontmatter.get("description") + " " + frontmatter.get("exo-examples");
+    assertTrue(text, text.length() <= 1000);
+    byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+    assertEquals(MY_REQUESTS_TEXT, HexFormat.of().formatHex(hash));
   }
 
   /**
