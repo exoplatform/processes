@@ -23,12 +23,11 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
       {{ label }}
     </v-chip>
     <v-tooltip v-if="isArchived" bottom>
-      <template #activator="{ on, attrs }">
+      <template #activator="{ on }">
         <v-icon
           :aria-label="$t('processes.myRequests.archived')"
           class="my-request-archived-icon icon-default-color ms-1"
           size="16"
-          v-bind="attrs"
           v-on="on">
           mdi-archive-outline
         </v-icon>
