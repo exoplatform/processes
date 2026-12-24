@@ -19,7 +19,6 @@ package org.exoplatform.processes.upgrade;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -56,6 +55,8 @@ import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
@@ -163,19 +164,120 @@ class ProcessesRequestUpgradePluginTest {
   }
 
   /**
-   * A failure to record a request is thrown, so the upgrade is not recorded as
-   * done. Mutation: catch it per task and this test fails.
+   * A task that can't be recorded, or whose creator can't be read, is left, and
+   * every other one is recorded: the upgrade ends normally. Mutation: throw the
+   * failure of either, or give up the page when its write fails, and this test
+   * fails.
    *
    * @throws Exception never, the mocks throw only where stubbed
    */
   @Test
-  void aFailureToRecordARequestFailsTheUpgrade() throws Exception {
+  void aTaskThatFailsStopsNoOther() throws Exception {
     when(workFlowDAO.findAll()).thenReturn(List.of(process(1L, 10L, 5L)));
-    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(task(7L, "mary")));
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(task(6L, "broken"),
+                                                                                             task(7L, "mary"),
+                                                                                             task(8L, "mary"),
+                                                                                             task(9L, "mary"),
+                                                                                             task(10L, "odd")));
+    when(identityManager.getOrCreateUserIdentity("odd")).thenReturn(identity("odd"));
+    when(identityManager.getOrCreateUserIdentity("broken")).thenThrow(new IllegalStateException("directory"));
     when(requestDAO.findWorkFlowIdsByTaskIds(any())).thenReturn(Map.of());
-    doThrow(new IllegalStateException("database down")).when(requestDAO).createAll(any());
+    doThrow(new IllegalStateException("page")).when(requestDAO).createAll(any());
+    List<Long> recorded = new ArrayList<>();
+    when(requestDAO.create(any(RequestEntity.class))).thenAnswer(invocation -> {
+      RequestEntity request = invocation.getArgument(0);
+      if (request.getTaskId() == 8L) {
+        throw new IllegalStateException("row");
+      }
+      recorded.add(request.getTaskId());
+      return request;
+    });
 
-    assertThrows(IllegalStateException.class, () -> plugin.processUpgrade("7.2.0", "7.3.0"));
+    plugin.processUpgrade("7.2.0", "7.3.0");
+
+    assertEquals(List.of(7L, 9L), recorded);
+    // After the two creators, the page and the row that failed, then at the end of the page
+    verify(entityManager, times(5)).clear();
+  }
+
+  /**
+   * A project whose tasks can't be read stops neither the next ones nor the
+   * upgrade, which ends normally and never runs again, so that a task added
+   * later by a user is not taken for a request. Mutation: throw the failure and
+   * this test fails.
+   *
+   * @throws Exception never, the mocks throw only where stubbed
+   */
+  @Test
+  void aProjectThatCannotBeReadStopsNoOther() throws Exception {
+    when(workFlowDAO.findAll()).thenReturn(List.of(process(1L, 10L, 5L), process(2L, 20L, 5L)));
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenThrow(new IllegalStateException("database down"))
+                                                                         .thenThrow(new IllegalStateException("database down"))
+                                                                         .thenReturn(List.of(task(7L, "mary")));
+    when(requestDAO.findWorkFlowIdsByTaskIds(any())).thenReturn(Map.of());
+
+    plugin.processUpgrade("7.2.0", "7.3.0");
+
+    verify(requestDAO).createAll(List.of(new RequestEntity(7L, 2L, 31L)));
+  }
+
+  /**
+   * A page that can't be read is read a second time, its tasks and their
+   * records alike, and the project goes on. Mutation: read either once only, and
+   * this test fails.
+   *
+   * @throws Exception never, the mocks throw only where stubbed
+   */
+  @Test
+  void aPageReadThatFailsOnceIsReadAgain() throws Exception {
+    when(workFlowDAO.findAll()).thenReturn(List.of(process(1L, 10L, 5L)));
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenThrow(new IllegalStateException("connection lost"))
+                                                                         .thenReturn(List.of(task(7L, "mary")));
+    when(requestDAO.findWorkFlowIdsByTaskIds(any())).thenThrow(new IllegalStateException("connection lost")).thenReturn(Map.of());
+
+    plugin.processUpgrade("7.2.0", "7.3.0");
+
+    verify(requestDAO).createAll(List.of(new RequestEntity(7L, 1L, 31L)));
+  }
+
+  /**
+   * A process whose space can't be written does not stop the next ones, each
+   * read again after the failure. Mutation: throw the failure, and this test
+   * fails.
+   */
+  @Test
+  void aProcessWhoseSpaceFailsStopsNoOther() {
+    Space hr = new Space();
+    hr.setId("8");
+    when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(hr);
+    WorkFlowEntity first = process(1L, 0L, null);
+    WorkFlowEntity second = process(2L, 0L, null);
+    List.of(first, second).forEach(workFlow -> workFlow.setParticipator(new HashSet<>(List.of("manager:/spaces/hr"))));
+    processes(first, second);
+    doThrow(new IllegalStateException("row")).when(workFlowDAO).update(first);
+
+    plugin.processUpgrade("7.2.0", "7.3.0");
+
+    verify(workFlowDAO).update(second);
+    verify(entityManager).clear();
+  }
+
+  /**
+   * The upgrade runs as the system. Mutation: run it without the system's
+   * identity and this test fails.
+   */
+  @Test
+  void theUpgradeRunsAsTheSystem() {
+    List<String> users = new ArrayList<>();
+    when(workFlowDAO.findAll()).thenAnswer(invocation -> {
+      users.add(ConversationState.getCurrent().getIdentity().getUserId());
+      return List.of();
+    });
+
+    plugin.processUpgrade("7.2.0", "7.3.0");
+
+    assertEquals(List.of(IdentityConstants.SYSTEM), users);
+    assertNull(ConversationState.getCurrent());
   }
 
   /**
@@ -195,7 +297,7 @@ class ProcessesRequestUpgradePluginTest {
     withSpace.setParticipator(new HashSet<>(List.of("manager:/spaces/hr")));
     WorkFlowEntity orphan = process(3L, 0L, null);
     orphan.setParticipator(new HashSet<>(List.of("manager:/spaces/gone")));
-    when(workFlowDAO.findAll()).thenReturn(List.of(legacy, withSpace, orphan));
+    processes(legacy, withSpace, orphan);
 
     plugin.processUpgrade("7.2.0", "7.3.0");
 
@@ -229,13 +331,20 @@ class ProcessesRequestUpgradePluginTest {
                                                             Set.of("member:/spaces/hr", "member:/spaces/sales")));
     WorkFlowEntity attached = process(1L, 30L, null);
     WorkFlowEntity shared = process(2L, 31L, null);
-    when(workFlowDAO.findAll()).thenReturn(List.of(attached, shared));
+    processes(attached, shared);
     when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of());
 
     plugin.processUpgrade("7.2.0", "7.3.0");
 
     assertEquals(Long.valueOf(8L), attached.getSpaceId());
     assertNull(shared.getSpaceId());
+  }
+
+  private void processes(WorkFlowEntity... workFlows) {
+    when(workFlowDAO.findAll()).thenReturn(List.of(workFlows));
+    for (WorkFlowEntity workFlow : workFlows) {
+      lenient().when(workFlowDAO.find(workFlow.getId())).thenReturn(workFlow);
+    }
   }
 
   private static ProjectDto project(long id, Set<String> managers, Set<String> participators) {
