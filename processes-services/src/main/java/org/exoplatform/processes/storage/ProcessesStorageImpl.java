@@ -37,6 +37,8 @@ import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
+import org.exoplatform.processes.model.EligibleProjects;
+import org.exoplatform.processes.model.EligibleProject;
 import org.exoplatform.processes.model.CreatorIdentityEntity;
 import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.processes.model.IllustrativeAttachment;
@@ -58,9 +60,11 @@ import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.task.dao.OrderBy;
+import org.exoplatform.task.dao.ProjectQuery;
 import org.exoplatform.task.dao.TaskQuery;
 import org.exoplatform.task.dao.condition.Conditions;
 import org.exoplatform.task.domain.Priority;
+import org.exoplatform.task.domain.Project;
 import org.exoplatform.task.dto.CommentsSummaryDto;
 import org.exoplatform.task.dto.LabelDto;
 import org.exoplatform.task.dto.ProjectDto;
@@ -79,8 +83,12 @@ import java.util.Collections;
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import org.exoplatform.task.dao.condition.PredicateCondition;
 import org.exoplatform.task.domain.Task;
 import org.exoplatform.processes.model.WorkDraftRef;
@@ -335,6 +343,79 @@ public class ProcessesStorageImpl implements ProcessesStorage {
                              Expression<Long> taskId,
                              Collection<Long> workFlowIds) {
     return RequestDAO.requestOf(cb, query, taskId, workFlowIds);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  @ContainerTransactional(atomic = true)
+  public int archiveFinishedRequests(long creatorId) {
+    return requestDAO.archiveFinished(creatorId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<Long, Long> countOpenRequests(Collection<Long> workFlowIds) {
+    return requestDAO.countOpenByWorkFlowIds(workFlowIds);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public EligibleProjects findProjectsAttachedToSpace(String spaceGroupId, long spaceId, int offset, int limit) {
+    ProjectQuery query = attachedToSpaceQuery(spaceGroupId);
+    query.setOrderBy(List.of(new OrderBy("name", true), new OrderBy("id", true)));
+    // Task reads a length of 0 or less as every project from the first one
+    List<ProjectDto> page = projectService.findProjects(query, offset, limit == 0 ? Integer.MAX_VALUE : limit);
+    Map<Long, List<ProcessReference>> processes = findProcessesOfProjects(page.stream().map(ProjectDto::getId).toList(), spaceId);
+    List<EligibleProject> projects = page.stream()
+                                         .map(project -> new EligibleProject(project.getId(),
+                                                                             project.getName(),
+                                                                             processes.getOrDefault(project.getId(),
+                                                                                                    Collections.emptyList())))
+                                         .toList();
+    return new EligibleProjects(projects, projectService.countProjects(attachedToSpaceQuery(spaceGroupId)));
+  }
+
+  private static ProjectQuery attachedToSpaceQuery(String spaceGroupId) {
+    ProjectQuery query = new ProjectQuery();
+    query.add(new PredicateCondition<Project>((cb, criteria, root) -> attachedToSpace(cb, criteria, root, spaceGroupId)));
+    return query;
+  }
+
+  /**
+   * The rule of {@code ProcessesServiceImpl#isAttachedToSpace} on a project
+   * query. An entry that names a group holds a slash, a user's does not. An
+   * engine that ignores case, as MySQL does, may list a project whose entry is
+   * written in another case, which the save then refuses.
+   *
+   * @param cb the criteria builder of the query
+   * @param query the query, to create the subqueries from
+   * @param project the project of the query
+   * @param spaceGroupId the space's group id
+   * @return the restriction
+   */
+  static Predicate attachedToSpace(CriteriaBuilder cb, CriteriaQuery<?> query, Root<Project> project, String spaceGroupId) {
+    String manager = ProcessesUtils.MANAGER_MEMBERSHIP_TYPE + ":" + spaceGroupId;
+    String member = ProcessesUtils.MEMBER_MEMBERSHIP_TYPE + ":" + spaceGroupId;
+    return cb.and(cb.isMember(manager, project.<Set<String>> get("manager")),
+                  cb.not(cb.exists(otherGroupEntries(cb, query, project, "manager", manager, member))),
+                  cb.not(cb.exists(otherGroupEntries(cb, query, project, "participator", manager, member))));
+  }
+
+  private static Subquery<String> otherGroupEntries(CriteriaBuilder cb,
+                                                    CriteriaQuery<?> query,
+                                                    Root<Project> project,
+                                                    String field,
+                                                    String manager,
+                                                    String member) {
+    Subquery<String> entries = query.subquery(String.class);
+    Join<Project, String> entry = entries.correlate(project).joinSet(field);
+    return entries.select(entry).where(cb.like(entry, "%/%"), cb.not(entry.in(manager, member)));
   }
 
   /**

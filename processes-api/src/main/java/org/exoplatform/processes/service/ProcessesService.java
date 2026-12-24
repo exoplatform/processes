@@ -210,17 +210,25 @@ public interface ProcessesService {
   int countWorks(long userIdentityId, WorkFilter workFilter) throws Exception;
 
   /**
-   * Archives every request the user created that is not archived yet and is
-   * finished: decided or cancelled, its task completed, whatever its column.
-   * Each request is archived through {@link #archiveWork(long, boolean, long)}
-   * as that user; one refused, gone or no longer finished at its turn is
-   * skipped.
+   * Archives every request of a user that is finished, decided or cancelled,
+   * and not archived yet, in one statement whatever their number; their tasks
+   * are not touched
    *
-   * @param userIdentityId the creator's identity id
+   * @param userIdentityId the user's identity id
    * @return how many requests were archived
-   * @throws Exception when the requests cannot be listed
+   * @throws IllegalAccessException when the user isn't an active user
    */
-  int archiveFinishedWorks(long userIdentityId) throws Exception;
+  int archiveFinishedWorks(long userIdentityId) throws IllegalAccessException;
+
+  /**
+   * Counts the open requests of the processes of a page, in one query, for
+   * those that show it to the user they were read for
+   * ({@link WorkFlow#isCanShowPending()})
+   *
+   * @param workFlows the processes, read for the user
+   * @return the count of each process that shows it, by process id
+   */
+  Map<Long, Long> countOpenRequests(List<WorkFlow> workFlows);
 
   /**
    * Reads the first process feeding a task project.

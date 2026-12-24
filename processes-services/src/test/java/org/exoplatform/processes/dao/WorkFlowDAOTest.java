@@ -17,6 +17,7 @@
 package org.exoplatform.processes.dao;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mockStatic;
 
 import java.util.Date;
@@ -198,6 +199,22 @@ public class WorkFlowDAOTest {
 
     assertEquals(Set.of(disabledHrProcess), findWorkFlows(textFilter, memberships));
     assertEquals(Set.of(hrProcess), findWorkFlows(enabledFilter, memberships));
+  }
+
+  /**
+   * The pages of the list follow each other, the oldest process first, so that
+   * « load more » neither repeats nor skips one. Mutation: drop the order, or
+   * turn it round, and this test fails.
+   */
+  @Test
+  public void theListIsPagedInAStableOrder() {
+    ProcessesFilter filter = new ProcessesFilter();
+    List<Long> all = workFlowDAO.findWorkFlows(filter, null, 0, 0).stream().map(WorkFlowEntity::getId).toList();
+    assertTrue(all.size() > 2);
+    assertEquals(all.stream().sorted().toList(), all);
+    for (int offset = 0; offset < all.size(); offset++) {
+      assertEquals(all.get(offset), workFlowDAO.findWorkFlows(filter, null, offset, 1).get(0).getId());
+    }
   }
 
   /**

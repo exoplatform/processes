@@ -161,6 +161,8 @@ class ProcessesStorageRequestStateTest {
                                                             ProcessesStorageImpl.class.getMethod("updateWorkCompleted",
                                                                                                  Long.class,
                                                                                                  boolean.class),
+                                                            ProcessesStorageImpl.class.getMethod("archiveFinishedRequests",
+                                                                                                 long.class),
                                                             ProcessesStorageImpl.class.getMethod("updateRequest",
                                                                                                  Work.class,
                                                                                                  boolean.class),

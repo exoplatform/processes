@@ -2,6 +2,7 @@ package org.exoplatform.processes.rest;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
@@ -18,6 +19,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -114,6 +116,39 @@ public class ProcessesRestTest {
     CONVERSATION_STATE.when(() -> ConversationState.getCurrent()).thenReturn(conversationState);
     CONVERSATION_STATE.when(() -> ConversationState.getCurrent().getIdentity()).thenReturn(identity);
 
+  }
+
+  /**
+   * The list carries the open requests' count of each process that shows it,
+   * read once for the page, when it is asked for only. Mutation: drop the
+   * count, or read it unasked, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void theListCarriesTheOpenRequestsCountsWhenAsked() throws Exception {
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    List<WorkFlow> workFlows = List.of(new WorkFlow(), new WorkFlow(), new WorkFlow());
+    when(processesService.getWorkFlows(any(ProcessesFilter.class), anyInt(), anyInt(), anyLong())).thenReturn(workFlows);
+    ENTITY_BUILDER.when(() -> EntityBuilder.toRestEntities(any(), any(), any())).thenAnswer(invocation -> {
+      List<WorkFlowEntity> entities = new ArrayList<>();
+      for (long id = 1; id <= 3; id++) {
+        WorkFlowEntity entity = new WorkFlowEntity();
+        entity.setId(id);
+        entities.add(entity);
+      }
+      return entities;
+    });
+    when(processesService.countOpenRequests(workFlows)).thenReturn(Map.of(1L, 4L, 2L, 0L));
+
+    Response counted = processesRest.getWorkFlows(1L, null, null, null, null, "requestsCount", 0, 10);
+    List<Long> counts = new ArrayList<>();
+    ((List<?>) counted.getEntity()).forEach(entity -> counts.add(((WorkFlowEntity) entity).getOpenRequestsCount()));
+    assertEquals(Arrays.asList(4L, 0L, null), counts);
+
+    Response plain = processesRest.getWorkFlows(1L, null, null, null, null, null, 0, 10);
+    ((List<?>) plain.getEntity()).forEach(entity -> assertNull(((WorkFlowEntity) entity).getOpenRequestsCount()));
+    verify(processesService, times(1)).countOpenRequests(any());
   }
 
   @Test
@@ -372,6 +407,7 @@ public class ProcessesRestTest {
                                                         null,
                                                         null,
                                                         null,
+                                                         null,
                                                          null);
   }
 

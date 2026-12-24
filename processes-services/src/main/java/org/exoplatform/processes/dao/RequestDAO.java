@@ -18,6 +18,7 @@ package org.exoplatform.processes.dao;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,8 @@ import java.util.Map;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.CriteriaUpdate;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.From;
 import jakarta.persistence.criteria.Join;
@@ -35,6 +38,7 @@ import jakarta.persistence.criteria.Subquery;
 
 import org.exoplatform.commons.persistence.impl.GenericDAOJPAImpl;
 import org.exoplatform.processes.entity.RequestEntity;
+import org.exoplatform.task.domain.Task;
 
 /**
  * Stores the request records, keyed by the id of the request's task.
@@ -157,6 +161,67 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
                              .stream()
                              .findFirst()
                              .orElse(null);
+  }
+
+  /**
+   * Archives, in one statement, the requests of a requester that are finished,
+   * their task completed whatever its column, and not archived yet. A request
+   * whose task is reopened while the statement runs may be archived open.
+   *
+   * @param creatorId the requester's identity id
+   * @return how many requests were archived
+   */
+  public int archiveFinished(long creatorId) {
+    CriteriaBuilder cb = getEntityManager().getCriteriaBuilder();
+    CriteriaUpdate<RequestEntity> update = cb.createCriteriaUpdate(RequestEntity.class);
+    Root<RequestEntity> request = update.from(RequestEntity.class);
+    Expression<Boolean> archived = request.<Boolean> get("archived");
+    update.set(request.<Boolean> get("archived"), Boolean.TRUE)
+          .where(cb.equal(request.<Long> get("creatorId"), creatorId),
+                 cb.or(cb.isNull(archived), cb.isFalse(archived)),
+                 taskCompleted(cb, update, request.<Long> get("taskId"), true));
+    // A bulk update does not refresh the records already read
+    getEntityManager().flush();
+    int count = getEntityManager().createQuery(update).executeUpdate();
+    getEntityManager().clear();
+    return count;
+  }
+
+  /**
+   * Counts the open requests of several processes, their task not completed
+   * whatever its column or its project, in one query.
+   *
+   * @param workFlowIds the process ids
+   * @return the count of each process that has any, by process id
+   */
+  public Map<Long, Long> countOpenByWorkFlowIds(Collection<Long> workFlowIds) {
+    if (workFlowIds == null || workFlowIds.isEmpty()) {
+      return Collections.emptyMap();
+    }
+    CriteriaBuilder cb = getEntityManager().getCriteriaBuilder();
+    CriteriaQuery<Object[]> query = cb.createQuery(Object[].class);
+    Root<RequestEntity> request = query.from(RequestEntity.class);
+    Expression<Long> workFlowId = request.<Long> get("workFlowId");
+    query.multiselect(workFlowId, cb.count(request))
+         .where(workFlowId.in(workFlowIds), taskCompleted(cb, query, request.<Long> get("taskId"), false))
+         .groupBy(workFlowId);
+    Map<Long, Long> counts = new HashMap<>();
+    getEntityManager().createQuery(query).getResultList().forEach(row -> counts.put((Long) row[0], (Long) row[1]));
+    return counts;
+  }
+
+  /**
+   * Restricts request records to those whose task exists and is completed, or
+   * is open.
+   */
+  private static Predicate taskCompleted(CriteriaBuilder cb,
+                                         CommonAbstractCriteria query,
+                                         Expression<Long> taskId,
+                                         boolean completed) {
+    Subquery<Long> tasks = query.subquery(Long.class);
+    Root<Task> task = tasks.from(Task.class);
+    tasks.select(task.<Long> get("id")).where(cb.equal(task.<Long> get("id"), taskId), cb.equal(task.get("completed"), completed));
+    return cb.exists(tasks);
   }
 
   /**

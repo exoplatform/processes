@@ -26,7 +26,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.junit.Assert.assertNull;
@@ -61,7 +60,6 @@ import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.constant.ProjectMode;
 import org.exoplatform.processes.model.EligibleProject;
 import org.exoplatform.processes.model.EligibleProjects;
-import org.exoplatform.processes.model.ProcessReference;
 import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.processes.storage.ProcessesStorage;
 import org.exoplatform.services.security.MembershipEntry;
@@ -70,7 +68,6 @@ import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvide
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
-import org.exoplatform.task.dao.OrderBy;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.dto.StatusDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
@@ -183,12 +180,6 @@ public class ProcessesServiceProjectChoiceTest {
     ProjectDto tasksApp = project(TASKS_APP_ID, "Tasks app project", Set.of("john"), Set.of(SPACE_MEMBER));
     ProjectDto conflict = project(OWN_COLUMNS_ID, "Own columns", Set.of(SPACE_MANAGER), Set.of(SPACE_MEMBER));
     ProjectDto otherGroup = project(OTHER_GROUP_ID, "Other group", Set.of(SPACE_MANAGER), Set.of(SPACE_MEMBER, "member:/spaces/it"));
-    when(projectService.findProjects(eq(Arrays.asList(SPACE_MANAGER, SPACE_MEMBER)), isNull(), any(OrderBy.class), eq(0), eq(0)))
-                                                                                                                         .thenReturn(List.of(attached2,
-                                                                                                                                             attached,
-                                                                                                                                             tasksApp,
-                                                                                                                                             conflict,
-                                                                                                                                             otherGroup));
     for (ProjectDto project : List.of(attached, attached2, tasksApp, conflict, otherGroup)) {
       when(projectService.getProject(project.getId())).thenReturn(project);
     }
@@ -222,45 +213,20 @@ public class ProcessesServiceProjectChoiceTest {
   }
 
   /**
-   * A space manager lists the projects attached to the space, whatever their
-   * columns, in the order Task returns them, each with the processes of that
-   * space feeding it. Mutation: drop the attachment filter and the listing
-   * holds an extra project; filter on the columns again and the project with
-   * its own columns is left out.
+   * A space manager lists a page of the projects attached to the space, as the
+   * storage pages them; a negative page is refused. Mutation: drop the page or
+   * its check and this test fails.
    *
    * @throws Exception on an unexpected refusal
    */
   @Test
-  public void aSpaceManagerListsTheEligibleProjectsWithTheirProcesses() throws Exception {
-    when(processesStorage.findProcessesOfProjects(List.of(ATTACHED_2_ID, ATTACHED_ID, OWN_COLUMNS_ID), 3L))
-                                                                                         .thenReturn(Map.of(ATTACHED_ID,
-                                                                                                            List.of(new ProcessReference(7L,
-                                                                                                                                         "Expense report"))));
+  public void aSpaceManagerListsTheEligibleProjectsPageByPage() throws Exception {
+    EligibleProjects page = new EligibleProjects(List.of(new EligibleProject(ATTACHED_ID, "B project", List.of())), 3);
+    when(processesStorage.findProjectsAttachedToSpace(SPACE_GROUP, 3L, 1, 1)).thenReturn(page);
 
-    EligibleProjects projects = processesService.listEligibleProjects(SPACE_ID, 0, 0, SPACE_MANAGER_ID);
-
-    assertEquals(3, projects.getSize());
-    assertEquals(List.of(ATTACHED_2_ID, ATTACHED_ID, OWN_COLUMNS_ID),
-                 projects.getProjects().stream().map(EligibleProject::getId).toList());
-    assertEquals(List.of(), projects.getProjects().get(0).getWorkflows());
-    assertEquals(List.of(new ProcessReference(7L, "Expense report")), projects.getProjects().get(1).getWorkflows());
-  }
-
-  /**
-   * A page is cut after the eligibility filter, so it is never short while
-   * eligible projects remain, and the size counts every eligible project.
-   *
-   * @throws Exception on an unexpected refusal
-   */
-  @Test
-  public void aPageIsCutAfterTheFilter() throws Exception {
-    EligibleProjects page = processesService.listEligibleProjects(SPACE_ID, 1, 1, ADMIN_ID);
-
-    assertEquals(3, page.getSize());
-    assertEquals(List.of(ATTACHED_ID), page.getProjects().stream().map(EligibleProject::getId).toList());
-    assertEquals(List.of(), processesService.listEligibleProjects(SPACE_ID, 5, 1, ADMIN_ID).getProjects());
-    assertEquals(List.of(OWN_COLUMNS_ID),
-                 processesService.listEligibleProjects(SPACE_ID, 2, 1, ADMIN_ID).getProjects().stream().map(EligibleProject::getId).toList());
+    assertEquals(page, processesService.listEligibleProjects(SPACE_ID, 1, 1, SPACE_MANAGER_ID));
+    assertThrows(IllegalArgumentException.class, () -> processesService.listEligibleProjects(SPACE_ID, -1, 1, SPACE_MANAGER_ID));
+    assertThrows(IllegalArgumentException.class, () -> processesService.listEligibleProjects(SPACE_ID, 0, -1, SPACE_MANAGER_ID));
   }
 
   /**
@@ -276,7 +242,7 @@ public class ProcessesServiceProjectChoiceTest {
     assertThrows(IllegalAccessException.class, () -> processesService.listEligibleProjects(SPACE_ID, 0, 0, MEMBER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.listEligibleProjects("99", 0, 0, ADMIN_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.listEligibleProjects(null, 0, 0, ADMIN_ID));
-    verify(processesStorage, never()).findProcessesOfProjects(any(), anyLong());
+    verify(processesStorage, never()).findProjectsAttachedToSpace(any(), anyLong(), anyInt(), anyInt());
   }
 
   /**

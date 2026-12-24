@@ -543,6 +543,38 @@ public interface ProcessesStorage {
   Predicate requestOf(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId, Collection<Long> workFlowIds);
 
   /**
+   * Archives the finished requests of a requester that are not archived yet, in
+   * one statement whatever their number; their tasks are not touched
+   *
+   * @param creatorId the requester's identity id
+   * @return how many requests were archived
+   */
+  int archiveFinishedRequests(long creatorId);
+
+  /**
+   * Counts the open requests of several processes, in one query
+   *
+   * @param workFlowIds the process ids
+   * @return the count of each process that has any, by process id
+   */
+  Map<Long, Long> countOpenRequests(Collection<Long> workFlowIds);
+
+  /**
+   * Lists a page of the task projects attached to a space, by name then by id,
+   * each with the processes of the space that feed it. A project is attached to
+   * a space when its managers hold the space's manager membership, and neither
+   * its managers nor its participants hold another group's entry; users added
+   * one by one are allowed
+   *
+   * @param spaceGroupId the space's group id
+   * @param spaceId the space's id
+   * @param offset the index of the first project
+   * @param limit the most projects to return, 0 for all
+   * @return the page, with the number of projects of all pages
+   */
+  EligibleProjects findProjectsAttachedToSpace(String spaceGroupId, long spaceId, int offset, int limit);
+
+  /**
    * Lists the requests whose task is not completed, the most recent first
    *
    * @param projectIds the task projects to read, null for any project
