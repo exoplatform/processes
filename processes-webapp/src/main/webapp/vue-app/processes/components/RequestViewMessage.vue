@@ -39,7 +39,10 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
           <div class="attachmentsPreview v-card__text ms-3 pa-0">
             <a
               v-if="attachments.length"
-              class="viewAllAttachments primary--text font-weight-bold text-decoration-underline">
+              class="viewAllAttachments primary--text font-weight-bold text-decoration-underline"
+              role="button"
+              tabindex="0"
+              @keydown.enter.prevent="$event.currentTarget.click()">
               {{ $t('attachments.view.all') }} ({{ attachments.length }})
             </a>
           </div>

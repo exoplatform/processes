@@ -17,10 +17,9 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
          tooltip then shows it whole. The tooltip hangs on a wrapper, as Submit's does, since a disabled button
          receives no pointer event; the wrapper hands it the button's focus, which bubbles to it as focusin -->
     <v-tooltip :disabled="!draftLabelCut" top>
-      <template #activator="{ on, attrs }">
+      <template #activator="{ on }">
         <div
           class="requestDrawerActionsDraft d-flex me-2"
-          v-bind="attrs"
           v-on="on"
           @focusin="on.focus && on.focus($event)"
           @focusout="on.blur && on.blur($event)">
@@ -39,10 +38,9 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
       <span>{{ draftLabel }}</span>
     </v-tooltip>
     <v-tooltip :disabled="!requiredMissing" top>
-      <template #activator="{ on, attrs }">
+      <template #activator="{ on }">
         <div
           class="flex-shrink-0"
-          v-bind="attrs"
           v-on="on">
           <v-btn
             id="sendRequestButton"

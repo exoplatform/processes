@@ -18,11 +18,10 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
     <div v-else class="width-full">{{ label }}</div>
     <v-spacer v-if="!expanded" />
     <v-tooltip bottom>
-      <template #activator="{ on, attrs }">
+      <template #activator="{ on }">
         <v-icon
           :class="expanded && 'ms-2'"
           dark
-          v-bind="attrs"
           v-on="on"
           size="17"
           class="primary--text"
