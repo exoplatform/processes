@@ -145,4 +145,11 @@ public class WorkFlowEntity {
    */
   private Long                        openRequestsCount;
 
+  /**
+   * The number of requests a stopped move left outside the process's task
+   * project, read only, for a user who can edit the process; null when no move
+   * is stopped. A save of the process restarts the move.
+   */
+  private Long                        stoppedMoveRequestsCount;
+
 }

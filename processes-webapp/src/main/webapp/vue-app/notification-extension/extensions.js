@@ -21,7 +21,8 @@ extensionRegistry.registerExtension('WebNotification', 'notification-group-exten
   plugins: [
     'CreateRequestPlugin',
     'CancelRequestPlugin',
-    'RequestCommentPlugin'
+    'RequestCommentPlugin',
+    'ProjectMoveStoppedPlugin'
   ],
   icon: 'fa-clipboard-check',
 });
@@ -42,4 +43,10 @@ extensionRegistry.registerExtension('WebNotification', 'notification-content-ext
   type: 'RequestCommentPlugin',
   rank: 10,
   vueComponent: Vue.options.components['user-notification-request-comment'],
+});
+
+extensionRegistry.registerExtension('WebNotification', 'notification-content-extension', {
+  type: 'ProjectMoveStoppedPlugin',
+  rank: 10,
+  vueComponent: Vue.options.components['user-notification-project-move-stopped'],
 });

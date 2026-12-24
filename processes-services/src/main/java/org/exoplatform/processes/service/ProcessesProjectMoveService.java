@@ -17,25 +17,24 @@
 package org.exoplatform.processes.service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
-import org.picocontainer.Startable;
-
 import io.meeds.common.ContainerTransactional;
 
+import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.constant.ProcessesEvents;
 import org.exoplatform.processes.model.ProjectMovePass;
 import org.exoplatform.processes.model.ProjectMoveState;
 import org.exoplatform.processes.constant.TaskMoveResult;
 import org.exoplatform.processes.storage.ProcessesStorage;
+import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.ConversationState;
@@ -46,26 +45,30 @@ import org.exoplatform.task.service.ProjectService;
 
 /**
  * Moves the requests of a process to the task project a save set, in the
- * background, on a thread of its own. One mechanism serves the save, the
- * retries and the restart of a node: the process's move flag says that some
- * of its requests may be outside its project; a pass moves them, and only a
- * pass that leaves none behind clears it. A pass first claims the process
- * with a token and a lease, so one pass runs per process at a time across the
- * cluster. The pass's writes of the move state after the claim are
- * conditioned on its token, and those that end or stop the move also on the
+ * background: {@link #sweep()}, which a scheduled job runs on every node, takes
+ * the moves that are due. One mechanism serves the save, the retries and the
+ * restart of a node: the process's move flag says that some of its requests
+ * may be outside its project; a pass moves them, and only a pass that leaves
+ * none behind clears it. A pass first claims the process with a token and a
+ * lease, so one pass runs per process at a time across the cluster, and the
+ * claim counts the attempt. The pass's writes of the move state after the claim
+ * are conditioned on its token, and those that end or stop the move also on the
  * move sequence it started with, so a save committed during the pass is never
  * overwritten; each turn reads the stored project again before it moves a
- * task. A sweep, on every node, hands over the processes whose next attempt
- * is due. No state is kept in memory per process.
+ * task. A move stops after its last attempt, or when its project no longer
+ * exists, and a save of the process restarts it. No state is kept in memory
+ * per process.
  */
-public class ProcessesProjectMoveService implements Startable {
+public class ProcessesProjectMoveService {
 
   /** The request records a pass reads at a time */
   static final int                   PAGE_SIZE                 = 100;
 
   private static final Log           LOG                       = ExoLogger.getLogger(ProcessesProjectMoveService.class);
 
-  private static final String        THREAD_NAME               = "processes-project-move";
+  private static final long          MAX_SECONDS               = 86400;
+
+  private static final String        PROPERTY_PREFIX           = "exo.processes.move.";
 
   private final ProcessesStorage     processesStorage;
 
@@ -73,106 +76,76 @@ public class ProcessesProjectMoveService implements Startable {
 
   private final UserACL              userACL;
 
+  private final ListenerService      listenerService;
+
   private final long                 leaseMillis;
 
   private final long                 initialDelaySeconds;
 
   private final long                 maxDelaySeconds;
 
-  private final int                  errorAfterAttempts;
+  private final int                  maxAttempts;
 
   private final long                 verifyDelaySeconds;
-
-  private final long                 sweepPeriodSeconds;
 
   private LongSupplier               clock                     = System::currentTimeMillis;
 
   private LongSupplier               monotonicClock            = System::nanoTime;
 
-  private ScheduledExecutorService   executor;
-
-  private ScheduledFuture<?>         sweepFuture;
-
   /**
    * @param processesStorage the processes storage
    * @param projectService the Task add-on's project service
    * @param userACL the platform's ACL, to resolve the user a pass acts as
+   * @param listenerService tells that a move stopped
    * @param params leaseSeconds, retryInitialDelaySeconds,
-   *          retryMaxDelaySeconds, retryErrorAfterAttempts,
-   *          verifyDelaySeconds and sweepPeriodSeconds, each replaced by its
-   *          default, with a WARN, when missing or out of its range
+   *          retryMaxDelaySeconds, retryMaxAttempts and verifyDelaySeconds,
+   *          each replaced by its default, with a WARN, when out of its range
    */
   public ProcessesProjectMoveService(ProcessesStorage processesStorage,
                                      ProjectService projectService,
                                      UserACL userACL,
+                                     ListenerService listenerService,
                                      InitParams params) {
     this.processesStorage = processesStorage;
     this.projectService = projectService;
     this.userACL = userACL;
-    this.leaseMillis = readParam(params, "leaseSeconds", 600, 60, 86400) * 1000L;
-    this.initialDelaySeconds = readParam(params, "retryInitialDelaySeconds", 60, 1, 86400);
-    long maxDelay = readParam(params, "retryMaxDelaySeconds", 3600, 1, 604800);
-    if (maxDelay < initialDelaySeconds) {
-      LOG.warn("The processes move's retryMaxDelaySeconds {} is below its retryInitialDelaySeconds {}, {} is used",
-               maxDelay,
-               initialDelaySeconds,
-               Math.max(3600, initialDelaySeconds));
-      maxDelay = Math.max(3600, initialDelaySeconds);
+    this.listenerService = listenerService;
+    this.leaseMillis = readParam(params, "leaseSeconds", "leaseSeconds", 600, 60, MAX_SECONDS) * 1000L;
+    long initialDelay = readParam(params, "retryInitialDelaySeconds", "retry.initialDelaySeconds", 60, 1, MAX_SECONDS);
+    this.maxDelaySeconds = readParam(params, "retryMaxDelaySeconds", "retry.maxDelaySeconds", 3600, initialDelay, MAX_SECONDS);
+    if (initialDelay > maxDelaySeconds) {
+      // Only when the maximum fell back to its default, below this delay
+      initialDelay = ProcessesUtils.readSetting(PROPERTY_PREFIX + "retry.initialDelaySeconds",
+                                                String.valueOf(initialDelay),
+                                                60,
+                                                1,
+                                                maxDelaySeconds);
     }
-    this.maxDelaySeconds = maxDelay;
-    this.errorAfterAttempts = (int) readParam(params, "retryErrorAfterAttempts", 10, 1, 1000);
-    this.verifyDelaySeconds = readParam(params, "verifyDelaySeconds", 600, 60, 86400);
-    this.sweepPeriodSeconds = readParam(params, "sweepPeriodSeconds", 300, 60, 86400);
+    this.initialDelaySeconds = initialDelay;
+    this.maxAttempts = (int) readParam(params, "retryMaxAttempts", "retry.maxAttempts", 10, 1, 100);
+    this.verifyDelaySeconds = readParam(params, "verifyDelaySeconds", "verifyDelaySeconds", 600, 0, MAX_SECONDS);
   }
 
   /**
-   * Starts the move thread and its sweep, whose first run resumes the moves a
-   * stopped node left pending.
+   * Stops the moves whose attempts are used up without their last pass writing
+   * its result, then runs a pass of every move that is due. A failure is
+   * logged and never escapes, so the job keeps its schedule.
    */
-  @Override
-  public void start() {
-    executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
-      Thread thread = new Thread(runnable, THREAD_NAME);
-      thread.setDaemon(true);
-      return thread;
-    });
-    sweepFuture = executor.scheduleWithFixedDelay(this::sweep,
-                                                  Math.min(60, sweepPeriodSeconds),
-                                                  sweepPeriodSeconds,
-                                                  TimeUnit.SECONDS);
-  }
-
-  /**
-   * Stops the move thread: a pass under way stops at its next turn, its claim
-   * released, and its process stays flagged for the next sweep of any node.
-   */
-  @Override
-  public void stop() {
-    if (sweepFuture != null) {
-      sweepFuture.cancel(false);
-    }
-    if (executor != null) {
-      executor.shutdownNow();
-    }
-  }
-
-  /**
-   * Hands the move of a process's requests to the move thread, which runs a
-   * pass when it can claim the process. Never throws: a move that cannot be
-   * handed over now is left to the sweep.
-   *
-   * @param workFlowId the process id
-   */
-  public void submitMove(long workFlowId) {
-    ScheduledExecutorService moveExecutor = executor;
-    if (moveExecutor == null || moveExecutor.isShutdown()) {
-      LOG.debug("The move of the requests of the process {} is left to the sweep", workFlowId);
-      return;
+  public void sweep() {
+    try {
+      getExhaustedMoves().forEach(this::stopExhausted);
+    } catch (Exception e) {
+      LOG.error("The processes moves whose attempts are used up could not be read", e);
     }
     try {
-      moveExecutor.execute(() -> runMove(workFlowId));
-    } catch (RejectedExecutionException e) {
-      LOG.debug("The move of the requests of the process {} is left to the sweep", workFlowId, e);
+      for (Long workFlowId : getDueMoves()) {
+        if (Thread.currentThread().isInterrupted()) {
+          return;
+        }
+        runMove(workFlowId);
+      }
+    } catch (Exception e) {
+      LOG.error("The sweep of the pending processes moves failed", e);
     }
   }
 
@@ -187,60 +160,73 @@ public class ProcessesProjectMoveService implements Startable {
   }
 
   /**
-   * Ends a pass that read every page: clears the flag when the pass moved
-   * nothing, failed nothing and left no request outside the project; schedules
-   * the verification pass when it moved requests; schedules a retry, with a
-   * doubling delay, otherwise. Each write is conditioned on the pass's token
-   * and starting sequence.
+   * Reads the moves whose attempts are used up and that no pass holds.
+   *
+   * @return the state of each, by process id
+   */
+  @ContainerTransactional
+  public Map<Long, ProjectMoveState> getExhaustedMoves() {
+    return processesStorage.getExhaustedProjectMoves(maxAttempts, clock.getAsLong());
+  }
+
+  /**
+   * Ends a pass that read every page. When it left no request outside the
+   * project, clears the flag, or schedules the verification pass if it moved
+   * some; otherwise schedules a retry, with a doubling delay, or stops the move
+   * when this was its last attempt. Each write is conditioned on the pass's
+   * token, its lease and its starting sequence: when it writes nothing, a save
+   * restarted the move or another pass took it, and the next sweep goes on.
    *
    * @param workFlowId the process id
    * @param token the pass's token
-   * @param state the state the pass started from
-   * @param result what the pass did
-   * @return true when the move is done with for this pass, false when a save
-   *         committed during the pass may need another one
+   * @param state the state the pass started from, its own attempt counted
+   * @param result what the pass did, which gets the count of requests left
+   * @return true when this call stopped the move
    */
   @ContainerTransactional(atomic = true)
   public boolean endPass(long workFlowId, String token, ProjectMoveState state, ProjectMovePass result) {
     long remaining = processesStorage.countRequestsOutsideProject(workFlowId, state.projectId());
+    result.setRemaining(remaining);
     long now = clock.getAsLong();
-    if (result.getFailed() == 0 && remaining == 0) {
-      LOG.info("The move of the process {} passed: moved {}, failed 0, remaining 0", workFlowId, result.getMoved());
+    if (remaining == 0) {
+      LOG.info("The move of the process {} passed: moved {}, failed {}, remaining 0", workFlowId, result.getMoved(), result.getFailed());
       if (result.getMoved() == 0) {
-        return processesStorage.clearProjectMove(workFlowId, state.seq(), token, now);
+        processesStorage.clearProjectMove(workFlowId, state.seq(), token, now);
+      } else {
+        processesStorage.rescheduleProjectMove(workFlowId, state.seq(), token, now, now + verifyDelaySeconds * 1000L, false);
       }
-      return processesStorage.rescheduleProjectMove(workFlowId,
-                                                    state.seq(),
-                                                    token,
-                                                    now,
-                                                    now + verifyDelaySeconds * 1000L,
-                                                    false);
+      return false;
     }
-    int attempts = state.attempts() + 1;
-    long nextAttempt = now + retryDelaySeconds(attempts) * 1000L;
-    processesStorage.rescheduleProjectMove(workFlowId, state.seq(), token, now, nextAttempt, true);
-    List<Long> failedIds = result.getFailedIds();
-    if (attempts >= errorAfterAttempts) {
-      LOG.error("The move of the process {} failed {} times: moved {}, failed {}, remaining {}, failing requests {}",
-                workFlowId,
-                attempts,
-                result.getMoved(),
-                result.getFailed(),
-                remaining,
-                failedIds);
-    } else {
-      LOG.warn("The move of the process {} is retried: moved {}, failed {}, remaining {}, failing requests {}",
-               workFlowId,
-               result.getMoved(),
-               result.getFailed(),
-               remaining,
-               failedIds);
+    LOG.warn("The attempt {} of {} to move the process {} left requests behind: moved {}, failed {}, remaining {}, failing requests {}",
+             state.attempts(),
+             maxAttempts,
+             workFlowId,
+             result.getMoved(),
+             result.getFailed(),
+             remaining,
+             result.getFailedIds());
+    if (state.attempts() >= maxAttempts) {
+      return processesStorage.stopProjectMove(workFlowId, state.seq(), token, now);
     }
-    return true;
+    scheduleRetry(workFlowId, token, state, now);
+    return false;
   }
 
   /**
-   * Claims a process's move for a pass.
+   * Schedules the retry of a pass that failed before its end, conditioned as
+   * the writes of {@link #endPass}.
+   *
+   * @param workFlowId the process id
+   * @param token the pass's token
+   * @param state the state the pass started from, its own attempt counted
+   */
+  @ContainerTransactional(atomic = true)
+  public void retryMove(long workFlowId, String token, ProjectMoveState state) {
+    scheduleRetry(workFlowId, token, state, clock.getAsLong());
+  }
+
+  /**
+   * Claims a process's move for a pass, and counts the attempt.
    *
    * @param workFlowId the process id
    * @param token the pass's own random token
@@ -249,7 +235,7 @@ public class ProcessesProjectMoveService implements Startable {
   @ContainerTransactional(atomic = true)
   public ProjectMoveState claimMove(long workFlowId, String token) {
     long now = clock.getAsLong();
-    return processesStorage.claimProjectMove(workFlowId, token, now, now + leaseMillis);
+    return processesStorage.claimProjectMove(workFlowId, token, now, now + leaseMillis, maxAttempts);
   }
 
   /**
@@ -282,10 +268,35 @@ public class ProcessesProjectMoveService implements Startable {
    * @param workFlowId the process id
    * @param seq the move sequence the pass started with
    * @param token the pass's token
+   * @return true when this call stopped the move
    */
   @ContainerTransactional(atomic = true)
-  public void stopMove(long workFlowId, long seq, String token) {
-    processesStorage.stopProjectMove(workFlowId, seq, token);
+  public boolean stopMove(long workFlowId, long seq, String token) {
+    return processesStorage.stopProjectMove(workFlowId, seq, token, clock.getAsLong());
+  }
+
+  /**
+   * Stops a move whose attempts are used up and that no pass holds.
+   *
+   * @param workFlowId the process id
+   * @param seq the move sequence read with it
+   * @return true when this call stopped the move
+   */
+  @ContainerTransactional(atomic = true)
+  public boolean stopExhaustedMove(long workFlowId, long seq) {
+    return processesStorage.stopExhaustedProjectMove(workFlowId, seq, maxAttempts, clock.getAsLong());
+  }
+
+  /**
+   * Counts the requests of a process outside a project.
+   *
+   * @param workFlowId the process id
+   * @param projectId the project the requests should be in
+   * @return their number
+   */
+  @ContainerTransactional
+  public long countRequestsLeft(long workFlowId, long projectId) {
+    return processesStorage.countRequestsOutsideProject(workFlowId, projectId);
   }
 
   /**
@@ -350,30 +361,19 @@ public class ProcessesProjectMoveService implements Startable {
   }
 
   /**
-   * Hands over every process whose move a pass may claim now. A failure is
-   * logged and never escapes, so the sweep keeps its schedule.
-   */
-  void sweep() {
-    try {
-      getDueMoves().forEach(this::submitMove);
-    } catch (Throwable e) { // NOSONAR a throwable escaping cancels the sweep for good
-      LOG.error("The sweep of the pending processes moves failed", e);
-    }
-  }
-
-  /**
    * Runs one pass of a process's move under a fresh claim, as the editor who
-   * changed the project. Whatever stops it, the claim is released and the
-   * conversation state removed; a throwable is logged at ERROR and never
-   * escapes.
+   * requested it. Whatever stops it, the claim is released and the conversation
+   * state removed; a throwable is logged at ERROR and never escapes, so the
+   * other moves of the sweep run.
    *
    * @param workFlowId the process id
    */
   void runMove(long workFlowId) {
     String token = UUID.randomUUID().toString();
     try {
+      RequestLifeCycle.restartTransaction();
       runClaimedMove(workFlowId, token);
-    } catch (Throwable e) { // NOSONAR a throwable escaping an executor task is never logged
+    } catch (Throwable e) { // NOSONAR the claim is released and the next moves run whatever failed
       LOG.error("The move of the requests of the process {} failed", workFlowId, e);
     } finally {
       try {
@@ -388,23 +388,14 @@ public class ProcessesProjectMoveService implements Startable {
   /**
    * Computes the delay before the next attempt of a move: the initial delay,
    * doubled at each failed attempt, up to the maximum. The exponent is capped
-   * before the product, so a move retried forever never overflows.
+   * before the product, so it never overflows.
    *
-   * @param attempts the failed attempts, the last one included
+   * @param attempts the attempts started, the last one included
    * @return the delay, in seconds
    */
   long retryDelaySeconds(int attempts) {
     int exponent = Math.min(Math.max(attempts - 1, 0), 20);
     return Math.min(initialDelaySeconds * (1L << exponent), maxDelaySeconds);
-  }
-
-  /**
-   * Tells whether the sweep is scheduled on the move thread.
-   *
-   * @return true between {@link #start()} and {@link #stop()}
-   */
-  boolean isSweepScheduled() {
-    return sweepFuture != null && !sweepFuture.isDone();
   }
 
   /**
@@ -419,8 +410,17 @@ public class ProcessesProjectMoveService implements Startable {
   }
 
   /**
-   * Claims a process's move, then runs its passes while a save committed
-   * during a clean pass asks for another one.
+   * Writes the next attempt of a move, after the delay of the attempt that
+   * failed.
+   */
+  private void scheduleRetry(long workFlowId, String token, ProjectMoveState state, long now) {
+    long nextAttempt = now + retryDelaySeconds(state.attempts()) * 1000L;
+    processesStorage.rescheduleProjectMove(workFlowId, state.seq(), token, now, nextAttempt, true);
+  }
+
+  /**
+   * Claims a process's move, then runs its pass. When this pass stops the
+   * move, it is reported once the stop is committed.
    *
    * @param workFlowId the process id
    * @param token the pass's token
@@ -430,40 +430,121 @@ public class ProcessesProjectMoveService implements Startable {
     if (state == null) {
       return;
     }
+    try {
+      runPass(workFlowId, token, state);
+    } catch (Throwable e) { // NOSONAR rethrown once the retry is scheduled
+      delayNextAttempt(workFlowId, token, state);
+      throw e;
+    }
+  }
+
+  /**
+   * Schedules the retry of a pass that failed before its end, with the delay of
+   * its attempt. After the last one nothing is scheduled: the next sweep stops
+   * the move. A failure is logged and never hides the pass's own.
+   *
+   * @param workFlowId the process id
+   * @param token the pass's token
+   * @param state the state the pass started from
+   */
+  private void delayNextAttempt(long workFlowId, String token, ProjectMoveState state) {
+    if (state.attempts() >= maxAttempts) {
+      return;
+    }
+    try {
+      RequestLifeCycle.restartTransaction();
+      retryMove(workFlowId, token, state);
+    } catch (Exception e) {
+      LOG.warn("The retry of the move of the process {} could not be delayed, the next sweep runs it", workFlowId, e);
+    }
+  }
+
+  /**
+   * Runs the pass of a claimed move.
+   *
+   * @param workFlowId the process id
+   * @param token the pass's token
+   * @param state the state read under the claim
+   */
+  private void runPass(long workFlowId, String token, ProjectMoveState state) {
     long lastRenewal = monotonicClock.getAsLong();
-    while (state != null) {
-      setConversationState(state.requestedBy());
-      if (!projectExists(state.projectId())) {
-        LOG.error("The requests of the process {} cannot move: its project {} was not found, no pass runs until a save sets another project",
+    setConversationState(state.requestedBy());
+    if (!projectExists(state.projectId())) {
+      if (stopMove(workFlowId, state.seq(), token)) {
+        LOG.error("The move of the process {} stopped: its project {} was not found, {} requests are left outside it until a save of the process restarts the move",
                   workFlowId,
-                  state.projectId());
-        stopMove(workFlowId, state.seq(), token);
-        LOG.info("The move of the process {} stopped: moved 0, failed 0, its project was not found", workFlowId);
-        return;
+                  state.projectId(),
+                  findRequestsLeft(workFlowId, state.projectId()));
       }
-      ProjectMovePass result = new ProjectMovePass();
-      String stopReason = movePages(workFlowId, token, state, result, lastRenewal);
-      if (stopReason != null) {
-        LOG.info("The move of the process {} stopped: moved {}, failed {}, {}", workFlowId, result.getMoved(), result.getFailed(), stopReason);
-        return;
+      return;
+    }
+    ProjectMovePass result = new ProjectMovePass();
+    String stopReason = movePages(workFlowId, token, state, result, lastRenewal);
+    if (stopReason != null) {
+      LOG.info("A pass of the move of the process {} ended early: moved {}, failed {}, {}",
+               workFlowId,
+               result.getMoved(),
+               result.getFailed(),
+               stopReason);
+    } else if (endPass(workFlowId, token, state, result)) {
+      reportStoppedMove(workFlowId, state.attempts(), result.getRemaining());
+    }
+  }
+
+  /**
+   * Stops a move whose attempts are used up, and reports it when this node
+   * stopped it. A failure is logged and never escapes, so the other moves of
+   * the sweep run.
+   *
+   * @param workFlowId the process id
+   * @param state the move's state, as read
+   */
+  private void stopExhausted(long workFlowId, ProjectMoveState state) {
+    try {
+      if (stopExhaustedMove(workFlowId, state.seq())) {
+        reportStoppedMove(workFlowId, state.attempts(), findRequestsLeft(workFlowId, state.projectId()));
       }
-      lastRenewal = result.getLastRenewal();
-      if (endPass(workFlowId, token, state, result)) {
-        return;
-      }
-      // A save committed during a clean pass: start again from its state
-      ProjectMoveState renewed = renewMove(workFlowId, token);
-      lastRenewal = monotonicClock.getAsLong();
-      if (renewed == null || renewed.seq() == state.seq()) {
-        return;
-      }
-      state = renewed;
+    } catch (Exception e) {
+      LOG.error("The move of the process {}, whose attempts are used up, could not be stopped", workFlowId, e);
+    }
+  }
+
+  /**
+   * Logs that a move stopped after its last attempt, and tells it to the
+   * listeners. Called after the commit, by the node that stopped the move.
+   *
+   * @param workFlowId the process id
+   * @param attempts the attempts started
+   * @param remaining the requests left outside the project, null when unknown
+   */
+  private void reportStoppedMove(long workFlowId, int attempts, Long remaining) {
+    LOG.error("The move of the process {} stopped after {} attempts: {} requests are left outside its project until a save of the process restarts the move",
+              workFlowId,
+              attempts,
+              remaining);
+    ProcessesUtils.broadcast(listenerService, ProcessesEvents.PROJECT_MOVE_STOPPED, workFlowId, remaining);
+  }
+
+  /**
+   * Counts the requests a stopped move left, for its report.
+   *
+   * @return their number, or null when it could not be read: the stop, already
+   *         committed, is reported without it
+   */
+  private Long findRequestsLeft(long workFlowId, long projectId) {
+    try {
+      return countRequestsLeft(workFlowId, projectId);
+    } catch (Exception e) {
+      LOG.warn("The requests of the process {} outside the project {} could not be counted", workFlowId, projectId, e);
+      return null;
     }
   }
 
   /**
    * Moves the requests of a process page by page, renewing the claim when a
-   * third of the lease has passed since the last renewal.
+   * third of the lease has passed since the last renewal. Each request's turn
+   * starts a new persistence context: the job holds one for its whole sweep,
+   * and a task loaded earlier would be read from it rather than the database.
    *
    * @return null when the pages were all read, else why the pass stopped
    */
@@ -485,6 +566,7 @@ public class ProcessesProjectMoveService implements Startable {
         }
         TaskMoveResult moveResult;
         try {
+          RequestLifeCycle.restartTransaction();
           moveResult = moveTask(workFlowId, state.projectId(), taskId);
         } catch (RuntimeException e) {
           LOG.warn("The request {} of the process {} could not move to the project {}", taskId, workFlowId, state.projectId(), e);
@@ -521,28 +603,11 @@ public class ProcessesProjectMoveService implements Startable {
   }
 
   /**
-   * Reads an integer parameter, replaced by its default, with a WARN, when
-   * missing, not a number or out of its range.
+   * Reads an integer parameter, replaced by its default when missing, and with
+   * a WARN naming its property when not a number or out of its range.
    */
-  private static long readParam(InitParams params, String name, long defaultValue, long min, long max) {
+  private static long readParam(InitParams params, String name, String property, long defaultValue, long min, long max) {
     ValueParam param = params == null ? null : params.getValueParam(name);
-    if (param == null || param.getValue() == null || param.getValue().isBlank()) {
-      return defaultValue;
-    }
-    try {
-      long value = Long.parseLong(param.getValue().trim());
-      if (value >= min && value <= max) {
-        return value;
-      }
-    } catch (NumberFormatException e) {
-      // Logged below
-    }
-    LOG.warn("The processes move parameter {}={} is not an integer from {} to {}, {} is used",
-             name,
-             param.getValue(),
-             min,
-             max,
-             defaultValue);
-    return defaultValue;
+    return ProcessesUtils.readSetting(PROPERTY_PREFIX + property, param == null ? null : param.getValue(), defaultValue, min, max);
   }
 }

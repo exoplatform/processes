@@ -41,9 +41,10 @@
         <type>org.exoplatform.processes.service.ProcessTranslationService</type>
     </component>
 
-    <!-- Moves the requests of a process to the task project a save set, on a
-         thread of its own; its sweep runs on every node, a claim on the
-         process's row keeps one pass per process across the cluster -->
+    <!-- Moves the requests of a process to the task project a save set. Its
+         sweep is run on every node by ProcessesProjectMoveJob, whose period is
+         exo.processes.move.sweep.periodSeconds; a claim on the process's row
+         keeps one pass per process across the cluster -->
     <component>
         <type>org.exoplatform.processes.service.ProcessesProjectMoveService</type>
         <init-params>
@@ -60,16 +61,12 @@
                 <value>${exo.processes.move.retry.maxDelaySeconds:3600}</value>
             </value-param>
             <value-param>
-                <name>retryErrorAfterAttempts</name>
-                <value>${exo.processes.move.retry.errorAfterAttempts:10}</value>
+                <name>retryMaxAttempts</name>
+                <value>${exo.processes.move.retry.maxAttempts:10}</value>
             </value-param>
             <value-param>
                 <name>verifyDelaySeconds</name>
                 <value>${exo.processes.move.verifyDelaySeconds:600}</value>
-            </value-param>
-            <value-param>
-                <name>sweepPeriodSeconds</name>
-                <value>${exo.processes.move.sweep.periodSeconds:300}</value>
             </value-param>
         </init-params>
     </component>
@@ -91,6 +88,9 @@
     </component>
     <component>
         <type>org.exoplatform.processes.notification.pwa.RequestCommentPwaPlugin</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.notification.pwa.ProjectMoveStoppedPwaPlugin</type>
     </component>
     <external-component-plugins>
         <target-component>org.exoplatform.commons.file.services.NameSpaceService</target-component>
@@ -135,9 +135,9 @@
             <type>org.exoplatform.processes.listener.RequestCommentNotificationListener</type>
         </component-plugin>
         <component-plugin>
-            <name>exo.process.projectChanged</name>
+            <name>exo.process.projectMoveStopped</name>
             <set-method>addListener</set-method>
-            <type>org.exoplatform.processes.listener.ProcessProjectChangedListener</type>
+            <type>org.exoplatform.processes.listener.ProjectMoveStoppedNotificationListener</type>
         </component-plugin>
     </external-component-plugins>
 

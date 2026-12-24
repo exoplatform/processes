@@ -33,7 +33,8 @@ import io.meeds.spring.kernel.PortalApplicationContextInitializer;
  * {@code ProcessesMcpTool} {@code @Service}, active under the {@code mcp-server}
  * profile in the processes-services jar) are discovered and collected by the
  * mcp-server tool registry, and the {@code ProcessCategoryPlugin} is built and
- * registers itself with the platform's categories.
+ * registers itself with the platform's categories, and the
+ * {@code ProcessesProjectMoveJob} is scheduled.
  * <p>
  * The add-on's existing persistence (JPA / Liquibase, wired through the kernel
  * {@code configuration.xml}) is untouched: this Spring context lives alongside
@@ -47,6 +48,7 @@ import io.meeds.spring.kernel.PortalApplicationContextInitializer;
 @SpringBootApplication(scanBasePackages = {
   ProcessesApplication.MODULE_NAME,
   ProcessesApplication.CATEGORY_MODULE,
+  ProcessesApplication.JOB_MODULE,
   AvailableIntegration.KERNEL_MODULE,
   AvailableIntegration.WEB_MODULE,
 }, exclude = {
@@ -67,5 +69,8 @@ public class ProcessesApplication extends PortalApplicationContextInitializer {
    * categories, which registers itself with social's categories once built.
    */
   public static final String CATEGORY_MODULE = "org.exoplatform.processes.category";
+
+  /** The package of the scheduled job that runs the moves of requests between task projects. */
+  public static final String JOB_MODULE      = "org.exoplatform.processes.job";
 
 }

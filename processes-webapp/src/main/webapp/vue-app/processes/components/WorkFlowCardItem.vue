@@ -89,6 +89,19 @@
           {{ $t('processes.workflow.card.noDescription') }}
         </div>
         <div
+          v-if="stoppedMoveLabel"
+          :id="`workflowStoppedMove${workflow.id}`"
+          class="workflow-card-stopped-move d-flex align-start text-start px-3 pt-2">
+          <v-icon
+            size="14"
+            color="warning"
+            class="me-2 mt-1"
+            aria-hidden="true">
+            fas fa-exclamation-triangle
+          </v-icon>
+          <span class="text-subtitle text-break">{{ stoppedMoveLabel }}</span>
+        </div>
+        <div
           v-if="showPending && openRequestsCount !== null"
           class="workflow-card-footer d-flex align-center mt-auto ps-3 pe-2 py-2">
           <v-tooltip bottom>
@@ -183,6 +196,17 @@ export default {
         ? this.$t('processes.workflow.card.openRequest')
         : this.$t('processes.workflow.card.openRequests', {0: this.openRequestsCount});
     },
+    /**
+     * @returns {string} how many requests a stopped move left in their former project, for a user who can edit the
+     * process; empty when none
+     */
+    stoppedMoveLabel() {
+      const count = this.workflow.stoppedMoveRequestsCount;
+      if (!count) {
+        return '';
+      }
+      return count === 1 ? this.$t('processes.workflow.stoppedMove.one') : this.$t('processes.workflow.stoppedMove.many', {0: count});
+    },
     cardClass() {
       return {
         'workflow-card-disabled': !this.workflow.enabled,
@@ -191,13 +215,14 @@ export default {
       };
     },
     /**
-     * @returns {string} the card's accessible name: the request it makes or why it cannot, then its categories
+     * @returns {string} the card's accessible name: the request it makes or why it cannot, then its categories and its
+     * stopped move
      */
     cardAriaLabel() {
       const label = this.requestDisabledReason
         ? `${this.workflow.title}: ${this.requestDisabledReason}`
         : this.$t('processes.workflow.card.makeRequest', {0: this.workflow.title});
-      return this.categoriesLabel ? `${label}. ${this.categoriesLabel}` : label;
+      return [label, this.categoriesLabel, this.stoppedMoveLabel].filter(part => part).join('. ');
     },
     projectLink() {
       return `${eXo.env.portal.context}/${eXo.env.portal.portalName}/tasks/projectDetail/${this.workflow.projectId}`;

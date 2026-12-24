@@ -294,6 +294,19 @@
             </span>
             <span class="text-break">{{ moveWarning }}</span>
           </div>
+          <div
+            v-else-if="stoppedMoveNotice"
+            id="processStoppedMoveNotice"
+            class="d-flex align-start text-start ms-1 pe-1 mt-1">
+            <v-icon
+              color="warning"
+              size="14"
+              class="flex-shrink-0 me-2 mt-1"
+              aria-hidden="true">
+              fas fa-exclamation-triangle
+            </v-icon>
+            <span class="text-subtitle text-break">{{ stoppedMoveNotice }}</span>
+          </div>
           <workflow-labels-field
             :key="`labelsField${formKey}`"
             v-model="labels"
@@ -628,14 +641,15 @@ export default {
     },
     /**
      * @returns {Boolean} true when an edited process can be updated: its
-     *          description is valid, something changed, and it keeps a
+     *          description is valid, something changed or a save restarts the
+     *          stopped move of its requests, and it keeps a
      *          managing space, a project choice and request creators, with no
      *          step to go through: an existing-project choice emptied by a
      *          change of mode or of space is no project, and would otherwise
      *          save the process with no labels
      */
     canUpdate() {
-      return this.valid && this.editChanged && !!this.workflow.parentSpace && this.projectChosen
+      return this.valid && (this.editChanged || this.moveStopped) && !!this.workflow.parentSpace && this.projectChosen
         && this.workflowRequest.length > 0;
     },
     workflowChanged() {
@@ -672,6 +686,25 @@ export default {
       }
       return this.requestCount === 1 ? this.$t('processes.workflow.project.moveWarning.one')
         : this.$t('processes.workflow.project.moveWarning.many', {0: this.requestCount});
+    },
+    /**
+     * @returns {Boolean} true when the move of an edited process's requests to
+     *          its project stopped: any save restarts it
+     */
+    moveStopped() {
+      return this.editMode && Number.isFinite(this.workflow.stoppedMoveRequestsCount);
+    },
+    /**
+     * @returns {String} how many requests the stopped move left in their former
+     *          project and how to retry; null when none
+     */
+    stoppedMoveNotice() {
+      const count = this.moveStopped && this.workflow.stoppedMoveRequestsCount;
+      if (!count) {
+        return null;
+      }
+      const left = count === 1 ? this.$t('processes.workflow.stoppedMove.one') : this.$t('processes.workflow.stoppedMove.many', {0: count});
+      return `${left} ${this.$t('processes.workflow.stoppedMove.retry')}`;
     },
     /**
      * @returns {Object} the props of the sections other add-ons register:
@@ -786,7 +819,7 @@ export default {
           // object's illustration is kept, or the save would drop it
           .then(storedWorkflow => this.openWorkflow(Object.assign({}, storedWorkflow, {
             illustrativeAttachment: workflow.illustrativeAttachment,
-            // The read by id carries no category: the list object's are the stored ones
+            // The list object's categories are the stored ones, as the card shows them
             categoryIds: workflow.categoryIds,
           }), mode))
           .catch(() => this.$root.$emit('show-alert', {type: 'error', message: this.$t('processes.workflow.open.error.message')}));

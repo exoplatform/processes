@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -475,8 +476,8 @@ public class ProcessesServiceImpl implements ProcessesService {
    * @param project the project its labels belong to, null with a new project
    * @param labelChoices the checked labels, null to keep those of the process
    * @param newProject whether to create its project
-   * @param moveRequestedBy the user id of the editor who changed the project,
-   *          null when the save keeps the project
+   * @param moveRequestedBy the user id of the editor whose save requests the
+   *          move of its requests, null when it requests none
    * @return the saved process
    * @throws IllegalAccessException when the user isn't active any more
    */
@@ -1044,7 +1045,9 @@ public class ProcessesServiceImpl implements ProcessesService {
       // else compares equal to the stored process
       workFlow.setRequesterFormIds(requesterFormIds == null ? oldWorkFlow.getRequesterFormIds() : requesterFormIds);
     }
-    if (oldWorkFlow.equals(workFlow) && workFlow.getRequestFormId() == null) {
+    // A save of a process whose move stopped restarts it, whatever it changes
+    boolean moveStopped = processesStorage.getStoppedProjectMoves(List.of(workFlow.getId())).containsKey(workFlow.getId());
+    if (!moveStopped && oldWorkFlow.equals(workFlow) && workFlow.getRequestFormId() == null) {
       throw new IllegalArgumentException("there are no changes to save");
     }
     // A save that sends the request makers keeps the stored ones the editor
@@ -1061,7 +1064,7 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (newProject) {
       workFlow.setSpaceId(targetSpaceId);
     }
-    String moveRequestedBy = projectChanged ? aclIdentity.getUserId() : null;
+    String moveRequestedBy = projectChanged || moveStopped ? aclIdentity.getUserId() : null;
     WorkFlow savedWorkFlow = saveProcess(workFlow, userId, project, labelChoices, newProject, moveRequestedBy);
     if (projectChanged) {
       // The move of its requests runs in the background, after this commit
@@ -1287,6 +1290,24 @@ public class ProcessesServiceImpl implements ProcessesService {
     List<Long> shownIds = workFlows.stream().filter(WorkFlow::isCanShowPending).map(WorkFlow::getId).toList();
     Map<Long, Long> counts = shownIds.isEmpty() ? Collections.emptyMap() : processesStorage.countOpenRequests(shownIds);
     return shownIds.stream().collect(Collectors.toMap(id -> id, id -> counts.getOrDefault(id, 0L)));
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<Long, Long> countStoppedMoveRequests(List<WorkFlow> workFlows) {
+    List<Long> editableIds = workFlows.stream()
+                                      .filter(workFlow -> workFlow.getAcl() != null && workFlow.getAcl().isCanEdit())
+                                      .map(WorkFlow::getId)
+                                      .toList();
+    if (editableIds.isEmpty()) {
+      return Collections.emptyMap();
+    }
+    Map<Long, Long> counts = new HashMap<>();
+    processesStorage.getStoppedProjectMoves(editableIds)
+                    .forEach((id, projectId) -> counts.put(id, processesStorage.countRequestsOutsideProject(id, projectId)));
+    return counts;
   }
 
   /**

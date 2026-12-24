@@ -187,7 +187,11 @@ public class ProcessesRest implements ResourceContainer {
       setCategoryIds(entities);
       if (StringUtils.contains(expand, "requestsCount")) {
         Map<Long, Long> counts = processesService.countOpenRequests(workFlows);
-        entities.forEach(entity -> entity.setOpenRequestsCount(counts.get(entity.getId())));
+        Map<Long, Long> stoppedCounts = processesService.countStoppedMoveRequests(workFlows);
+        entities.forEach(entity -> {
+          entity.setOpenRequestsCount(counts.get(entity.getId()));
+          entity.setStoppedMoveRequestsCount(stoppedCounts.get(entity.getId()));
+        });
       }
       return Response.ok(entities).cacheControl(PER_USER_CACHE_CONTROL).build();
     } catch (IllegalAccessException e) {
@@ -1406,6 +1410,9 @@ public class ProcessesRest implements ResourceContainer {
         // The editor shows the process's own forms; the Service checks the right
         workFlowEntity.setRequestFormIds(processesService.getProcessFormIds(workflowId, currentIdentityId));
         workFlowEntity.setRequesterFormIds(workFlow.getRequesterFormIds());
+        // A link opens the editor without the list, which otherwise gives both
+        setCategoryIds(List.of(workFlowEntity));
+        workFlowEntity.setStoppedMoveRequestsCount(processesService.countStoppedMoveRequests(List.of(workFlow)).get(workflowId));
       }
       return Response.ok(workFlowEntity).cacheControl(PER_USER_CACHE_CONTROL).build();
     } catch (IllegalAccessException e) {

@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -1830,8 +1831,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public ProjectMoveState claimProjectMove(long workFlowId, String token, long now, long until) {
-    if (workFlowDAO.claimMove(workFlowId, token, now, until) == 0) {
+  public ProjectMoveState claimProjectMove(long workFlowId, String token, long now, long until, int maxAttempts) {
+    if (workFlowDAO.claimMove(workFlowId, token, now, until, maxAttempts) == 0) {
       return null;
     }
     return readMoveState(workFlowId, token);
@@ -1860,8 +1861,37 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public boolean stopProjectMove(long workFlowId, long seq, String token) {
-    return workFlowDAO.stopMove(workFlowId, seq, token) > 0;
+  public boolean stopProjectMove(long workFlowId, long seq, String token, long now) {
+    return workFlowDAO.stopMove(workFlowId, seq, token, now) > 0;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<Long, ProjectMoveState> getExhaustedProjectMoves(int maxAttempts, long now) {
+    Map<Long, ProjectMoveState> moves = new LinkedHashMap<>();
+    workFlowDAO.findExhaustedMoves(maxAttempts, now)
+               .forEach(row -> moves.put((Long) row[0], toMoveState(row[1], row[2], row[3], row[4])));
+    return moves;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public boolean stopExhaustedProjectMove(long workFlowId, long seq, int maxAttempts, long now) {
+    return workFlowDAO.stopExhaustedMove(workFlowId, seq, maxAttempts, now) > 0;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<Long, Long> getStoppedProjectMoves(Collection<Long> workFlowIds) {
+    Map<Long, Long> projectIds = new HashMap<>();
+    workFlowDAO.findStoppedMoves(workFlowIds).forEach(row -> projectIds.put((Long) row[0], row[1] == null ? 0L : (Long) row[1]));
+    return projectIds;
   }
 
   /**
@@ -2064,12 +2094,22 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    */
   private ProjectMoveState readMoveState(long workFlowId, String token) {
     Object[] row = workFlowDAO.findMoveState(workFlowId, token);
-    if (row == null) {
-      return null;
-    }
-    return new ProjectMoveState(row[0] == null ? 0 : ((Number) row[0]).longValue(),
-                                (String) row[1],
-                                row[2] == null ? 0 : ((Number) row[2]).longValue(),
-                                row[3] == null ? 0 : ((Number) row[3]).intValue());
+    return row == null ? null : toMoveState(row[0], row[1], row[2], row[3]);
+  }
+
+  /**
+   * Maps the move columns a query read to a move state.
+   *
+   * @param seq the move sequence
+   * @param requestedBy the user id who requested the move
+   * @param projectId the process's project id
+   * @param attempts the passes started
+   * @return the state
+   */
+  private static ProjectMoveState toMoveState(Object seq, Object requestedBy, Object projectId, Object attempts) {
+    return new ProjectMoveState(seq == null ? 0 : ((Number) seq).longValue(),
+                                (String) requestedBy,
+                                projectId == null ? 0 : ((Number) projectId).longValue(),
+                                attempts == null ? 0 : ((Number) attempts).intValue());
   }
 }

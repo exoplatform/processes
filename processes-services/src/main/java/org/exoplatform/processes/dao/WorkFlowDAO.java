@@ -308,19 +308,22 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
   }
 
   /**
-   * Claims the move of a process for one pass: it succeeds only when a move is
-   * pending, its next attempt is due and no other pass holds an unexpired
-   * claim. Runs in the caller's transaction.
+   * Claims the move of a process for one pass, and counts the attempt: it
+   * succeeds only when a move is pending, its next attempt is due, fewer than
+   * the maximum were started and no other pass holds an unexpired claim. Runs
+   * in the caller's transaction.
    *
    * @param workFlowId the process id
    * @param token the pass's own random token
    * @param now the current time, in epoch milliseconds
    * @param until when the claim expires, in epoch milliseconds
+   * @param maxAttempts how many passes may start before the move stops
    * @return 1 when the pass holds the claim, 0 otherwise
    */
-  public int claimMove(long workFlowId, String token, long now, long until) {
+  public int claimMove(long workFlowId, String token, long now, long until, int maxAttempts) {
     return getEntityManager().createNamedQuery("WorkFlow.claimMove")
                              .setParameter("id", workFlowId)
+                             .setParameter("maxAttempts", maxAttempts)
                              .setParameter("token", token)
                              .setParameter("now", now)
                              .setParameter("until", until)
@@ -360,21 +363,73 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
   }
 
   /**
-   * Stops the move of a process whose project no longer exists: no pass runs
-   * again until a save sets another project. Written only when no save changed
-   * the project since the pass started, and the pass still holds the claim.
+   * Stops the move of a process from the pass that holds it: no pass runs
+   * again until a save restarts it. Conditioned as
+   * {@link #clearMove(long, long, String, long)}.
    *
    * @param workFlowId the process id
    * @param seq the move sequence the pass started with
    * @param token the pass's token
+   * @param now the current time, in epoch milliseconds
    * @return 1 when the move was stopped, 0 otherwise
    */
-  public int stopMove(long workFlowId, long seq, String token) {
+  public int stopMove(long workFlowId, long seq, String token, long now) {
     return getEntityManager().createNamedQuery("WorkFlow.stopMove")
                              .setParameter("id", workFlowId)
                              .setParameter("seq", seq)
                              .setParameter("token", token)
+                             .setParameter("now", now)
                              .executeUpdate();
+  }
+
+  /**
+   * Reads the moves whose attempts are used up and that no pass holds: their
+   * last pass ended without writing its result, or the maximum was lowered.
+   *
+   * @param maxAttempts how many passes may start before the move stops
+   * @param now the current time, in epoch milliseconds
+   * @return for each, the process id, the move sequence, the user id who
+   *         requested the move, the process's project id and the attempts
+   */
+  public List<Object[]> findExhaustedMoves(int maxAttempts, long now) {
+    return getEntityManager().createNamedQuery("WorkFlow.findExhaustedMoves", Object[].class)
+                             .setParameter("maxAttempts", maxAttempts)
+                             .setParameter("now", now)
+                             .getResultList();
+  }
+
+  /**
+   * Stops a move {@link #findExhaustedMoves(int, long)} read, when it is still
+   * as read: one node only stops it, and never one a save restarted meanwhile.
+   *
+   * @param workFlowId the process id
+   * @param seq the move sequence read
+   * @param maxAttempts how many passes may start before the move stops
+   * @param now the current time, in epoch milliseconds
+   * @return 1 when the move was stopped, 0 otherwise
+   */
+  public int stopExhaustedMove(long workFlowId, long seq, int maxAttempts, long now) {
+    return getEntityManager().createNamedQuery("WorkFlow.stopExhaustedMove")
+                             .setParameter("id", workFlowId)
+                             .setParameter("seq", seq)
+                             .setParameter("maxAttempts", maxAttempts)
+                             .setParameter("now", now)
+                             .executeUpdate();
+  }
+
+  /**
+   * Reads, among processes, those whose move is stopped.
+   *
+   * @param workFlowIds the process ids
+   * @return the id and the project id of each process whose move is stopped
+   */
+  public List<Object[]> findStoppedMoves(Collection<Long> workFlowIds) {
+    if (workFlowIds == null || workFlowIds.isEmpty()) {
+      return List.of();
+    }
+    return getEntityManager().createNamedQuery("WorkFlow.findStoppedMoves", Object[].class)
+                             .setParameter("ids", new HashSet<>(workFlowIds))
+                             .getResultList();
   }
 
   /**
@@ -406,8 +461,9 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
    * @param token the pass's token
    * @param now the current time, in epoch milliseconds
    * @param nextAttempt when the next pass is due, in epoch milliseconds
-   * @param failed true to count a failed attempt, false for a verification
-   *          pass after a pass that moved requests
+   * @param failed true for a retry, which keeps the attempts counted, false
+   *          for the verification of a pass that left no request outside the
+   *          project, which resets them
    * @return 1 when the next pass was scheduled, 0 otherwise
    */
   public int rescheduleMove(long workFlowId, long seq, String token, long now, long nextAttempt, boolean failed) {
@@ -426,7 +482,7 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
    * @param workFlowId the process id
    * @param token the pass's token
    * @return the move sequence, the user id who requested the move, the
-   *         process's project id and the failed attempts, or null when the
+   *         process's project id and the attempts, or null when the
    *         pass does not hold the claim
    */
   public Object[] findMoveState(long workFlowId, String token) {
