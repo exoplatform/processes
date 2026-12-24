@@ -50,6 +50,12 @@ export default {
     titleLineShown: false,
   }),
   computed: {
+    /** @returns {String} the address of the process's image, none when it has none */
+    workflowAvatarUrl() {
+      return this.work.workFlow && this.work.workFlow.illustrativeAttachment
+                                && this.work.workFlow.illustrativeAttachment.id
+                                && `${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/processes/illustration/${this.work.workFlow.id}`;
+    },
     /** @returns {Array} the request's copies of the process's documents, for the requester to fill in */
     documentsToFill() {
       const names = this.processDocuments.map(storedName);

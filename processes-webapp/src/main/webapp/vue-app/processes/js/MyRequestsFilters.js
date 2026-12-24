@@ -155,9 +155,44 @@ export function statusLabel(status, finished, translate) {
   if (!status) {
     return finished ? translate('processes.request.validated') : '';
   }
+  return statusName(status, translate);
+}
+
+/**
+ * Translates the name of a task's column, or keeps the name when no translation exists.
+ *
+ * @param {String} status the name of the column
+ * @param {Function} translate the page's $t
+ * @returns {String} the label
+ */
+export function statusName(status, translate) {
   const key = `tasks.status.${status}`;
   const translation = translate(key);
   return translation === key && status || translation;
+}
+
+/**
+ * Builds the status choices of « My requests »: all, each column of the processes' task projects, drafts,
+ * and the archived requests. Columns shown with the same label are one choice, valued with the first of
+ * their names: two projects' « InProgress » and « RequestInProgress » columns both read « In Progress »,
+ * and the list matches a choice by its label.
+ *
+ * @param {Array} statuses the columns of the processes' task projects
+ * @param {String} allValue the value of the choice that keeps every status
+ * @param {Function} translate the page's $t
+ * @returns {Array} the choices, as {text, value}
+ */
+export function statusChoices(statuses, allValue, translate) {
+  const items = [{text: translate('processes.myRequests.filter.all'), value: allValue}];
+  (statuses || []).forEach(status => {
+    const text = status && status.name && statusName(status.name, translate);
+    if (text && !items.find(item => item.value === status.name || item.text === text)) {
+      items.push({text, value: status.name});
+    }
+  });
+  items.push({text: translate('processes.myWorks.status.draft'), value: 'drafts'});
+  items.push({text: translate('label.task.completed'), value: 'completed'});
+  return items;
 }
 
 /**

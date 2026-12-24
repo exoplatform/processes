@@ -24,13 +24,12 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
       @filter-expand="filterExpand = $event"
       @filter-text-input-end-typing="updateQuery">
       <template #left>
-        <span
+        <my-requests-count
           v-if="!hideFilters"
-          id="myRequestsCount"
-          class="my-requests-count text-light-color subtitle-2"
-          aria-live="polite">
-          {{ countLabel }}
-        </span>
+          :filtered="filtered"
+          :total-count="totalCount"
+          :drafts-count="draftsCount"
+          :shown-count="shownCount" />
       </template>
       <!-- the two buttons sit in the slot directly, so the toolbar's right section can order
            « Archive all » before its filter icon (processes.less): archive, filter, advanced filter.
@@ -48,30 +47,13 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
           @click="$emit('archive-all')">
           <v-icon class="icon-default-color" size="20">fa-archive</v-icon>
         </v-btn>
-        <v-btn
+        <filter-count-button
           id="myRequestsAdvancedFilterButton"
-          :aria-label="advancedFilterLabel"
-          :title="advancedFilterLabel"
-          class="px-0 ms-4"
-          small
-          icon
-          @click="openFilterDrawer">
-          <v-badge
-            :value="filtersCount > 0"
-            :content="filtersCount"
-            class="processes-filter-count"
-            color="primary"
-            offset-x="8"
-            offset-y="8"
-            bordered
-            overlap>
-            <v-icon
-              :class="filtersCount && 'primary--text' || 'icon-default-color'"
-              size="20">
-              fa-sliders-h
-            </v-icon>
-          </v-badge>
-        </v-btn>
+          :count="filtersCount"
+          label-none="processes.myRequests.filter.advanced"
+          label-one="processes.myRequests.filter.advancedOne"
+          label-many="processes.myRequests.filter.advancedCount"
+          @click="openFilterDrawer" />
       </template>
     </application-toolbar>
     <my-requests-filter-drawer
@@ -84,7 +66,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script>
-import {GROUP_BY_NONE, readGroupBy, storeGroupBy} from '../../js/MyRequestsFilters.js';
+import {GROUP_BY_NONE, readGroupBy, statusChoices, storeGroupBy} from '../../js/MyRequestsFilters.js';
 
 export default {
   props: {
@@ -129,25 +111,9 @@ export default {
     filterExpand: false,
   }),
   computed: {
-    /**
-     * Builds the status choices: all, each column of the processes' task projects, drafts, and the
-     * archived requests. Columns shown with the same label are one choice, valued with the first of
-     * their names: two projects' « InProgress » and « RequestInProgress » columns both read
-     * « In Progress », and the list matches a choice by its label.
-     *
-     * @returns {Array} the choices, as {text, value}
-     */
+    /** @returns {Array} the status choices, as {text, value} */
     filterItems() {
-      const items = [{text: this.$t('processes.myRequests.filter.all'), value: this.ALL_FILTER}];
-      (this.availableWorkStatuses || []).forEach(status => {
-        const text = status && status.name && this.statusI18n(status.name);
-        if (text && !items.find(item => item.value === status.name || item.text === text)) {
-          items.push({text, value: status.name});
-        }
-      });
-      items.push({text: this.$t('processes.myWorks.status.draft'), value: 'drafts'});
-      items.push({text: this.$t('label.task.completed'), value: 'completed'});
-      return items;
+      return statusChoices(this.availableWorkStatuses, this.ALL_FILTER, key => this.$t(key));
     },
     /**
      * Tells whether a filter is applied.
@@ -164,40 +130,6 @@ export default {
      */
     filtersCount() {
       return (this.workflowId !== this.ALL_FILTER ? 1 : 0) + (this.filter !== this.ALL_FILTER ? 1 : 0);
-    },
-    /**
-     * Names the advanced filter button, with the number of filters it holds when some are chosen.
-     *
-     * @returns {String} the name
-     */
-    advancedFilterLabel() {
-      if (!this.filtersCount) {
-        return this.$t('processes.myRequests.filter.advanced');
-      }
-      return this.filtersCount === 1
-        ? this.$t('processes.myRequests.filter.advancedOne')
-        : this.$t('processes.myRequests.filter.advancedCount', {0: this.filtersCount});
-    },
-    /**
-     * Says how many requests the list holds, « 13 requests · 2 drafts », or how many of them
-     * the filters keep, « 2 of 13 requests ».
-     *
-     * @returns {String} the count
-     */
-    countLabel() {
-      if (this.filtered) {
-        return this.$t('processes.myRequests.count.filtered', {0: this.shownCount, 1: this.totalCount});
-      }
-      const requests = this.totalCount === 1
-        ? this.$t('processes.myRequests.count.request')
-        : this.$t('processes.myRequests.count.requests', {0: this.totalCount});
-      if (!this.draftsCount) {
-        return requests;
-      }
-      const drafts = this.draftsCount === 1
-        ? this.$t('processes.myRequests.count.draft')
-        : this.$t('processes.myRequests.count.drafts', {0: this.draftsCount});
-      return `${requests} · ${drafts}`;
     },
   },
   created() {
@@ -241,7 +173,7 @@ export default {
     },
     /**
      * Sends the text, the process, the status and the grouping to the list, which filters the
-     * requests it holds, and, when the status changed, tells the application, which loads the completed
+     * requests it holds and, told when the status changed, loads the completed
      * requests only when « completed » is chosen.
      *
      * @param {Boolean} statusChanged whether the status is what changed
@@ -254,17 +186,6 @@ export default {
       if (statusChanged) {
         this.$root.$emit('work-filter-changed', {status});
       }
-    },
-    /**
-     * Translates a task status name, or keeps the name when no translation exists.
-     *
-     * @param {String} value the status name
-     * @returns {String} the label
-     */
-    statusI18n(value) {
-      const key = `tasks.status.${value}`;
-      const translation = this.$t(key);
-      return translation === key && value || translation;
     },
   },
 };

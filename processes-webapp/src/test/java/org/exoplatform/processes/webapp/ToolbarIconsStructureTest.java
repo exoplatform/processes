@@ -39,6 +39,8 @@ class ToolbarIconsStructureTest {
 
   private static final Path MY_REQUESTS = COMPONENTS.resolve("my-requests/MyWorkListToolbar.vue");
 
+  private static final Path FILTER      = COMPONENTS.resolve("commons/FilterCountButton.vue");
+
   private static final Path PROCESSES   = COMPONENTS.resolve("WorkFlowListToolbar.vue");
 
   @Test
@@ -50,24 +52,24 @@ class ToolbarIconsStructureTest {
   }
 
   @Test
-  void myRequestsAdvancedFilterIsASmallButtonAfterTheFilterIcon() throws IOException {
-    String button = button(read(MY_REQUESTS), "myRequestsAdvancedFilterButton");
-    assertSmallIconButton(button);
-    assertTrue(button.contains("class=\"px-0 ms-4\""), "the advanced filter stands 16px after the filter icon");
-    assertTrue(Pattern.compile("size=\"20\">\\s*fa-sliders-h\\s*</v-icon>").matcher(button).find(),
-               "the advanced filter shows the solid 20px sliders icon");
-  }
-
-  @Test
-  void processesFilterIsASmallButtonAfterTheFilterIcon() throws IOException {
-    String template = read(PROCESSES);
-    String button = button(template, "processesFilterButton");
+  void theFilterButtonIsASmallButtonAfterTheFilterIcon() throws IOException {
+    String component = read(FILTER);
+    String button = component.substring(component.indexOf("<v-btn"), component.indexOf("</v-btn>"));
     assertSmallIconButton(button);
     assertTrue(button.contains("class=\"px-0 ms-4\""), "the filter button stands 16px after the filter icon");
     assertTrue(Pattern.compile("size=\"20\">\\s*fa-sliders-h\\s*</v-icon>").matcher(button).find(),
                "the filter button shows the solid 20px sliders icon");
+  }
+
+  @Test
+  void bothToolbarsShowTheFilterButtonWithNoMarginOfTheirOwn() throws IOException {
+    assertTrue(Pattern.compile("<filter-count-button\\s+id=\"myRequestsAdvancedFilterButton\"").matcher(read(MY_REQUESTS)).find(),
+               "« My requests » shows the filter button");
+    String template = read(PROCESSES);
     int id = template.indexOf("id=\"processesFilterButton\"");
-    String wrapper = template.substring(template.lastIndexOf("<div", id), template.lastIndexOf("<v-btn", id));
+    assertTrue(id > 0, "the processes toolbar shows the filter button");
+    String wrapper = template.substring(template.lastIndexOf("<div", id), id);
+    assertTrue(wrapper.contains("<filter-count-button"), "it is the shared one");
     assertFalse(wrapper.matches("(?s).*\\bm[se]-\\d.*"), "the button's wrapper adds no margin of its own");
   }
 

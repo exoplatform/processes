@@ -68,8 +68,7 @@ export default {
       if (!taskId) {
         return Promise.resolve();
       }
-      return fetch(`${eXo.env.portal.context}/${eXo.env.portal.rest}/tasks/${taskId}`, {credentials: 'include'})
-        .then(resp => (resp && resp.ok ? resp.json() : null))
+      return this.$processesService.getTask(taskId)
         .then(task => {
           if (task && task.editable === true && this.work === work) {
             this.taskLink = `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}/tasks/taskDetail/${taskId}`;

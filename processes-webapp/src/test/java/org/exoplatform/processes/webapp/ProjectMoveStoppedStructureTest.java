@@ -61,7 +61,7 @@ class ProjectMoveStoppedStructureTest {
     String card = read("WorkFlowCardItem.vue");
     int line = card.indexOf("v-if=\"stoppedMoveLabel\"");
     assertTrue(line > card.indexOf("class=\"workflow-card-description"));
-    assertTrue(line < card.indexOf("class=\"workflow-card-footer"));
+    assertTrue(line < card.indexOf("<workflow-card-open-requests"));
     assertTrue(card.contains("[label, this.categoriesLabel, this.stoppedMoveLabel]"));
   }
 
@@ -73,10 +73,10 @@ class ProjectMoveStoppedStructureTest {
    */
   @Test
   void theEditorRestartsAStoppedMoveWithNoChange() throws IOException {
-    String editor = read("AddWorkFlowDrawer.vue");
-    assertTrue(editor.contains("id=\"processStoppedMoveNotice\""));
-    assertTrue(editor.contains("(this.editChanged || this.moveStopped)"));
-    assertTrue(editor.contains("Number.isFinite(this.workflow.stoppedMoveRequestsCount)"));
+    assertTrue(read("process-editor/ProcessMoveNotice.vue").contains("id=\"processStoppedMoveNotice\""));
+    assertTrue(read("process-editor/ProcessEditorManagement.vue").contains("<process-move-notice"));
+    assertTrue(read("../js/ProcessEditorChangesMixin.js").contains("(this.editChanged || this.moveStopped)"));
+    assertTrue(read("../js/ProcessEditorProjectMixin.js").contains("Number.isFinite(this.workflow.stoppedMoveRequestsCount)"));
   }
 
   /**
@@ -87,7 +87,7 @@ class ProjectMoveStoppedStructureTest {
    */
   @Test
   void theNotificationsAddressOpensTheEditor() throws IOException {
-    String processes = read("Processes.vue");
+    String processes = read("../js/ProcessesRoutingMixin.js");
     assertTrue(processes.contains("path.endsWith('/editProcess')"));
     assertTrue(processes.contains("workflow.acl && workflow.acl.canEdit"));
   }

@@ -25,8 +25,8 @@
  * saves send once and a refused one never blocks the next. The add-on
  * sections (ref requestSections) send their values with each save and are
  * told when a save succeeded or which field a refusal names. The drawer
- * provides work, editDraft, viewMode, saving, emptyOrValidWorkDescription,
- * entityType, attachments and openKey, which each opening increments. A
+ * provides work, editDraft, viewMode, saving, maxLength, entityType,
+ * attachments and openKey, which each opening increments. A
  * refused save rejects with an error carrying the refusal: its code and the
  * refused field's key, the code being the generic message for a refusal the
  * user cannot act on (403, 404, 500).
@@ -44,6 +44,14 @@ export default {
     submitted: false,
   }),
   computed: {
+    /** @returns {Boolean} true when the request has a message within its length limit */
+    validWorkDescription() {
+      return this.work?.description?.length > 0 && this.$utils.htmlToText(this.work.description).length <= this.maxLength;
+    },
+    /** @returns {Boolean} true when a draft's message may be saved: none, or one within its length limit */
+    emptyOrValidWorkDescription() {
+      return this.validWorkDescription || !this.work?.description?.length;
+    },
     hasDraft() {
       return !!(this.editDraft && this.work && this.work.id);
     },
