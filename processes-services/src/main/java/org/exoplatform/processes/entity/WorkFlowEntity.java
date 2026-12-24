@@ -32,6 +32,7 @@ import lombok.Data;
 @NamedQuery(name = "WorkFlow.findDisabledWorkFlows", query = "SELECT DISTINCT c FROM WorkFlow c where c.enabled = false order by c.id desc")
 // The move of a process's requests to another task project: only these bulk
 // updates write the move columns, which the managed entity never writes
+@NamedQuery(name = "WorkFlow.findPendingMoveProjectId", query = "SELECT w.projectId FROM WorkFlow w WHERE w.id = :id AND w.projectMovePending = true")
 @NamedQuery(name = "WorkFlow.requestMove", query = "UPDATE WorkFlow w SET w.projectMovePending = true, w.moveSeq = w.moveSeq + 1, w.moveAttempts = 0, w.moveNextAttempt = :now, w.moveRequestedBy = :requestedBy WHERE w.id = :id")
 @NamedQuery(name = "WorkFlow.claimMove", query = "UPDATE WorkFlow w SET w.moveOwner = :token, w.moveLeaseUntil = :until WHERE w.id = :id AND w.projectMovePending = true AND w.moveNextAttempt IS NOT NULL AND w.moveNextAttempt <= :now AND (w.moveOwner IS NULL OR w.moveLeaseUntil < :now)")
 @NamedQuery(name = "WorkFlow.renewMove", query = "UPDATE WorkFlow w SET w.moveLeaseUntil = :until WHERE w.id = :id AND w.moveOwner = :token AND w.moveLeaseUntil >= :now")

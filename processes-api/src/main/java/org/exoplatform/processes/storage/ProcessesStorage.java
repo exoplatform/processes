@@ -170,6 +170,8 @@ public interface ProcessesStorage {
    * @param userId user Id
    * @return {@link Work}
    * @throws IllegalArgumentException
+   * @throws IllegalArgumentException also when the request already exists: see
+   *           {@link #updateRequest(Work, boolean)}
    */
   Work saveWork(Work work, long userId) throws IllegalArgumentException;
 
@@ -243,41 +245,79 @@ public interface ProcessesStorage {
   void deleteWorkById(Long workId);
 
   /**
-   * update the completed property of the task of a work to completed or uncompleted
+   * Moves a request's task to its process's project while the process's move is
+   * pending. Without a pending move the task stays where it is, a project it
+   * was moved to by hand included. Called before the write of a cancel, a
+   * decision or an edit, never inside its transaction.
    *
-   * @param workId work id
-   * @param completed work completed property, can be true or false
-   * @return {@link Work}
-   * */
+   * @param workId the request id
+   */
+  void applyPendingMove(long workId);
+
+  /**
+   * Cancels a request, in one transaction that first locks its record: its
+   * task is completed, its column left as it is, and its record is marked
+   * cancelled, or neither.
+   *
+   * @param workId the request id
+   * @return true when this call cancelled it, false when it was already
+   *         cancelled
+   * @throws IllegalArgumentException with the code
+   *           {@code processes.request.closed} when it is closed otherwise
+   * @throws jakarta.persistence.EntityNotFoundException when it does not exist
+   */
+  boolean cancelRequest(long workId);
+
+  /**
+   * Completes or reopens the task of a request, in one transaction that first
+   * locks its record
+   *
+   * @param workId the request id
+   * @param completed true to complete it, false to reopen it
+   * @return the request
+   * @throws IllegalArgumentException with the code
+   *           {@code processes.request.closed} when a request to complete is
+   *           already closed
+   * @throws jakarta.persistence.EntityNotFoundException when it does not exist
+   */
   Work updateWorkCompleted(Long workId, boolean completed);
 
   /**
-   * Writes a request's own state, which no column of its task project
-   * carries: the requester's cancel and archive flags on its request record,
-   * and its task's completion; when the completion fails, the flags are
-   * written back as they were, unless that write fails too, and the
-   * completion's failure is thrown. It is the platform's own
-   * write, with no user's permission: the caller checks the user's right.
+   * Saves the title, the description, the column and the completion of a
+   * request, in one transaction that first locks its record
    *
-   * @param workId the request's task id
-   * @param canceled the cancelled flag to write, null to keep it
-   * @param archived the archived flag to write, null to keep it
-   * @param completed the task's completion to write, null to keep it
-   * @return the request as stored after the write
+   * @param work the request to save
+   * @param formerlyCompleted whether the request was closed when the change was
+   *          made
+   * @return the saved request
+   * @throws IllegalArgumentException with the code
+   *           {@code processes.request.closed} when the request was closed since
+   * @throws jakarta.persistence.EntityNotFoundException when it does not exist
+   */
+  Work updateRequest(Work work, boolean formerlyCompleted);
+
+  /**
+   * Writes the state of a request, in one transaction: its task's completion
+   * first, then the flags of its record, so that the completion of a cancel is
+   * never read as one that clears a leftover mark
+   *
+   * @param workId the request id
+   * @param canceled whether the request is cancelled, null to keep the flag
+   * @param archived whether the request is archived, null to keep the flag
+   * @param completed the completion of its task, null to leave the task as it is
+   * @return the request
+   * @throws jakarta.persistence.EntityNotFoundException when it does not exist
    */
   Work saveRequestState(long workId, Boolean canceled, Boolean archived, Boolean completed);
 
   /**
-   * Clears the cancelled mark of a request whose task was just completed,
-   * unless that completion is the one a cancel runs on the current thread
-   * through {@link #saveRequestState}: a mark seen at any other completion
-   * was left by a cancel interrupted before its task's completion. It is the
-   * platform's own write, with no user's permission.
+   * Clears the cancelled mark that an open request may still carry, when its
+   * task is completed by someone else than its cancel, so that it reads
+   * decided. The cancel itself marks the record after its completion, in the
+   * same transaction, so its mark is never seen here.
    *
-   * @param workId the completed request's task id
-   * @return true when a leftover mark was cleared, false when the task has no
-   *         request record, the record has no mark, or the completion is the
-   *         cancel's own
+   * @param workId the request id
+   * @return true when a mark was cleared
    */
   boolean clearLeftoverCancel(long workId);
 

@@ -66,6 +66,9 @@
 <script>
 import {COMPLETED_PAGE_SIZE} from '../js/MyRequestsFilters.js';
 
+/** The codes of a refused cancel that are shown with their own label */
+const CANCEL_REFUSALS = ['processes.request.busy', 'processes.request.closed'];
+
 export default {
   data () {
     return {
@@ -239,7 +242,8 @@ export default {
       this.$refs.addWorkFlow.open(event.workflow, event.mode);
     });
     this.$root.$on('show-work-comments', (work, comments) => {
-      this.work = work;
+      // A user opens the comments of their own requests only, and may always comment on them
+      this.work = Object.assign({}, work, {commentable: true});
       this.workComments = comments;
       this.$root.$emit('displayTaskComment');
       const spacePath = eXo.env.portal.spaceName ? `${eXo.env.portal.context}/g/:spaces:${eXo.env.portal.spaceGroup}/${eXo.env.portal.selectedNodeUri}` : null;
@@ -930,8 +934,9 @@ export default {
       return this.$processesService.cancelWork(work.id).then(canceledWork => {
         this.$root.$emit('work-canceled', canceledWork);
         this.displayMessage({type: 'success', message: this.$t('processes.work.cancel.success.message')});
-      }).catch(() => {
-        this.displayMessage({type: 'error', message: this.$t('processes.work.cancel.error.message')});
+      }).catch(error => {
+        const refusal = CANCEL_REFUSALS.includes(error && error.message) ? error.message : 'processes.work.cancel.error.message';
+        this.displayMessage({type: 'error', message: this.$t(refusal)});
       });
     },
     /**

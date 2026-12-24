@@ -99,12 +99,9 @@ public class ProcessesStorageImpl implements ProcessesStorage {
 
   private static final Log                 LOG                      = ExoLogger.getLogger(ProcessesStorageImpl.class);
 
-  /**
-   * The task id whose completion {@link #saveRequestState} runs on the
-   * current thread, read by {@link #clearLeftoverCancel(long)} from Task's
-   * synchronous update listener (EXO-94985).
-   */
-  private static final ThreadLocal<Long>   STATE_COMPLETION         = new ThreadLocal<>();
+  /** The code of a change refused because the request is closed */
+  private static final String              REQUEST_CLOSED           = "processes.request.closed";
+
   private static final String              WORK_DRAFT_ENTITY_TYPE   = "workdraft";
   private static final String              TASK_ENTITY_TYPE         = "task";
   private static final String              WORKFLOW_ENTITY_TYPE     = "workflow";
@@ -921,34 +918,6 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   }
 
   /**
-   * Updates a request's task: its title, description, completion and status.
-   * A task not in its process's stored project, which a move has not reached
-   * yet, is moved there first, so that a request update racing the move never
-   * sends its task back to the former project; the status is then the stored
-   * project's status of that name.
-   *
-   * @param work the request, its fields checked by the service
-   * @return the updated task
-   */
-  private TaskDto updateWorkTask(Work work) {
-    long projectId = moveToStoredProject(work.getId(), work.getProjectId());
-    TaskDto taskDto;
-    try {
-      taskDto = taskService.getTask(work.getId());
-    } catch (EntityNotFoundException e) {
-      throw new IllegalArgumentException("Task not found");
-    }
-    taskDto.setDescription(work.getDescription());
-    taskDto.setTitle(work.getTitle());
-    taskDto.setCompleted(work.isCompleted());
-    StatusDto status = work.getStatus() == null ? null : findStatusByName(projectId, work.getStatus());
-    if (status != null) {
-      taskDto.setStatus(status);
-    }
-    return taskService.updateTask(taskDto);
-  }
-
-  /**
    * {@inheritDoc}
    */
   @Override
@@ -964,8 +933,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       TaskDto taskDto = createRequestTask(work, identity, userId);
       return completeRequest(taskDto, work, userId);
     } else {
-      TaskDto taskDto = updateWorkTask(work);
-      return withRequestWorkFlow(EntityMapper.taskToWork(taskDto));
+      throw new IllegalArgumentException("an existing request is saved by updateRequest");
     }
   }
 
@@ -1202,95 +1170,116 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   }
 
   /**
+   * {@inheritDoc}
+   */
+  @Override
+  @ContainerTransactional(atomic = true)
+  public boolean cancelRequest(long workId) {
+    boolean canceled = lockRequest(workId).isCanceledRequest();
+    TaskDto taskDto = getRequestTask(workId);
+    if (taskDto.isCompleted()) {
+      if (canceled) {
+        return false;
+      }
+      throw new IllegalArgumentException(REQUEST_CLOSED);
+    }
+    saveRequestState(workId, Boolean.TRUE, null, Boolean.TRUE);
+    return true;
+  }
+
+  /**
    * {@inheritDoc} The request returned names the process it was created for,
    * from its request record.
    */
   @Override
+  @ContainerTransactional(atomic = true)
   public Work updateWorkCompleted(Long workId, boolean completed) {
-    TaskDto taskDto;
-    moveToStoredProject(workId, 0);
-    try {
-      taskDto = taskService.getTask(workId);
-      if (taskDto != null) {
-        taskDto.setCompleted(completed);
-        taskDto = taskService.updateTask(taskDto);
-      }
-    } catch (EntityNotFoundException e) {
-      throw new jakarta.persistence.EntityNotFoundException("work not found");
+    lockRequest(workId);
+    TaskDto taskDto = getRequestTask(workId);
+    if (completed && taskDto.isCompleted()) {
+      throw new IllegalArgumentException(REQUEST_CLOSED);
     }
-    return withRequestWorkFlow(EntityMapper.taskToWork(taskDto));
+    taskDto.setCompleted(completed);
+    return withRequestWorkFlow(EntityMapper.taskToWork(taskService.updateTask(taskDto)));
   }
 
   /**
-   * {@inheritDoc} The record's flags are written first, in their own
-   * transaction, then the task's completion through Task, which commits it and
-   * broadcasts its update after that commit, as for any task update: no
-   * transaction of processes wraps it, so Task's listeners never read the task
-   * before its write is committed. Between the two commits a reader sees the
-   * new flags on an open task, which reads pending
-   * ({@link org.exoplatform.processes.util.RequestState}). When the task's
-   * write fails, the record's former flags are written back and the task's
-   * failure is thrown: a cancel left without its completion would read
-   * cancelled at the next completion, and an upgrade step would not be read
-   * again by the next run. The new flags stay on the open task only when that
-   * write-back fails too, its failure logged and attached to the thrown one,
-   * or when the process stops between the two writes. The request then reads
-   * pending; a cancel retried by the requester completes it as cancelled, and
-   * any other completion, by a manager in Tasks or in processes, clears the
-   * mark through {@link #clearLeftoverCancel(long)}, so it reads decided. That
-   * clear is a write of its own, after Task's commit: a stop or a failed write
-   * between the two leaves the completed request reading cancelled, and only a
-   * reopen of its task clears it then. The
-   * completion this write runs is marked on the current thread meanwhile, so
-   * that Task's update listener keeps the mark of this cancel.
+   * {@inheritDoc}
    */
   @Override
-  public Work saveRequestState(long workId, Boolean canceled, Boolean archived, Boolean completed) {
-    RequestEntity request = requestDAO.find(workId);
+  @ContainerTransactional(atomic = true)
+  public Work updateRequest(Work work, boolean formerlyCompleted) {
+    lockRequest(work.getId());
+    TaskDto taskDto = getRequestTask(work.getId());
+    if (taskDto.isCompleted() && !formerlyCompleted) {
+      throw new IllegalArgumentException(REQUEST_CLOSED);
+    }
+    taskDto.setDescription(work.getDescription());
+    taskDto.setTitle(work.getTitle());
+    if (work.isCompleted() != formerlyCompleted) {
+      // An edit that leaves the completion alone keeps the stored one
+      taskDto.setCompleted(work.isCompleted());
+    }
+    ProjectDto project = taskDto.getStatus() == null ? null : taskDto.getStatus().getProject();
+    StatusDto status = work.getStatus() == null || project == null ? null : findStatusByName(project.getId(), work.getStatus());
+    if (status != null) {
+      taskDto.setStatus(status);
+    }
+    return withRequestWorkFlow(EntityMapper.taskToWork(taskService.updateTask(taskDto)));
+  }
+
+  /**
+   * Locks a request's record until the end of the transaction, which reads it
+   * and its task as last committed.
+   *
+   * @param workId the request id
+   * @return the record
+   */
+  private RequestEntity lockRequest(long workId) {
+    RequestEntity request = requestDAO.findForUpdate(workId);
     if (request == null) {
       throw new jakarta.persistence.EntityNotFoundException("request not found");
     }
-    Boolean formerCanceled = request.getCanceled();
-    Boolean formerArchived = request.getArchived();
-    boolean flagsWritten = writeRequestFlags(request, canceled, archived);
-    if (completed == null) {
-      return getWorkById(workId);
-    }
-    Long formerStateCompletion = STATE_COMPLETION.get();
-    STATE_COMPLETION.set(workId);
+    return request;
+  }
+
+  private TaskDto getRequestTask(long workId) {
+    TaskDto taskDto;
     try {
-      return updateWorkCompleted(workId, completed);
-    } catch (RuntimeException e) {
-      if (flagsWritten) {
-        restoreRequestFlags(request, formerCanceled, formerArchived, e);
-      }
-      throw e;
-    } finally {
-      if (formerStateCompletion == null) {
-        STATE_COMPLETION.remove();
-      } else {
-        STATE_COMPLETION.set(formerStateCompletion);
-      }
+      taskDto = taskService.getTask(workId);
+    } catch (EntityNotFoundException e) {
+      throw new jakarta.persistence.EntityNotFoundException("work not found");
     }
+    if (taskDto == null) {
+      throw new jakarta.persistence.EntityNotFoundException("work not found");
+    }
+    return taskDto;
   }
 
   /**
-   * {@inheritDoc} The completion a state's write runs is known by its task id
-   * on the current thread, which Task's synchronous update broadcast runs on.
-   * A cancel still running on another thread or node is not known: a
-   * manager's completion landing between that cancel's two writes clears its
-   * mark; the cancel's own completion, read from its stale view of the open
-   * task, is a second completion for Task's listeners and keeps the cleared
-   * mark cleared, so the request reads decided while the cancel still
-   * notifies. That cancel cannot tell,
-   * since what it reads of the task and of the record comes from its own
-   * request's persistence context, loaded before.
+   * {@inheritDoc}
+   */
+  @Override
+  @ContainerTransactional(atomic = true)
+  public Work saveRequestState(long workId, Boolean canceled, Boolean archived, Boolean completed) {
+    if (requestDAO.find(workId) == null) {
+      throw new jakarta.persistence.EntityNotFoundException("request not found");
+    }
+    if (completed != null) {
+      TaskDto taskDto = getRequestTask(workId);
+      taskDto.setCompleted(completed);
+      taskService.updateTask(taskDto);
+    }
+    // Read after the completion, whose listener may have cleared a mark
+    writeRequestFlags(requestDAO.find(workId), canceled, archived);
+    return getWorkById(workId);
+  }
+
+  /**
+   * {@inheritDoc}
    */
   @Override
   public boolean clearLeftoverCancel(long workId) {
-    if (Long.valueOf(workId).equals(STATE_COMPLETION.get())) {
-      return false;
-    }
     RequestEntity request = requestDAO.find(workId);
     if (request == null || !Boolean.TRUE.equals(request.getCanceled())) {
       return false;
@@ -1298,28 +1287,6 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     request.setCanceled(Boolean.FALSE);
     requestDAO.update(request);
     return true;
-  }
-
-  /**
-   * Writes a request record's former flags back after its task's write
-   * failed. A write-back that fails too is logged and added to the task's
-   * failure as suppressed, which stays the one thrown: the record then keeps
-   * the new flags, which read pending as long as the task is open.
-   *
-   * @param request the request record
-   * @param formerCanceled the cancelled flag before the write
-   * @param formerArchived the archived flag before the write
-   * @param failure the task's write failure
-   */
-  private void restoreRequestFlags(RequestEntity request, Boolean formerCanceled, Boolean formerArchived, RuntimeException failure) {
-    request.setCanceled(formerCanceled);
-    request.setArchived(formerArchived);
-    try {
-      requestDAO.update(request);
-    } catch (RuntimeException restoreFailure) {
-      LOG.warn("The state of the request {} could not be written back after its task's write failed", request.getTaskId(), restoreFailure);
-      failure.addSuppressed(restoreFailure);
-    }
   }
 
   /**
@@ -1924,28 +1891,19 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   }
 
   /**
-   * Moves a request's task to its process's stored project when it is not
-   * there yet. A process whose stored project no longer exists leaves the
-   * task where it is.
-   *
-   * @param taskId the request's task id
-   * @param currentProjectId the project the task is in, as the caller read it
-   * @return the project the task is in after the call: the stored project, or
-   *         the given one when the task has no request record or the stored
-   *         project is not known
+   * {@inheritDoc}
    */
-  private long moveToStoredProject(long taskId, long currentProjectId) {
-    Long workFlowId = getRequestWorkFlowId(taskId);
-    Long storedProjectId = workFlowId == null ? null : workFlowDAO.findProjectId(workFlowId);
-    if (storedProjectId == null || storedProjectId <= 0 || storedProjectId == currentProjectId) {
-      return currentProjectId;
+  @Override
+  public void applyPendingMove(long workId) {
+    Long workFlowId = getRequestWorkFlowId(workId);
+    Long projectId = workFlowId == null ? null : workFlowDAO.findPendingMoveProjectId(workFlowId);
+    if (projectId == null || projectId <= 0) {
+      return;
     }
     try {
-      moveTaskToProject(taskId, storedProjectId);
-      return storedProjectId;
+      moveTaskToProject(workId, projectId);
     } catch (IllegalStateException e) {
-      LOG.warn("The request {} stays in its project: its process's project {} was not found", taskId, storedProjectId);
-      return currentProjectId;
+      LOG.warn("The request {} stays in its project: its process's project {} was not found", workId, projectId);
     }
   }
 

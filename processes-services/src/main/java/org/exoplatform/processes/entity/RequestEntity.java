@@ -23,6 +23,8 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.NamedQuery;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DynamicUpdate;
+
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -33,6 +35,7 @@ import lombok.NoArgsConstructor;
  * of a task project, which several processes may feed.
  */
 @Entity(name = "ProcessesRequest")
+@NamedQuery(name = "ProcessesRequest.findByTaskId", query = "SELECT r FROM ProcessesRequest r WHERE r.taskId = :taskId")
 @NamedQuery(name = "ProcessesRequest.deleteByWorkFlowId", query = "DELETE FROM ProcessesRequest r WHERE r.workFlowId = :workFlowId")
 @NamedQuery(name = "ProcessesRequest.findByTaskIds", query = "SELECT r FROM ProcessesRequest r WHERE r.taskId IN :taskIds")
 @NamedQuery(name = "ProcessesRequest.findTaskIdsByWorkFlowId", query = "SELECT r.taskId FROM ProcessesRequest r WHERE r.workFlowId = :workFlowId ORDER BY r.taskId")
@@ -40,6 +43,7 @@ import lombok.NoArgsConstructor;
 @NamedQuery(name = "ProcessesRequest.deleteByTaskId", query = "DELETE FROM ProcessesRequest r WHERE r.taskId = :taskId")
 @NamedQuery(name = "ProcessesRequest.findWithoutStateAfter", query = "SELECT r FROM ProcessesRequest r WHERE r.canceled IS NULL AND r.archived IS NULL AND r.taskId > :afterTaskId ORDER BY r.taskId")
 @Table(name = "PROCESSES_REQUEST")
+@DynamicUpdate
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

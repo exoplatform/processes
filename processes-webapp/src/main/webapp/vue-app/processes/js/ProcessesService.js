@@ -383,15 +383,19 @@ export function archiveWork(workId, archived) {
  * Cancels one of the current user's pending requests: it closes as canceled, its column left as it is.
  *
  * @param {Number} workId the request id
- * @return {Promise} the canceled request
+ * @return {Promise} the canceled request; rejected with the refusal's code as its message
  */
 export function cancelWork(workId) {
   return fetch(`${eXo.env.portal.context}/${eXo.env.portal.rest}/v1/processes/work/${workId}/cancel`, {
     method: 'POST',
     credentials: 'include',
   }).then(resp => {
-    if (!resp || !resp.ok) {
+    if (!resp) {
       throw new Error('Error while canceling a request');
+    } else if (!resp.ok) {
+      return resp.text().then(code => {
+        throw new Error(code);
+      });
     } else {
       return resp.json();
     }
