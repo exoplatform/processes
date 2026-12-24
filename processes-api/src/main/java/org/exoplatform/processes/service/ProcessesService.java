@@ -18,6 +18,7 @@ package org.exoplatform.processes.service;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.file.services.FileStorageException;
@@ -369,4 +370,43 @@ public interface ProcessesService {
                                                                                        IllegalAccessException,
                                                                                        FileStorageException,
                                                                                        IOException;
+
+  /**
+   * Names the spaces a process lies in for the documents attached to it,
+   * whoever asks: for the attachment service, which attaches a document of a
+   * space keeping its documents inside only to a process lying in that space
+   * alone, never for a user request. A process lies in the space of its
+   * project. Whoever may submit a request reads its documents, so when its
+   * requester entries grant that right beyond the members of that space, the
+   * process also lies outside it, as a process whose requesters go beyond its
+   * space's members holds no document that space keeps inside (eXip 7.3.0.51,
+   * D-44).
+   *
+   * @param workflowId the process id
+   * @return the id of the process's space, with
+   *         {@code AttachmentEntityTypePlugin#OUTSIDE_SPACES} when its
+   *         requester entries go beyond the space's members; empty when the
+   *         process doesn't exist or lies in no space
+   */
+  Set<Long> getWorkFlowSpaceIds(long workflowId);
+
+  /**
+   * Names the spaces a request draft lies in for the documents attached to
+   * it, whoever asks: for the attachment service, never for a user request.
+   * A draft lies in the space of its process. Its requester reads its
+   * documents, so when the requester is not a member of that space, the
+   * draft also lies outside it, as the request it becomes does for the
+   * attachment service, that requester being the request's creator: a
+   * document lying in the drive of a space keeping its documents inside is
+   * then refused to the draft as it would be to the request, the draft's own
+   * copies of its process's documents included, which lie in that drive
+   * whatever space they were copied from.
+   *
+   * @param draftId the request draft id
+   * @return the id of the space of the draft's process, with
+   *         {@code AttachmentEntityTypePlugin#OUTSIDE_SPACES} when its
+   *         requester is not a member of that space; empty when the draft
+   *         doesn't exist or its process lies in no space
+   */
+  Set<Long> getWorkDraftSpaceIds(long draftId);
 }

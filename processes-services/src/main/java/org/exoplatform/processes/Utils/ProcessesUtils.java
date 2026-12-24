@@ -4,6 +4,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import org.apache.commons.lang3.StringUtils;
+
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.model.CreatorIdentityEntity;
@@ -11,6 +13,7 @@ import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
@@ -102,6 +105,37 @@ public class ProcessesUtils {
       }
     }
     return requesterEntries;
+  }
+
+  /**
+   * Reads the requester entries as a process grants them the right to submit
+   * a request ({@code EntityMapper#isGranted}): a group, which any membership
+   * of it grants, a membership, or a user name. An empty entry grants no one.
+   *
+   * @param spaceService the space service
+   * @param space the process's space
+   * @param requesterEntries the requester entries the process stores, or will
+   *          store, null for none
+   * @return true when every entry grants that right to members of the space
+   *         only: the space's group, under any membership type, or the user
+   *         name of one of its members
+   */
+  public static boolean isGrantedToMembersOnly(SpaceService spaceService, Space space, Set<String> requesterEntries) {
+    if (requesterEntries == null) {
+      return true;
+    }
+    for (String entry : requesterEntries) {
+      if (StringUtils.isBlank(entry)) {
+        continue;
+      }
+      MembershipEntry membershipEntry = entry.startsWith("/") ? new MembershipEntry(entry) : MembershipEntry.parse(entry);
+      boolean membersOnly = membershipEntry == null ? spaceService.isMember(space, entry)
+                                                    : space.getGroupId().equals(membershipEntry.getGroup());
+      if (!membersOnly) {
+        return false;
+      }
+    }
+    return true;
   }
 
   public static <S, D> void broadcast(ListenerService listenerService, String eventName, S source, D data) {

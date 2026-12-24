@@ -85,6 +85,14 @@ import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.service.ProjectService;
+import org.slf4j.LoggerFactory;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesAttachmentServiceImplTest {
@@ -215,6 +223,8 @@ public class ProcessesAttachmentServiceImplTest {
     when(identityManager.getIdentity(any())).thenReturn(userIdentity);
     when(identity.getUserId()).thenReturn("test");
     when(userIdentity.getRemoteId()).thenReturn("test");
+    // The requester entries are read as the process grants them, not as the static mock's default answer
+    PROCESSES_UTILS.when(() -> ProcessesUtils.isGrantedToMembersOnly(any(), any(), any())).thenCallRealMethod();
   }
 
   @Test
@@ -1270,6 +1280,67 @@ public class ProcessesAttachmentServiceImplTest {
       verify(workspace, never()).move(eq("/source/" + refusedId), anyString());
       verify(workspace, never()).copy(eq("/source/" + refusedId), anyString());
     }
+  }
+
+  /**
+   * A document the attachment service refuses to a process because its space
+   * keeps its documents inside stays where it is, unlinked, while the others
+   * are linked and moved, and the refusal is logged as a refusal, never at
+   * ERROR (EXO-93226). Mutant: the refusal left to the catch-all, which logs it
+   * at ERROR.
+   */
+  @Test
+  public void aDocumentKeptInsideIsLeftOutOfAProcessWithoutAnError() throws Exception {
+    mockRequesterSessions();
+    Workspace workspace = mockEntityFolder("workflow", WORKFLOW_ID);
+    String processFolder = DRIVE_HOME + "/workflow/" + WORKFLOW_ID;
+    for (String id : Arrays.asList("keptInside", "uploaded")) {
+      sourceNode(systemSession, id, folder(PERSONAL_DOCUMENTS));
+    }
+    when(attachmentService.linkAttachmentToEntity(REQUESTER_ID,
+                                                  WORKFLOW_ID,
+                                                  "workflow",
+                                                  "keptInside")).thenThrow(keptInsideRefusal("keptInside"));
+
+    List<ILoggingEvent> events = captureLogs(() -> processesAttachmentService.linkAttachmentsToEntity(new Attachment[] {
+        attachment("keptInside"), attachment("uploaded") }, REQUESTER_ID, WORKFLOW_ID, "workflow", PROJECT_ID));
+
+    verify(workspace).move("/source/uploaded", processFolder + "/uploaded");
+    verify(workspace, never()).move(eq("/source/keptInside"), anyString());
+    verify(workspace, never()).copy(eq("/source/keptInside"), anyString());
+    assertRefusalLoggedAsRefusal(events, "keptInside");
+  }
+
+  /**
+   * A document that the attachment service refuses to link to a request, or
+   * to a request draft, because its space keeps its documents inside is left
+   * unlinked while the others are linked, and the refusal is logged as a
+   * refusal, never at ERROR (EXO-93226). Mutant: the refusal left to the
+   * catch-all, which logs it at ERROR.
+   */
+  @Test
+  public void aDocumentKeptInsideIsLeftOutOfARequestWithoutAnError() throws Exception {
+    mockRequesterSessions();
+    mockEntityFolder("task", TASK_ID);
+    for (String id : Arrays.asList("keptInside", "other")) {
+      sourceNode(systemSession, id, folder(DRAFT_FOLDER));
+    }
+    when(attachmentService.linkAttachmentToEntity(REQUESTER_ID,
+                                                  TASK_ID,
+                                                  "task",
+                                                  "keptInside")).thenThrow(keptInsideRefusal("keptInside"));
+
+    List<ILoggingEvent> events = captureLogs(() -> processesAttachmentService.moveAttachmentsToEntity(Arrays.asList(attachment("keptInside"),
+                                                                                                                  attachment("other")),
+                                                                                                    REQUESTER_ID,
+                                                                                                    DRAFT_ID,
+                                                                                                    "workdraft",
+                                                                                                    TASK_ID,
+                                                                                                    "task",
+                                                                                                    PROJECT_ID));
+
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", "other");
+    assertRefusalLoggedAsRefusal(events, "keptInside");
   }
 
   /**
@@ -2600,6 +2671,48 @@ public class ProcessesAttachmentServiceImplTest {
 
   private List<Attachment> attachments(String... ids) {
     return Arrays.stream(ids).map(this::attachment).collect(Collectors.toCollection(ArrayList::new));
+  }
+
+  private static ActivityAttachmentRefusedException keptInsideRefusal(String documentId) {
+    return new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                  3L,
+                                                  documentId,
+                                                  ActivityAttachmentRefusedException.ATTACH_ACTION);
+  }
+
+  /**
+   * @return the events the service's logger receives while the action runs
+   */
+  private static List<ILoggingEvent> captureLogs(ThrowingRunnable action) throws Exception {
+    Logger logger = (Logger) LoggerFactory.getLogger(ProcessesAttachmentServiceImpl.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      action.run();
+    } finally {
+      logger.detachAppender(appender);
+    }
+    return appender.list;
+  }
+
+  /**
+   * Asserts that the refusal of the attachment's link is logged at WARN,
+   * naming the attachment, and that no ERROR carries a refusal
+   */
+  private static void assertRefusalLoggedAsRefusal(List<ILoggingEvent> events, String attachmentId) {
+    assertTrue(events.stream()
+                     .noneMatch(event -> event.getLevel() == Level.ERROR && event.getThrowableProxy() != null
+                         && ActivityAttachmentRefusedException.class.getName()
+                                                                    .equals(event.getThrowableProxy().getClassName())));
+    assertTrue(events.stream()
+                     .anyMatch(event -> event.getLevel() == Level.WARN && event.getFormattedMessage().contains(attachmentId)
+                         && event.getFormattedMessage().contains(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH)));
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRunnable {
+    void run() throws Exception;
   }
 
   private Attachment attachment(String id) {
