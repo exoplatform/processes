@@ -710,6 +710,22 @@ public interface ProcessesService {
   List<Long> getRequesterFormIds(long workFlowId);
 
   /**
+   * Builds the restriction of a task query to the tasks that are requests of
+   * some processes: an EXISTS on their request records, correlated by the task
+   * id. It only narrows a query, and must stay out of any OR that would widen
+   * it. It is the platform's own read, with no user's permission: a caller that serves a user checks first that
+   * user's right on the process with {@link #getWorkFlow(long, Long)} given the user's identity id, and never
+   * returns its answer to a client as it is.
+   *
+   * @param cb the criteria builder of the query
+   * @param query the query, to create the subquery from
+   * @param taskId the task id expression of the query
+   * @param workFlowIds the process ids
+   * @return the restriction; one that no task meets when no process is given
+   */
+  Predicate requestOf(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId, Collection<Long> workFlowIds);
+
+  /**
    * Builds the restriction of a Task query to the tasks that are requests of
    * any process
    *
