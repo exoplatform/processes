@@ -742,7 +742,7 @@ public class ProcessesServiceImplTest {
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, CREATOR_ID)).thenReturn(requestable);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, null)).thenReturn(hidden);
 
-    assertThrows(IllegalAccessException.class, () -> processesService.getWorkFlow(WORKFLOW_ID, NON_MEMBER_ID));
+    assertNull(processesService.getWorkFlow(WORKFLOW_ID, NON_MEMBER_ID));
     assertThrows(IllegalAccessException.class, () -> processesService.getWorkFlow(WORKFLOW_ID, DISABLED_USER_ID));
     verify(processesStorage, never()).getWorkFlowById(WORKFLOW_ID, DISABLED_USER_ID);
     assertNull(processesService.getWorkFlow(UNKNOWN_ID, PARTICIPANT_ID));
@@ -862,7 +862,7 @@ public class ProcessesServiceImplTest {
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, PROJECT_MANAGER_ID)).thenReturn(withoutIllustration);
 
     assertThrows(ObjectNotFoundException.class, () -> processesService.getWorkFlowIllustration(UNKNOWN_ID, CREATOR_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.getWorkFlowIllustration(WORKFLOW_ID, NON_MEMBER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.getWorkFlowIllustration(WORKFLOW_ID, NON_MEMBER_ID));
     assertThrows(IllegalAccessException.class, () -> processesService.getWorkFlowIllustration(WORKFLOW_ID, DISABLED_USER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.getWorkFlowIllustration(WORKFLOW_ID, PROJECT_MANAGER_ID));
     verify(processesStorage, never()).getIllustrationImageById(any());
@@ -903,6 +903,13 @@ public class ProcessesServiceImplTest {
     when(spaceService.isManager(currentSpace, "manager")).thenReturn(true);
     when(spaceService.isManager(targetSpace, "otherspace")).thenReturn(true);
 
+    // A space the editor can't see answers as a missing one, one they see is refused
+    for (String spaceId : List.of("2", "99")) {
+      assertEquals("processes.space.notFound",
+                   assertThrows(IllegalArgumentException.class,
+                                () -> processesService.updateWorkFlow(movedWorkFlow(spaceId), PARTICIPANT_ID)).getMessage());
+    }
+    when(spaceService.canViewSpace(eq(targetSpace), any())).thenReturn(true);
     assertThrows(IllegalAccessException.class, () -> processesService.updateWorkFlow(movedWorkFlow("2"), PARTICIPANT_ID));
     assertThrows(IllegalAccessException.class, () -> processesService.updateWorkFlow(movedWorkFlow("2"), PROJECT_MANAGER_ID));
     assertThrows(IllegalAccessException.class, () -> processesService.updateWorkFlow(movedWorkFlow("2"), OTHER_SPACE_ID));
@@ -1108,7 +1115,12 @@ public class ProcessesServiceImplTest {
     work.setWorkFlowId(WORKFLOW_ID);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, NON_MEMBER_ID)).thenReturn(requestableWorkFlow(true, false));
 
-    assertThrows(IllegalAccessException.class, () -> processesService.createWork(work, NON_MEMBER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.createWork(work, NON_MEMBER_ID));
+    // One who sees the process and may not request it knows it exists
+    WorkFlow seen = requestableWorkFlow(true, false);
+    seen.setAcl(new ProcessPermission(true, false, false, false));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, PARTICIPANT_ID)).thenReturn(seen);
+    assertThrows(IllegalAccessException.class, () -> processesService.createWork(work, PARTICIPANT_ID));
     verify(processesStorage, never()).saveWork(any(), anyLong());
   }
 
@@ -1245,7 +1257,7 @@ public class ProcessesServiceImplTest {
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, NON_MEMBER_ID)).thenReturn(requestableWorkFlow(true, true));
     when(processesStorage.getWorkDraftyId(DRAFT_ID)).thenReturn(storedDraft(CREATOR_ID));
 
-    assertThrows(IllegalAccessException.class, () -> processesService.createWork(work, NON_MEMBER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.createWork(work, NON_MEMBER_ID));
     verify(processesStorage, never()).saveWork(any(), anyLong());
   }
 
@@ -1466,9 +1478,9 @@ public class ProcessesServiceImplTest {
       processesService.updateWork(work, userId);
     };
     assertThrows(ObjectNotFoundException.class, () -> move.run(UNKNOWN_ID, CREATOR_ID));
-    assertThrows(IllegalAccessException.class, () -> move.run(NON_PROCESS_TASK_ID, PROCESSES_ADMIN_ID));
+    assertThrows(ObjectNotFoundException.class, () -> move.run(NON_PROCESS_TASK_ID, PROCESSES_ADMIN_ID));
     for (long refusedUserId : Arrays.asList(CREATOR_ID, NON_MEMBER_ID, OTHER_SPACE_ID, PARTICIPANT_ID, DISABLED_USER_ID, UNKNOWN_ID)) {
-      assertThrows("user " + refusedUserId + " must be refused", IllegalAccessException.class, () -> move.run(WORK_ID, refusedUserId));
+      assertThrows("user " + refusedUserId + " must be refused", refusalOf(refusedUserId), () -> move.run(WORK_ID, refusedUserId));
     }
     verify(processesStorage, never()).updateRequest(any(), anyBoolean());
     for (long allowedUserId : Arrays.asList(PROJECT_MANAGER_ID, PROCESSES_ADMIN_ID, PLATFORM_ADMIN_ID)) {
@@ -1559,7 +1571,7 @@ public class ProcessesServiceImplTest {
                               () -> processesService.cancelWork(DECIDED_WORK_ID, CREATOR_ID)).getMessage());
     assertThrows(IllegalAccessException.class, () -> processesService.cancelWork(WORK_ID, PROJECT_MANAGER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.cancelWork(UNKNOWN_ID, CREATOR_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.cancelWork(NON_PROCESS_TASK_ID, CREATOR_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.cancelWork(NON_PROCESS_TASK_ID, CREATOR_ID));
 
     Work canceled = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     canceled.setCompleted(true);
@@ -1711,10 +1723,10 @@ public class ProcessesServiceImplTest {
   public void deleteWorkByIdWithUserIsGuarded() throws Exception {
     assertThrows(IllegalArgumentException.class, () -> processesService.deleteWorkById(null, PROJECT_MANAGER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkById(UNKNOWN_ID, PROJECT_MANAGER_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkById(NON_PROCESS_TASK_ID, PROCESSES_ADMIN_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkById(NON_PROCESS_TASK_ID, PROCESSES_ADMIN_ID));
     for (long refusedUserId : Arrays.asList(CREATOR_ID, NON_MEMBER_ID, OTHER_SPACE_ID, PARTICIPANT_ID, DISABLED_USER_ID, UNKNOWN_ID)) {
       assertThrows("user " + refusedUserId + " must be refused",
-                   IllegalAccessException.class,
+                   refusalOf(refusedUserId),
                    () -> processesService.deleteWorkById(WORK_ID, refusedUserId));
     }
     verify(processesStorage, never()).deleteWorkById(anyLong());
@@ -1742,8 +1754,8 @@ public class ProcessesServiceImplTest {
     mockOtherProject();
     when(processesStorage.getWorkById(WORK_ID)).thenReturn(storedWork(WORK_ID, OTHER_PROJECT_ID));
 
-    assertThrows(IllegalAccessException.class, () -> processesService.updateWorkCompleted(WORK_ID, true, PROJECT_MANAGER_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkById(WORK_ID, PROJECT_MANAGER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.updateWorkCompleted(WORK_ID, true, PROJECT_MANAGER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkById(WORK_ID, PROJECT_MANAGER_ID));
     processesService.updateWorkCompleted(WORK_ID, true, OTHER_SPACE_ID);
     processesService.deleteWorkById(WORK_ID, OTHER_SPACE_ID);
     verify(processesStorage).updateWorkCompleted(WORK_ID, true);
@@ -1798,14 +1810,14 @@ public class ProcessesServiceImplTest {
       return managers.equals(Set.of("manager")) ? List.of(byId, outsideTheirSpaces) : List.of(byMembership, byId);
     });
 
-    List<Long> projectIds = processesService.getManagedProjectIds(PROJECT_MANAGER_ID);
+    List<Long> projectIds = pendingProjectIds(PROJECT_MANAGER_ID);
 
     assertEquals(2, projectIds.size());
     assertEquals(Set.of(PROCESS_PROJECT_ID, OTHER_PROJECT_ID), Set.copyOf(projectIds));
     assertEquals(2, searched.size());
     assertTrue(searched.contains(Set.of("manager")));
     assertTrue(searched.contains(Set.of("manager:" + PROCESS_SPACE_GROUP, "*:" + PROCESS_SPACE_GROUP)));
-    assertThrows(IllegalAccessException.class, () -> processesService.getManagedProjectIds(DISABLED_USER_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.getPendingRequests(DISABLED_USER_ID, 100));
   }
 
   /**
@@ -1827,15 +1839,17 @@ public class ProcessesServiceImplTest {
       return List.of();
     });
 
-    processesService.getManagedProjectIds(anyTypeUserId);
+    processesService.getPendingRequests(anyTypeUserId, 100);
     assertTrue(searched.toString(),
                searched.contains(Set.of("*:" + PROCESS_SPACE_GROUP,
                                         "manager:" + PROCESS_SPACE_GROUP,
                                         "member:" + PROCESS_SPACE_GROUP)));
 
     searched.clear();
-    processesService.getManagedProjectIds(NON_MEMBER_ID);
+    assertEquals(List.of(), processesService.getPendingRequests(NON_MEMBER_ID, 100));
     assertEquals(List.of(Set.of("nonmember")), searched);
+    // With no project to manage nothing is read, where no project list would read them all
+    verify(processesStorage, never()).getPendingRequests(any(), anyInt());
   }
 
   /**
@@ -1881,6 +1895,31 @@ public class ProcessesServiceImplTest {
     request.setCreatedBy("manager");
     request.setCompleted(completed);
     return request;
+  }
+
+  /**
+   * A processes administrator decides every request: their pending requests are
+   * read in any project. Mutation: restrict them to the projects they manage
+   * and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void anAdministratorReadsThePendingRequestsOfAnyProject() throws Exception {
+    Work request = storedWork(WORK_ID, PROCESS_PROJECT_ID);
+    when(processesStorage.getPendingRequests(null, 100)).thenReturn(List.of(request));
+
+    assertEquals(List.of(request), processesService.getPendingRequests(PROCESSES_ADMIN_ID, 100));
+    assertEquals(List.of(request), processesService.getPendingRequests(PLATFORM_ADMIN_ID, 100));
+    verify(projectService, never()).findProjects(any(ProjectQuery.class), anyInt(), anyInt());
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<Long> pendingProjectIds(long userId) throws Exception {
+    processesService.getPendingRequests(userId, 100);
+    ArgumentCaptor<List<Long>> projectIds = ArgumentCaptor.forClass(List.class);
+    verify(processesStorage).getPendingRequests(projectIds.capture(), eq(100));
+    return projectIds.getValue();
   }
 
   /**
@@ -1946,10 +1985,10 @@ public class ProcessesServiceImplTest {
   public void updateWorkCompletedWithUserIsGuarded() throws Exception {
     assertThrows(IllegalArgumentException.class, () -> processesService.updateWorkCompleted(null, true, CREATOR_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.updateWorkCompleted(UNKNOWN_ID, true, CREATOR_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.updateWorkCompleted(NON_PROCESS_TASK_ID, true, PROCESSES_ADMIN_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.updateWorkCompleted(NON_PROCESS_TASK_ID, true, PROCESSES_ADMIN_ID));
     for (long refusedUserId : Arrays.asList(CREATOR_ID, NON_MEMBER_ID, OTHER_SPACE_ID, PARTICIPANT_ID, DISABLED_USER_ID, UNKNOWN_ID)) {
       assertThrows("user " + refusedUserId + " must be refused",
-                   IllegalAccessException.class,
+                   refusalOf(refusedUserId),
                    () -> processesService.updateWorkCompleted(WORK_ID, true, refusedUserId));
     }
     verify(processesStorage, never()).updateWorkCompleted(anyLong(), anyBoolean());
@@ -1995,7 +2034,12 @@ public class ProcessesServiceImplTest {
     work.setWorkFlow(sentWorkFlow);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, NON_MEMBER_ID)).thenReturn(requestableWorkFlow(true, false));
 
-    assertThrows(IllegalAccessException.class, () -> processesService.createWorkDraft(work, NON_MEMBER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.createWorkDraft(work, NON_MEMBER_ID));
+    // One who sees the process and may not request it knows it exists
+    WorkFlow seen = requestableWorkFlow(true, false);
+    seen.setAcl(new ProcessPermission(true, false, false, false));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, PARTICIPANT_ID)).thenReturn(seen);
+    assertThrows(IllegalAccessException.class, () -> processesService.createWorkDraft(work, PARTICIPANT_ID));
     sentWorkFlow.setId(UNKNOWN_ID);
     assertThrows(ObjectNotFoundException.class, () -> processesService.createWorkDraft(work, NON_MEMBER_ID));
     verify(processesStorage, never()).saveWorkDraft(any(), anyLong());
@@ -2040,7 +2084,7 @@ public class ProcessesServiceImplTest {
     Work work = storedDraft(PARTICIPANT_ID);
     work.setDescription("overwritten");
 
-    assertThrows(IllegalAccessException.class, () -> processesService.updateWorkDraft(work, PARTICIPANT_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.updateWorkDraft(work, PARTICIPANT_ID));
     verify(processesStorage, never()).saveWorkDraft(any(), anyLong());
   }
 
@@ -2075,8 +2119,8 @@ public class ProcessesServiceImplTest {
 
     assertThrows(IllegalArgumentException.class, () -> processesService.deleteWorkDraftById(null, CREATOR_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkDraftById(UNKNOWN_ID, CREATOR_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkDraftById(DRAFT_ID, PARTICIPANT_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkDraftById(DRAFT_ID, PROCESSES_ADMIN_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkDraftById(DRAFT_ID, PARTICIPANT_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkDraftById(DRAFT_ID, PROCESSES_ADMIN_ID));
     verify(processesStorage, never()).deleteWorkDraftById(anyLong());
 
     processesService.deleteWorkDraftById(DRAFT_ID, CREATOR_ID);
@@ -2120,8 +2164,8 @@ public class ProcessesServiceImplTest {
    */
   @Test
   public void aPlainTaskOfAProcessProjectIsNotARequest() {
-    assertThrows(IllegalAccessException.class, () -> processesService.updateWorkCompleted(PLAIN_TASK_ID, true, PROCESSES_ADMIN_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkById(PLAIN_TASK_ID, CREATOR_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.updateWorkCompleted(PLAIN_TASK_ID, true, PROCESSES_ADMIN_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkById(PLAIN_TASK_ID, CREATOR_ID));
     verify(processesStorage, never()).updateWorkCompleted(anyLong(), anyBoolean());
     verify(processesStorage, never()).deleteWorkById(anyLong());
   }
@@ -2225,6 +2269,19 @@ public class ProcessesServiceImplTest {
     Attachment attachment = new Attachment();
     attachment.setId(id);
     return attachment;
+  }
+
+  /**
+   * The refusal of a change on a request, per user: its requester knows it
+   * exists and an inactive user is refused before it is read, while anyone else
+   * is answered as if it did not exist.
+   *
+   * @param userId the refused user
+   * @return the expected exception
+   */
+  private static Class<? extends Exception> refusalOf(long userId) {
+    return List.of(CREATOR_ID, DISABLED_USER_ID, UNKNOWN_ID).contains(userId) ? IllegalAccessException.class
+                                                                             : ObjectNotFoundException.class;
   }
 
   private Work storedWork(long workId, long projectId) {

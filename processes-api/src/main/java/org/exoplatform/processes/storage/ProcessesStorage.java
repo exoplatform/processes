@@ -28,12 +28,12 @@ import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.social.core.identity.model.Identity;
 
 import jakarta.persistence.EntityNotFoundException;
-import java.util.Collection;
-import java.util.Set;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Predicate;
+import java.util.Collection;
+import java.util.Set;
 
 public interface ProcessesStorage {
 
@@ -543,15 +543,14 @@ public interface ProcessesStorage {
   Predicate requestOf(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId, Collection<Long> workFlowIds);
 
   /**
-   * Builds the restriction of a Task query to the tasks that are requests of
-   * any process
+   * Lists the requests whose task is not completed, the most recent first
    *
-   * @param cb the criteria builder of the query
-   * @param query the query, to create the subquery from
-   * @param taskId the task id expression of the query
-   * @return the restriction
+   * @param projectIds the task projects to read, null for any project
+   * @param limit the most requests to return
+   * @return the requests, each with the id of the process that created it
+   * @throws Exception when the tasks can't be read
    */
-  Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId);
+  List<Work> getPendingRequests(List<Long> projectIds, int limit) throws Exception; // NOSONAR Task's query declares it
 
   /**
    * Reads the stored titles of processes, in one query

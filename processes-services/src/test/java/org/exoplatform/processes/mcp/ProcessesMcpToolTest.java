@@ -51,8 +51,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 
-import jakarta.persistence.criteria.CriteriaBuilder;
-import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Root;
 
 import org.junit.After;
@@ -85,14 +83,6 @@ import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
-import org.exoplatform.task.dao.TaskQuery;
-import org.exoplatform.task.dao.condition.AggregateCondition;
-import org.exoplatform.task.dao.condition.PredicateCondition;
-import org.exoplatform.task.domain.Task;
-import org.exoplatform.task.dto.ProjectDto;
-import org.exoplatform.task.dto.StatusDto;
-import org.exoplatform.task.dto.TaskDto;
-import org.exoplatform.task.service.TaskService;
 
 import io.meeds.social.translation.service.TranslationService;
 
@@ -109,8 +99,6 @@ import tools.jackson.databind.json.JsonMapper;
 public class ProcessesMcpToolTest {
 
   private ProcessesService processesService;
-
-  private TaskService      taskService;
 
   private IdentityManager  identityManager;
 
@@ -129,7 +117,6 @@ public class ProcessesMcpToolTest {
   @Before
   public void setUp() {
     processesService = mock(ProcessesService.class);
-    taskService = mock(TaskService.class);
     identityManager = mock(IdentityManager.class);
     spaceService = mock(SpaceService.class);
     processSpaceScopeResolver = mock(ProcessSpaceScopeResolver.class);
@@ -141,7 +128,6 @@ public class ProcessesMcpToolTest {
     processTranslationService = new ProcessTranslationService(translationService, localeConfigService);
     attachmentService = mock(AttachmentService.class);
     tool = spy(new ProcessesMcpTool(processesService,
-                                    taskService,
                                     identityManager,
                                     spaceService,
                                     processSpaceScopeResolver,
@@ -552,13 +538,14 @@ public class ProcessesMcpToolTest {
    */
   @Test
   public void submitWorkRequestRefusesAProcessTheUserCannotSee() throws Exception {
-    when(processesService.getWorkFlow(5L, 1L)).thenThrow(new IllegalAccessException("User 1 can't see the process 5"));
+    // The service reads a hidden process as a missing one
+    when(processesService.getWorkFlow(5L, 1L)).thenReturn(null);
 
-    IllegalAccessException exception = assertThrows(IllegalAccessException.class,
-                                                    () -> tool.submitWorkRequest(5L, "title", "description", null));
+    ObjectNotFoundException exception = assertThrows(ObjectNotFoundException.class,
+                                                     () -> tool.submitWorkRequest(5L, "title", "description", null));
 
-    assertEquals("You are not allowed to submit a request under the process 5. Call list_processes to see the process types "
-        + "available to you.", exception.getMessage());
+    assertEquals("No process found with id 5. Call list_processes to list the available process types and their ids.",
+                 exception.getMessage());
     verify(processesService, never()).createWork(any(Work.class), anyLong(), any());
   }
 
@@ -866,123 +853,38 @@ public class ProcessesMcpToolTest {
   }
 
   /**
-   * A user who manages no project decides no request, a member of a process's
-   * space included: nothing is read. Mutation: query with no project and this
-   * test fails.
+   * The assistant lists the requests the user may decide, at most a hundred,
+   * each named by the process that created it, in the user's language, the
+   * titles being read at once. Mutation: name a request by its project, or read
+   * the titles one by one, and this test fails.
    *
    * @throws Exception never, the mocks throw nothing
    */
   @Test
-  public void getPendingApprovalsIsEmptyForAUserWhoManagesNoProject() throws Exception {
-    when(processesService.getManagedProjectIds(anyLong())).thenReturn(List.of());
-
-    assertTrue(tool.getPendingApprovals().isEmpty());
-    verify(taskService, never()).findTasks(any(TaskQuery.class), anyInt(), anyInt());
-  }
-
-  /**
-   * A processes administrator decides every request: the query names no
-   * project. Mutation: restrict it to the projects they manage and this test
-   * fails.
-   *
-   * @throws Exception never, the mocks throw nothing
-   */
-  @Test
-  public void getPendingApprovalsReadsEveryProjectForAnAdministrator() throws Exception {
-    when(processesService.isProcessesAdministrator(anyLong())).thenReturn(true);
-
-    tool.getPendingApprovals();
-
-    ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
-    verify(taskService).findTasks(query.capture(), anyInt(), anyInt());
-    assertNull(query.getValue().getProjectIds());
-    verify(processesService, never()).getManagedProjectIds(anyLong());
-  }
-
-  /**
-   * The pending requests are the open tasks a process created in the projects
-   * the user manages, read in one query that names no column (EXO-94923), and
-   * each is named by the process its record names, in the user's language,
-   * the titles being read at once. The user's own list of processes plays no
-   * part. Mutation: drop the restriction to the requests or to the projects,
-   * name a request by its project, or query by a column name, and this test
-   * fails.
-   *
-   * @throws Exception never, the mocks throw nothing
-   */
-  @Test
-  @SuppressWarnings("unchecked")
-  public void getPendingApprovalsListsTheRequestsOfTheManagedProjects() throws Exception {
-    when(processesService.getManagedProjectIds(anyLong())).thenReturn(List.of(5L, 6L));
-    when(processesService.getWorkFlowTitles(any())).thenReturn(Map.of(7L, "Onboarding", 8L, "Leave"));
-    TaskDto onboardingRequest = pendingTask(21L, 5L);
-    TaskDto leaveRequest = pendingTask(22L, 5L);
-    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(onboardingRequest, leaveRequest));
-    when(processesService.getRequestWorkFlowIds(List.of(21L, 22L))).thenReturn(Map.of(21L, 7L, 22L, 8L));
+  public void getPendingApprovalsNamesTheProcessOfEachRequest() throws Exception {
+    Work onboarding = pendingRequest(21L, 7L);
+    Work leave = pendingRequest(22L, 8L);
+    Work second = pendingRequest(23L, 7L);
+    when(processesService.getPendingRequests(1L, 100)).thenReturn(List.of(onboarding, leave, second));
+    when(processesService.getWorkFlowTitles(List.of(7L, 8L))).thenReturn(Map.of(7L, "Onboarding", 8L, "Leave"));
 
     List<PendingApprovalModel> pending = tool.getPendingApprovals();
 
-    assertEquals(2, pending.size());
-    assertEquals("Onboarding", pending.get(0).processTitle());
-    assertEquals("Leave", pending.get(1).processTitle());
+    assertEquals(List.of("Onboarding", "Leave", "Onboarding"), pending.stream().map(PendingApprovalModel::processTitle).toList());
+    assertEquals(21L, pending.get(0).taskId());
     assertEquals(5L, pending.get(0).projectId());
+    assertEquals("To Do", pending.get(0).status());
     verify(processesService, times(1)).getWorkFlowTitles(any());
-    verify(processesService, never()).getWorkFlows(any(), anyInt(), anyInt(), anyLong());
-
-    ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
-    verify(taskService, times(1)).findTasks(query.capture(), anyInt(), anyInt());
-    assertEquals(List.of(5L, 6L), query.getValue().getProjectIds());
-    java.util.List<String> fields = new java.util.ArrayList<>();
-    collectFields(query.getValue().getCondition(), fields);
-    assertTrue("the pending requests are the open tasks: " + fields, fields.contains("completed"));
-    assertTrue("no column name is read: " + fields, fields.stream().noneMatch(field -> field.startsWith("status.name")));
-    PredicateCondition<Task> restriction = ((AggregateCondition) query.getAllValues().get(0).getCondition()).getConditions()
-                                                                                                    .stream()
-                                                                                                    .filter(PredicateCondition.class::isInstance)
-                                                                                                    .map(condition -> (PredicateCondition<Task>) condition)
-                                                                                                    .findFirst()
-                                                                                                    .orElseThrow();
-    CriteriaBuilder cb = mock(CriteriaBuilder.class);
-    CriteriaQuery<?> criteria = mock(CriteriaQuery.class);
-    Root<Task> root = mock(Root.class);
-    jakarta.persistence.criteria.Path<Object> id = mock(jakarta.persistence.criteria.Path.class);
-    when(root.get("id")).thenReturn(id);
-    restriction.getBuilder().build(cb, criteria, root);
-    verify(processesService).isRequest(eq(cb), eq(criteria), eq((jakarta.persistence.criteria.Path) id));
   }
 
-  /**
-   * Collects the fields of a Task query's single conditions, its aggregates
-   * walked.
-   *
-   * @param condition the condition
-   * @param fields the fields, appended
-   */
-  private static void collectFields(org.exoplatform.task.dao.condition.Condition condition, java.util.List<String> fields) {
-    if (condition instanceof AggregateCondition aggregate) {
-      aggregate.getConditions().forEach(child -> collectFields(child, fields));
-    } else if (condition instanceof org.exoplatform.task.dao.condition.SingleCondition<?> single) {
-      fields.add(single.getField());
-    }
-  }
-
-  /**
-   * @param id the task id
-   * @param projectId its project id
-   * @return a pending request task
-   */
-  private static TaskDto pendingTask(long id, long projectId) {
-    ProjectDto project = new ProjectDto();
-    project.setId(projectId);
-    StatusDto status = new StatusDto();
-    status.setName("To Do");
-    status.setProject(project);
-    TaskDto task = new TaskDto();
-    task.setId(id);
-    task.setTitle("Pending task " + id);
-    task.setStatus(status);
-    task.setCreatedBy("john");
-    return task;
+  private static Work pendingRequest(long id, long workFlowId) {
+    Work work = new Work();
+    work.setId(id);
+    work.setTitle("Pending task " + id);
+    work.setStatus("To Do");
+    work.setProjectId(5L);
+    work.setWorkFlowId(workFlowId);
+    return work;
   }
 
 }

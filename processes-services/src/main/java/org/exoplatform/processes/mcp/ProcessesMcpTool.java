@@ -51,12 +51,7 @@ import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
-import org.exoplatform.task.dao.OrderBy;
-import org.exoplatform.task.dao.TaskQuery;
-import org.exoplatform.task.dao.condition.PredicateCondition;
 import org.exoplatform.task.domain.Task;
-import org.exoplatform.task.dto.TaskDto;
-import org.exoplatform.task.service.TaskService;
 
 import io.meeds.mcp.server.plugin.McpToolPlugin;
 
@@ -99,8 +94,6 @@ public class ProcessesMcpTool implements McpToolPlugin {
 
   private final ProcessesService processesService;
 
-  private final TaskService      taskService;
-
   private final IdentityManager  identityManager;
 
   private final SpaceService     spaceService;
@@ -113,7 +106,6 @@ public class ProcessesMcpTool implements McpToolPlugin {
 
   /**
    * @param processesService reads and writes the processes and requests
-   * @param taskService reads the pending requests' tasks
    * @param identityManager resolves the current user's identity
    * @param spaceService reads a listed space and its members
    * @param processSpaceScopeResolver tells the space of a process, so that a
@@ -124,14 +116,12 @@ public class ProcessesMcpTool implements McpToolPlugin {
    *          request to fill in
    */
   public ProcessesMcpTool(ProcessesService processesService,
-                          TaskService taskService,
                           IdentityManager identityManager,
                           SpaceService spaceService,
                           ProcessSpaceScopeResolver processSpaceScopeResolver,
                           ProcessTranslationService processTranslationService,
                           AttachmentService attachmentService) {
     this.processesService = processesService;
-    this.taskService = taskService;
     this.identityManager = identityManager;
     this.spaceService = spaceService;
     this.processSpaceScopeResolver = processSpaceScopeResolver;
@@ -274,15 +264,8 @@ public class ProcessesMcpTool implements McpToolPlugin {
       throw new IllegalArgumentException("The 'process_id' parameter is mandatory (a process id from list_processes).");
     }
     long userIdentityId = getCurrentUserIdentityId();
-    WorkFlow workFlow;
-    try {
-      workFlow = processesService.getWorkFlow(processId, userIdentityId);
-    } catch (IllegalAccessException e) {
-      // A process the user can't see: answer in the tool's terms, and name
-      // the process by its id only
-      throw new IllegalAccessException(("You are not allowed to submit a request under the process %d. Call list_processes to "
-          + "see the process types available to you.").formatted(processId));
-    }
+    // Null for a process the user can't see, as for a missing one
+    WorkFlow workFlow = processesService.getWorkFlow(processId, userIdentityId);
     if (workFlow == null) {
       throw new ObjectNotFoundException(("No process found with id %d. Call list_processes to list the available process types "
           + "and their ids.").formatted(processId));
@@ -373,34 +356,18 @@ public class ProcessesMcpTool implements McpToolPlugin {
    * @throws Exception when the projects or the tasks can't be read
    */
   public List<PendingApprovalModel> getPendingApprovals() throws Exception {
-    long userIdentityId = getCurrentUserIdentityId();
-    TaskQuery taskQuery = new TaskQuery();
-    if (!processesService.isProcessesAdministrator(userIdentityId)) {
-      List<Long> projectIds = processesService.getManagedProjectIds(userIdentityId);
-      if (projectIds.isEmpty()) {
-        return new ArrayList<>();
-      }
-      taskQuery.setProjectIds(projectIds);
-    }
-    // A request is pending while its task is not completed, whatever column
-    // of its project it sits in
-    taskQuery.setCompleted(Boolean.FALSE);
-    // Only requests: the other tasks of the projects are left out
-    taskQuery.add(new PredicateCondition<Task>((cb, query, root) -> processesService.isRequest(cb,
-                                                                                               query,
-                                                                                               root.<Long> get("id"))));
-    List<OrderBy> orderByList = new ArrayList<>();
-    orderByList.add(new OrderBy("id", false));
-    taskQuery.setOrderBy(orderByList);
-    List<TaskDto> tasks = taskService.findTasks(taskQuery, 0, MAX_PENDING);
-    Map<Long, Long> processOfTask = processesService.getRequestWorkFlowIds(tasks.stream().map(TaskDto::getId).toList());
-    Map<Long, String> processTitles = getProcessTitles(processOfTask.values());
-    List<PendingApprovalModel> pending = new ArrayList<>();
-    for (TaskDto task : tasks) {
-      Long workFlowId = processOfTask.get(task.getId());
-      pending.add(toPendingApprovalModel(task, workFlowId == null ? null : processTitles.get(workFlowId)));
-    }
-    return pending;
+    List<Work> requests = processesService.getPendingRequests(getCurrentUserIdentityId(), MAX_PENDING);
+    Map<Long, String> processTitles = getProcessTitles(requests.stream().map(Work::getWorkFlowId).distinct().toList());
+    return requests.stream()
+                   .map(request -> new PendingApprovalModel(request.getId(),
+                                                            request.getTitle(),
+                                                            request.getDescription(),
+                                                            request.getStatus(),
+                                                            request.getCreatedBy(),
+                                                            request.getCreatedDate(),
+                                                            request.getProjectId(),
+                                                            processTitles.get(request.getWorkFlowId())))
+                   .toList();
   }
 
   // ---------------------------------------------------------------------------
@@ -509,33 +476,6 @@ public class ProcessesMcpTool implements McpToolPlugin {
                             work.getCreatedDate(),
                             work.getDueDate(),
                             work.getProjectId());
-  }
-
-  /**
-   * Builds the model of a pending request.
-   *
-   * @param task the request's task
-   * @param processTitle the title of the process that created it, in the
-   *          user's language, or null when unknown
-   * @return the model
-   */
-  private PendingApprovalModel toPendingApprovalModel(TaskDto task, String processTitle) {
-    long projectId = 0;
-    String statusName = null;
-    if (task.getStatus() != null) {
-      statusName = task.getStatus().getName();
-      if (task.getStatus().getProject() != null) {
-        projectId = task.getStatus().getProject().getId();
-      }
-    }
-    return new PendingApprovalModel(task.getId(),
-                                    task.getTitle(),
-                                    task.getDescription(),
-                                    statusName,
-                                    task.getCreatedBy(),
-                                    task.getCreatedTime(),
-                                    projectId,
-                                    processTitle);
   }
 
 }

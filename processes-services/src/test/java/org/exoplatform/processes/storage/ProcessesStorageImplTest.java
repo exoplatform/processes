@@ -1046,7 +1046,7 @@ public class ProcessesStorageImplTest {
 
     work.setId(0L);
     Throwable exception4 = assertThrows(IllegalArgumentException.class, () -> this.processesStorage.saveWork(work, 1l));
-    assertEquals("Task's project not found", exception4.getMessage());
+    assertEquals("processes.project.notFound", exception4.getMessage());
   }
 
   @Test

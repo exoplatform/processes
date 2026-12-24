@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -70,7 +69,6 @@ import org.exoplatform.task.dao.OrderBy;
 import org.exoplatform.task.dao.ProjectQuery;
 import org.exoplatform.task.dto.LabelDto;
 import org.exoplatform.task.dto.ProjectDto;
-import org.exoplatform.task.dto.StatusDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.LabelService;
 import org.exoplatform.task.service.ProjectService;
@@ -102,6 +100,8 @@ public class ProcessesServiceImpl implements ProcessesService {
   static final String              TRANSLATIONS_FAILED  = "processes.save.translationsFailed";
 
   private static final String      REQUEST_CLOSED       = "processes.request.closed";
+
+  private static final String      PROJECT_NOT_FOUND    = "processes.project.notFound";
 
   private static final String      PROJECT_NOT_ELIGIBLE = "processes.project.notEligible";
 
@@ -263,10 +263,8 @@ public class ProcessesServiceImpl implements ProcessesService {
     }
     getAclIdentity(userIdentityId);
     WorkFlow workFlow = processesStorage.getWorkFlowById(id, userIdentityId);
-    if (workFlow != null) {
-      checkCanSee(workFlow, id, userIdentityId);
-    }
-    return workFlow;
+    // A process the user can't see reads as a missing one
+    return isVisible(workFlow) ? workFlow : null;
   }
 
   @Override
@@ -579,13 +577,7 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                                     IllegalAccessException {
     org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
     WorkFlow workFlow = processesStorage.getWorkFlowById(workFlowId, userIdentityId);
-    if (workFlow == null) {
-      throw new ObjectNotFoundException("Process " + workFlowId + " not found");
-    }
-    try {
-      checkCanSee(workFlow, workFlowId, userIdentityId);
-    } catch (IllegalAccessException e) {
-      // A process the user can't see is answered as a missing one
+    if (!isVisible(workFlow)) {
       throw new ObjectNotFoundException("Process " + workFlowId + " not found");
     }
     if (!canShowPending(workFlow.getProjectId(), aclIdentity.getUserId())) {
@@ -648,16 +640,23 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
-  public Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId) {
-    return processesStorage.isRequest(cb, query, taskId);
+  public List<Work> getPendingRequests(long userIdentityId, int limit) throws Exception {
+    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
+    if (isProcessesAdministrator(aclIdentity)) {
+      return processesStorage.getPendingRequests(null, limit);
+    }
+    List<Long> projectIds = getManagedProjectIds(aclIdentity);
+    return projectIds.isEmpty() ? Collections.emptyList() : processesStorage.getPendingRequests(projectIds, limit);
   }
 
   /**
-   * {@inheritDoc}
+   * Reads the ids of the task projects whose requests a user decides as one of
+   * their managers, by the rule of {@link ProjectDto#canEdit}.
+   *
+   * @param aclIdentity the user
+   * @return the distinct project ids, empty when the user manages none
    */
-  @Override
-  public List<Long> getManagedProjectIds(long userIdentityId) throws IllegalAccessException {
-    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
+  private List<Long> getManagedProjectIds(org.exoplatform.services.security.Identity aclIdentity) {
     Set<Long> projectIds = new LinkedHashSet<>(ProjectUtil.getProjectIdsNamingUser(projectService, aclIdentity, true));
     Set<String> memberships = new LinkedHashSet<>(UserUtil.getMembershipsWithoutUserId(aclIdentity));
     // The query matches strings, where canEdit counts a '*' membership as a
@@ -768,7 +767,7 @@ public class ProcessesServiceImpl implements ProcessesService {
   public List<Long> getProcessFormIds(long workFlowId, long userIdentityId) throws ObjectNotFoundException,
                                                                               IllegalAccessException {
     WorkFlow workFlow = processesStorage.getWorkFlowById(workFlowId, userIdentityId);
-    if (workFlow == null) {
+    if (!isVisible(workFlow)) {
       throw new ObjectNotFoundException("The process " + workFlowId + " does not exist");
     }
     if (workFlow.getAcl() == null || !workFlow.getAcl().isCanEdit()) {
@@ -940,8 +939,9 @@ public class ProcessesServiceImpl implements ProcessesService {
    * @param spaceId the space id
    * @param userIdentityId the user's identity id
    * @return the space
-   * @throws ObjectNotFoundException when the space does not exist
-   * @throws IllegalAccessException when the user may not
+   * @throws ObjectNotFoundException when the space does not exist, or the user
+   *           can't see it
+   * @throws IllegalAccessException when the user sees it and may not
    */
   private Space checkCanListProjects(String spaceId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
     Space space = StringUtils.isBlank(spaceId) ? null : spaceService.getSpaceById(spaceId);
@@ -950,6 +950,9 @@ public class ProcessesServiceImpl implements ProcessesService {
     }
     org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
     if (!isProcessesAdministrator(aclIdentity) && !spaceService.isManager(space, aclIdentity.getUserId())) {
+      if (!canSeeSpace(space, aclIdentity.getUserId())) {
+        throw new ObjectNotFoundException("Space " + spaceId + " not found");
+      }
       throw new IllegalAccessException("User " + userIdentityId + " isn't allowed to list the projects of the space " + spaceId);
     }
     return space;
@@ -968,7 +971,7 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalArgumentException("workflow type id must not be equal to 0");
     }
     WorkFlow oldWorkFlow = processesStorage.getWorkFlowById(workFlow.getId(), userId);
-    if (oldWorkFlow == null) {
+    if (!isVisible(oldWorkFlow)) {
       throw new ObjectNotFoundException("oldWorkFlow is not exist");
     }
     if (oldWorkFlow.getAcl() == null || !oldWorkFlow.getAcl().isCanEdit()) {
@@ -1246,7 +1249,7 @@ public class ProcessesServiceImpl implements ProcessesService {
   private ProjectDto getProject(long projectId) {
     ProjectDto project = findProject(projectId);
     if (project == null) {
-      throw new IllegalStateException("The project " + projectId + " was not found");
+      throw new IllegalArgumentException(PROJECT_NOT_FOUND);
     }
     return project;
   }
@@ -1470,7 +1473,7 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalArgumentException("Workflow id is mandatory");
     }
     WorkFlow workFlow = processesStorage.getWorkFlowById(workflowId, userIdentityId);
-    if (workFlow == null) {
+    if (!isVisible(workFlow)) {
       throw new ObjectNotFoundException("Workflow " + workflowId + " not found");
     }
     if (workFlow.getAcl() == null || !workFlow.getAcl().isCanDelete()) {
@@ -1691,13 +1694,7 @@ public class ProcessesServiceImpl implements ProcessesService {
     }
     org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
     WorkFlow workFlow = processesStorage.getWorkFlowById(getWorkFlowIdByProjectId(projectId), userIdentityId);
-    if (workFlow == null) {
-      throw new ObjectNotFoundException("No process found for project " + projectId);
-    }
-    try {
-      checkCanSee(workFlow, workFlow.getId(), userIdentityId);
-    } catch (IllegalAccessException e) {
-      // A process the user can't see is answered as a missing one
+    if (!isVisible(workFlow)) {
       throw new ObjectNotFoundException("No process found for project " + projectId);
     }
     if (!canShowPending(projectId, aclIdentity.getUserId())) {
@@ -2083,10 +2080,9 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                                               IOException {
     getAclIdentity(userIdentityId);
     WorkFlow workFlow = processesStorage.getWorkFlowById(workflowId, userIdentityId);
-    if (workFlow == null) {
+    if (!isVisible(workFlow)) {
       throw new ObjectNotFoundException("Workflow " + workflowId + " not found");
     }
-    checkCanSee(workFlow, workflowId, userIdentityId);
     Long illustrationId = workFlow.getIllustrativeAttachment() == null ? null : workFlow.getIllustrativeAttachment().getId();
     if (illustrationId == null) {
       throw new ObjectNotFoundException("Workflow " + workflowId + " has no illustration");
@@ -2179,7 +2175,7 @@ public class ProcessesServiceImpl implements ProcessesService {
   private WorkFlow checkCanAddRequest(long workFlowId, long userIdentityId) throws ObjectNotFoundException,
                                                                             IllegalAccessException {
     WorkFlow workFlow = processesStorage.getWorkFlowById(workFlowId, userIdentityId);
-    if (workFlow == null) {
+    if (!isVisible(workFlow)) {
       throw new ObjectNotFoundException("Workflow " + workFlowId + " not found");
     }
     if (workFlow.getAcl() == null || !workFlow.getAcl().isCanAddRequest()) {
@@ -2202,6 +2198,7 @@ public class ProcessesServiceImpl implements ProcessesService {
   }
 
   private Work getManageableWork(long workId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
+    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
     Work work = processesStorage.getWorkById(workId);
     if (work == null) {
       throw new ObjectNotFoundException("Work " + workId + " not found");
@@ -2209,11 +2206,11 @@ public class ProcessesServiceImpl implements ProcessesService {
     // A task is a request only when a process created it: a task created in
     // Tasks, in a project processes feed, is not one
     if (processesStorage.getRequestWorkFlowId(workId) == null) {
-      throw new IllegalAccessException("Task " + workId + " isn't a request of a process");
+      throw new ObjectNotFoundException("Work " + workId + " not found");
     }
-    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
     if (!aclIdentity.getUserId().equals(work.getCreatedBy()) && !isWorkFlowManager(aclIdentity, work.getProjectId())) {
-      throw new IllegalAccessException("User " + userIdentityId + " isn't allowed to manage the request " + workId);
+      // The request of someone else, in a project the user doesn't manage
+      throw new ObjectNotFoundException("Work " + workId + " not found");
     }
     return work;
   }
@@ -2311,7 +2308,7 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new ObjectNotFoundException("oldWorkDraft is not exist");
     }
     if (draft.getCreatorId() != userIdentityId) {
-      throw new IllegalAccessException("User " + userIdentityId + " isn't the creator of the request draft " + draftId);
+      throw new ObjectNotFoundException("oldWorkDraft is not exist");
     }
     return draft;
   }
@@ -2358,6 +2355,10 @@ public class ProcessesServiceImpl implements ProcessesService {
     }
     if (isProcessesAdministrator(aclIdentity)) {
       return;
+    }
+    if (!canSeeSpace(targetSpace, aclIdentity.getUserId())) {
+      // Answered as a missing one
+      throw new IllegalArgumentException("processes.space.notFound");
     }
     if (!spaceService.isManager(currentSpace, aclIdentity.getUserId())
         || !spaceService.isManager(targetSpace, aclIdentity.getUserId())) {
@@ -2429,12 +2430,30 @@ public class ProcessesServiceImpl implements ProcessesService {
     return space != null && (spaceService.isSuperManager(userName) || spaceService.isMember(space, userName));
   }
 
-  // A user sees a process they participate in or may add a request to
-  private void checkCanSee(WorkFlow workFlow, long workflowId, long userIdentityId) throws IllegalAccessException {
-    ProcessPermission acl = workFlow.getAcl();
-    if (acl == null || !(acl.isCanAccess() || acl.isCanAddRequest())) {
-      throw new IllegalAccessException("User " + userIdentityId + " can't see the process " + workflowId);
-    }
+  /**
+   * Tells whether a user may know what a space holds: its members and the space
+   * super managers. For anyone else a refusal answers as for a missing space,
+   * one listed in the spaces directory included.
+   *
+   * @param space the space
+   * @param userName the user's name
+   * @return true when a refusal may name the space
+   */
+  private boolean canSeeSpace(Space space, String userName) {
+    return spaceService.isManager(space, userName) || spaceService.canViewSpace(space, userName);
+  }
+
+  /**
+   * Tells whether a process exists for the user it was read for: a process they
+   * may neither see, request nor manage is answered as one that does not
+   * exist, so that a refusal never tells it does.
+   *
+   * @param workFlow the process, read with the user's permissions, or null
+   * @return true when the user may know the process exists
+   */
+  private static boolean isVisible(WorkFlow workFlow) {
+    ProcessPermission acl = workFlow == null ? null : workFlow.getAcl();
+    return acl != null && (acl.isCanAccess() || acl.isCanAddRequest() || acl.isCanEdit() || acl.isCanDelete());
   }
 
   /**
