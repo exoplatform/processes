@@ -65,7 +65,6 @@ import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvide
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
-import org.exoplatform.task.dao.OrderBy;
 import org.exoplatform.task.dao.ProjectQuery;
 import org.exoplatform.task.dto.LabelDto;
 import org.exoplatform.task.dto.ProjectDto;
@@ -897,23 +896,7 @@ public class ProcessesServiceImpl implements ProcessesService {
     if (offset < 0 || limit < 0) {
       throw new IllegalArgumentException("processes.projects.invalidPage");
     }
-    List<ProjectDto> eligibleProjects = findEligibleProjects(space);
-    int size = eligibleProjects.size();
-    int from = Math.min(offset, size);
-    int to = limit == 0 ? size : (int) Math.min((long) from + limit, size);
-    List<ProjectDto> page = eligibleProjects.subList(from, to);
-    Map<Long, List<ProcessReference>> processes =
-                                                 processesStorage.findProcessesOfProjects(page.stream()
-                                                                                              .map(ProjectDto::getId)
-                                                                                              .toList(),
-                                                                                          Long.parseLong(space.getId()));
-    List<EligibleProject> projects = new ArrayList<>();
-    for (ProjectDto project : page) {
-      projects.add(new EligibleProject(project.getId(),
-                                       project.getName(),
-                                       processes.getOrDefault(project.getId(), Collections.emptyList())));
-    }
-    return new EligibleProjects(projects, size);
+    return processesStorage.findProjectsAttachedToSpace(space.getGroupId(), Long.parseLong(space.getId()), offset, limit);
   }
 
   /**
@@ -1287,67 +1270,23 @@ public class ProcessesServiceImpl implements ProcessesService {
   }
 
   /**
-   * {@inheritDoc} The user's open requests are read once to select the
-   * candidates; at each one's turn the request is read again and archived only
-   * if it is still not archived and still finished, so a request an earlier
-   * turn of the run changed is left. That read goes through the Task add-on
-   * within the same request as the selection, which may serve its tasks from
-   * the request's persistence context: a change another user commits while
-   * the run lasts is not guaranteed to be seen, the window being the run's
-   * duration; the re-read's request record, its archive flag, is read through
-   * the same persistence context as the selection's records, with the same
-   * window. The archive then goes through
-   * {@link #archiveWork(long, boolean, long)}, which checks the user's right
-   * on the request and touches its record only, never its task. Each archive stands alone, as a single archive does:
-   * a failure other than a refusal, the re-read's included, stops the run and
-   * leaves the requests already archived archived.
+   * {@inheritDoc}
    */
   @Override
-  public int archiveFinishedWorks(long userIdentityId) throws Exception {
-    WorkFilter filter = new WorkFilter();
-    filter.setArchived(false);
-    filter.setCompleted(true);
-    List<Work> candidates = processesStorage.getWorks(userIdentityId, filter, 0, 0);
-    int archived = 0;
-    for (Work candidate : candidates) {
-      if (isUnarchivedAndFinished(candidate) && archiveIfStillFinished(candidate.getId(), userIdentityId)) {
-        archived++;
-      }
-    }
-    return archived;
+  public int archiveFinishedWorks(long userIdentityId) throws IllegalAccessException {
+    // Only an active user archives, and their own requests only
+    getAclIdentity(userIdentityId);
+    return processesStorage.archiveFinishedRequests(userIdentityId);
   }
 
   /**
-   * Archives a request as a user when, read now, it is still not archived and
-   * still finished.
-   *
-   * @param workId the request id
-   * @param userIdentityId the user's identity id
-   * @return true when the request was archived, false when it changed, is gone,
-   *         or the user may not archive it
+   * {@inheritDoc}
    */
-  private boolean archiveIfStillFinished(long workId, long userIdentityId) {
-    if (!isUnarchivedAndFinished(processesStorage.getWorkById(workId))) {
-      return false;
-    }
-    try {
-      archiveWork(workId, true, userIdentityId);
-      return true;
-    } catch (ObjectNotFoundException | IllegalAccessException e) {
-      LOG.debug("The request {} isn't archived for the user {}", workId, userIdentityId, e);
-      return false;
-    }
-  }
-
-  /**
-   * Tells whether a request is one « Archive all » archives.
-   *
-   * @param work the request, or null
-   * @return true when it exists, is not archived and is finished: its task is
-   *         completed, whatever its column
-   */
-  private static boolean isUnarchivedAndFinished(Work work) {
-    return work != null && !work.isArchived() && RequestState.isFinished(work);
+  @Override
+  public Map<Long, Long> countOpenRequests(List<WorkFlow> workFlows) {
+    List<Long> shownIds = workFlows.stream().filter(WorkFlow::isCanShowPending).map(WorkFlow::getId).toList();
+    Map<Long, Long> counts = shownIds.isEmpty() ? Collections.emptyMap() : processesStorage.countOpenRequests(shownIds);
+    return shownIds.stream().collect(Collectors.toMap(id -> id, id -> counts.getOrDefault(id, 0L)));
   }
 
   /**
@@ -2091,29 +2030,8 @@ public class ProcessesServiceImpl implements ProcessesService {
   }
 
   /**
-   * Reads the projects a process of a space may feed, by name: the projects
-   * attached to the space ({@link #isAttachedToSpace}), whatever their
-   * columns.
-   *
-   * @param space the managing space
-   * @return the eligible projects
-   */
-  private List<ProjectDto> findEligibleProjects(Space space) {
-    List<String> spaceMemberships = UserUtil.getSpaceMemberships(space.getGroupId());
-    // Every project whose managers or participants hold one of the space's
-    // memberships; the attachment rule then keeps the space's own projects
-    List<ProjectDto> projects = projectService.findProjects(spaceMemberships, null, new OrderBy("name", true), 0, 0);
-    if (projects == null) {
-      return Collections.emptyList();
-    }
-    return projects.stream()
-                   .filter(project -> isAttachedToSpace(project, space.getGroupId()))
-                   .toList();
-  }
-
-  /**
    * Resolves the existing project a new process asks for, refusing it unless
-   * {@link #findEligibleProjects} would list it for the process's space: the
+   * {@link ProcessesStorage#findProjectsAttachedToSpace} would list it for the process's space: the
    * same attachment rule, applied to that project.
    *
    * @param projectId the project the client names

@@ -467,7 +467,7 @@ export default {
       if (this.categoryId) {
         filter.categoryId = this.categoryId;
       }
-      const expand = '';
+      const expand = 'requestsCount';
       this.limit = this.limit || this.pageSize;
       this.offset = this.workflows.length || 0;
       this.loading = !this.loadingMore;

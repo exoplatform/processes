@@ -139,4 +139,10 @@ public class WorkFlowEntity {
   /** The codes of what the save of this process could not write, if any */
   private List<String>                warnings;
 
+  /**
+   * The number of open requests, whatever their project: read on demand
+   * (expand=requestsCount), for a user the process shows it to
+   */
+  private Long                        openRequestsCount;
+
 }

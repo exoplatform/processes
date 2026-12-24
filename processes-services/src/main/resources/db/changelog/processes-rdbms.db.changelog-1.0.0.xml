@@ -278,4 +278,12 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.-->
         </rollback>
     </changeSet>
 
+    <!-- The processes of a project, read by its id since several may share it:
+         the unique constraint 1.0.0-exo-91987-01 dropped also was its index -->
+    <changeSet author="processes" id="1.0.0-exo-96537-01">
+        <createIndex tableName="PROCESSES_WORK_FLOW" indexName="IDX_PROCESSES_WORK_FLOW_02">
+            <column name="PROJECT_ID"/>
+        </createIndex>
+    </changeSet>
+
 </databaseChangeLog>

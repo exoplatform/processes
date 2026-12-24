@@ -204,15 +204,16 @@ export default {
     },
   },
   watch: {
-    showPending(value) {
-      if (value) {
-        this.countOpenRequests();
-      }
+    showPending() {
+      this.showOpenRequestsCount();
+    },
+    'workflow.openRequestsCount'() {
+      this.showOpenRequestsCount();
     },
   },
   created() {
     if (this.showPending) {
-      this.countOpenRequests();
+      this.showOpenRequestsCount();
       REQUEST_EVENTS.forEach(event => this.$root.$on(event, this.recountOnRequestChange));
     }
   },
@@ -288,6 +289,22 @@ export default {
     openRequest() {
       if (!this.requestDisabledReason) {
         this.$root.$emit('open-add-work-drawer', {object: this.workflow, mode: 'create_work'});
+      }
+    },
+    /**
+     * Shows the number of open requests the process list came with, one read for all its processes; it is read for
+     * this process alone only when the process came without it, as after its save.
+     *
+     * @returns {void}
+     */
+    showOpenRequestsCount() {
+      if (!this.showPending) {
+        return;
+      }
+      if (Number.isFinite(this.workflow.openRequestsCount)) {
+        this.openRequestsCount = this.workflow.openRequestsCount;
+      } else {
+        this.countOpenRequests();
       }
     },
     /**

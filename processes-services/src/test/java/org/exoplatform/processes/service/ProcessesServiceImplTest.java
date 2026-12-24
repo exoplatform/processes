@@ -1957,6 +1957,43 @@ public class ProcessesServiceImplTest {
     assertEquals(restriction, processesService.requestOf(cb, query, taskId, List.of(7L, 8L)));
   }
 
+  /**
+   * « Archive all » is the user's own, and an active user's only. Mutation: drop
+   * the check of the user and this test fails.
+   *
+   * @throws Exception on an unexpected refusal
+   */
+  @Test
+  public void archiveAllIsForAnActiveUser() throws Exception {
+    when(processesStorage.archiveFinishedRequests(CREATOR_ID)).thenReturn(4);
+
+    assertEquals(4, processesService.archiveFinishedWorks(CREATOR_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.archiveFinishedWorks(DISABLED_USER_ID));
+    verify(processesStorage, never()).archiveFinishedRequests(DISABLED_USER_ID);
+  }
+
+  /**
+   * The open requests are counted for the processes that show their count to
+   * the user only, zero included, all at once. Mutation: count the others too,
+   * or one by one, and this test fails.
+   */
+  @Test
+  public void theOpenRequestsAreCountedForTheProcessesThatShowThem() {
+    WorkFlow shown = new WorkFlow();
+    shown.setId(1L);
+    shown.setCanShowPending(true);
+    WorkFlow empty = new WorkFlow();
+    empty.setId(2L);
+    empty.setCanShowPending(true);
+    WorkFlow hidden = new WorkFlow();
+    hidden.setId(3L);
+    when(processesStorage.countOpenRequests(List.of(1L, 2L))).thenReturn(Map.of(1L, 5L));
+
+    assertEquals(Map.of(1L, 5L, 2L, 0L), processesService.countOpenRequests(List.of(shown, empty, hidden)));
+    assertEquals(Map.of(), processesService.countOpenRequests(List.of(hidden)));
+    verify(processesStorage, times(1)).countOpenRequests(any());
+  }
+
   private void mockOtherProject() throws Exception {
     ProjectDto processProject = projectService.getProject(PROCESS_PROJECT_ID);
     ProjectDto otherProject = new ProjectDto();

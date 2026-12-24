@@ -138,8 +138,7 @@ public class ProcessesMcpTool implements McpToolPlugin {
    * an unknown space, or one the user isn't a member of, lists none. The
    * space's processes are read page by page over the user's processes, a
    * process met twice is listed once, and the reading stops once 200 are
-   * found. The process query has no order, so a page boundary may still skip
-   * a process. READ.
+   * found. READ.
    *
    * @param spaceId the space whose processes to list, null or not positive
    *          for every process the user can see

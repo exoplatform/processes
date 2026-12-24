@@ -185,6 +185,10 @@ public class ProcessesRest implements ResourceContainer {
       List<WorkFlow> workFlows = processesService.getWorkFlows(filter, offset, limit, userIdentityId);
       List<WorkFlowEntity> entities = EntityBuilder.toRestEntities(workFlows, expand, getLocale());
       setCategoryIds(entities);
+      if (StringUtils.contains(expand, "requestsCount")) {
+        Map<Long, Long> counts = processesService.countOpenRequests(workFlows);
+        entities.forEach(entity -> entity.setOpenRequestsCount(counts.get(entity.getId())));
+      }
       return Response.ok(entities).cacheControl(PER_USER_CACHE_CONTROL).build();
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to list the workflows", currentIdentityId, e);

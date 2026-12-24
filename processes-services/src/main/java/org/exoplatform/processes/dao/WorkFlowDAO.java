@@ -104,6 +104,8 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
       queryString.append(" WHERE ")
         .append(StringUtils.join(predicates, " AND "));
     }
+    // A page must follow the one before it: the oldest process first
+    queryString.append(" ORDER BY workFlow.id");
 
     return queryString.toString();
   }

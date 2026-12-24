@@ -220,6 +220,20 @@ public class ProcessesChangelogTest {
   }
 
   /**
+   * The processes of a project are read through an index, since the unique
+   * constraint that was one is gone. Mutation: remove changeset
+   * 1.0.0-exo-96537-01 and this test fails.
+   *
+   * @throws Exception when Liquibase or the metadata read fails
+   */
+  @Test
+  public void theProcessesAreIndexedByProject() throws Exception {
+    update(connection);
+
+    assertEquals(java.util.List.of("PROJECT_ID"), indexColumns(WORK_FLOW_TABLE, "IDX_PROCESSES_WORK_FLOW_02"));
+  }
+
+  /**
    * Reads the columns of an index, in their order.
    *
    * @param table the table name
@@ -427,7 +441,7 @@ public class ProcessesChangelogTest {
 
     assertEquals(1, count("SELECT COUNT(*) FROM " + REQUEST_TABLE + " WHERE CANCELED IS NULL AND ARCHIVED IS NULL"));
 
-    liquibase(connection).rollback(1, new Contexts(), new LabelExpression());
+    liquibase(connection).rollback(changesetsSince("1.0.0-exo-94923-01"), new Contexts(), new LabelExpression());
 
     assertFalse("the cancel column must be dropped", columnExists(REQUEST_TABLE, "CANCELED"));
     assertFalse("and the archive column", columnExists(REQUEST_TABLE, "ARCHIVED"));
