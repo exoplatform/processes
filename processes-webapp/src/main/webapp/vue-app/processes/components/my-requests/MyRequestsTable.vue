@@ -100,7 +100,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 </template>
 
 <script>
-import {LARGE_WIDTH, WIDE_WIDTH, hookKeyOf, sortWorks} from '../../js/MyRequestsFilters.js';
+import {LARGE_WIDTH, WIDE_WIDTH, hookKeyOf, isFinished, sortWorks, statusLabel} from '../../js/MyRequestsFilters.js';
 
 export default {
   props: {
@@ -229,9 +229,7 @@ export default {
      * @returns {String} the label
      */
     statusLabelOf(work) {
-      const key = `tasks.status.${work.status}`;
-      const translation = this.$t(key);
-      return translation === key && (work.status || '') || translation;
+      return statusLabel(work.status, isFinished(work), key => this.$t(key));
     },
   },
 };

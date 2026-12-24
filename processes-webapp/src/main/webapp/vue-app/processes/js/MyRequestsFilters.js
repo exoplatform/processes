@@ -142,6 +142,25 @@ export function statusesOf(works) {
 }
 
 /**
+ * Words the status of a sent request: the translated name of its task's column, whose wording the
+ * board's owners choose. A task outside any project has no column: once decided, its request reads
+ * « Validated », a refusal being a completion in a column whose name says so.
+ *
+ * @param {String} status the name of the column, or nothing
+ * @param {Boolean} finished whether the request's task is completed
+ * @param {Function} translate the page's $t
+ * @returns {String} the label, empty for a pending request in no column
+ */
+export function statusLabel(status, finished, translate) {
+  if (!status) {
+    return finished ? translate('processes.request.validated') : '';
+  }
+  const key = `tasks.status.${status}`;
+  const translation = translate(key);
+  return translation === key && status || translation;
+}
+
+/**
  * Reads the text of a request's message, without its markup.
  *
  * @param {String} html the message, as HTML
