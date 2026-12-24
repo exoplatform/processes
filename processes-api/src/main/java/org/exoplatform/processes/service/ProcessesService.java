@@ -275,9 +275,23 @@ public interface ProcessesService {
    */
   Work createWork(Work work, long userId, String agentTitle) throws IllegalAccessException, ObjectNotFoundException;
 
+  /**
+   * Updates a request, its task staying in the project it is in, when the user
+   * may decide it: a manager of that project, or a processes administrator
+   *
+   * @param work the request to save
+   * @param userId the user identity id
+   * @return the saved request
+   * @throws IllegalArgumentException when the request is null, has no id or
+   *           changes nothing
+   * @throws ObjectNotFoundException when the request doesn't exist
+   * @throws IllegalAccessException when the task isn't a request of a process,
+   *           or when the user may not decide it
+   */
   Work updateWork(Work work, long userId) throws IllegalArgumentException,
             ObjectNotFoundException,
             IllegalAccessException;
+
   /**
    * Delete a workflow by its given Id, without any permission check.
    *
@@ -340,8 +354,9 @@ public interface ProcessesService {
   void deleteWorkById(Long workId);
 
   /**
-   * Delete a work by its given id, when the user is its creator or a manager
-   * of its process
+   * Deletes a request, its task then its record, when the user may decide it:
+   * a manager of the project its task is in, or a processes administrator. Its
+   * requester cancels or archives it instead
    *
    * @param workId Work id
    * @param userIdentityId user identity id
@@ -365,9 +380,9 @@ public interface ProcessesService {
   Work updateWorkCompleted(Long workId, boolean completed);
 
   /**
-   * Completes or reopens the task of a request, when the user manages its
-   * process: a manager decides a request by completing it, the column it sits
-   * in wording the outcome. A requester who doesn't manage the process is
+   * Completes or reopens the task of a request, when the user manages the
+   * project it is in: a manager decides a request by completing it, the column
+   * it sits in wording the outcome. A requester who doesn't manage that project is
    * refused: they cancel with {@link #cancelWork(long, long)} and archive with
    * {@link #archiveWork(long, boolean, long)}.
    *
@@ -695,20 +710,35 @@ public interface ProcessesService {
   List<Long> getRequesterFormIds(long workFlowId);
 
   /**
-   * Builds the restriction of a task query to the tasks that are requests of
-   * some processes: an EXISTS on their request records, correlated by the task
-   * id. It only narrows a query, and must stay out of any OR that would widen
-   * it. It is the platform's own read, with no user's permission: a caller that serves a user checks first that
-   * user's right on the process with {@link #getWorkFlow(long, Long)} given the user's identity id, and never
-   * returns its answer to a client as it is.
+   * Builds the restriction of a Task query to the tasks that are requests of
+   * any process
    *
    * @param cb the criteria builder of the query
    * @param query the query, to create the subquery from
    * @param taskId the task id expression of the query
-   * @param workFlowIds the process ids
-   * @return the restriction; one that no task meets when no process is given
+   * @return the restriction
    */
-  Predicate requestOf(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId, Collection<Long> workFlowIds);
+  Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId);
+
+  /**
+   * Reads the ids of the task projects whose requests a user decides as one of
+   * their managers, by the rule of {@code ProjectDto#canEdit}. A processes
+   * administrator decides every request, whatever this list holds: see
+   * {@link #isProcessesAdministrator(long)}
+   *
+   * @param userIdentityId the user identity id
+   * @return the distinct project ids, empty when the user manages none
+   * @throws IllegalAccessException when the user isn't an active user
+   */
+  List<Long> getManagedProjectIds(long userIdentityId) throws IllegalAccessException;
+
+  /**
+   * Reads the stored titles of processes, in one query
+   *
+   * @param workFlowIds the process ids
+   * @return the title of each process that exists, by process id
+   */
+  Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds);
 
   /**
    * Registers the plugin that checks and writes the values a request carries

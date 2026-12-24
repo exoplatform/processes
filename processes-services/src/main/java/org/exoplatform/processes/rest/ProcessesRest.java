@@ -899,8 +899,8 @@ public class ProcessesRest implements ResourceContainer {
   @RolesAllowed("users")
   @Path("/work/{workId}")
   @Operation(
-          summary = "delete a work by its id",
-          description = "delete a work by its id",
+          summary = "Deletes a request, as a manager of the project its task is in",
+          description = "Deletes a request, its task and its record; refused with 403 to a user who manages neither the project its task is in nor the processes, its requester included",
           method = "DELETE")
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
@@ -933,7 +933,7 @@ public class ProcessesRest implements ResourceContainer {
   }
 
   /**
-   * Completes or reopens a request's task, as a manager of its process,
+   * Completes or reopens a request's task, as a manager of the project it is in,
    * answered with its process in the user's language: a manager decides a
    * request by completing it. A requester cancels and archives through their
    * own endpoints.
@@ -948,8 +948,8 @@ public class ProcessesRest implements ResourceContainer {
   @RolesAllowed("users")
   @Path("/work/{workId}")
   @Operation(
-          summary = "Completes or reopens a request, as a manager of its process",
-          description = "Completes (decides) or reopens the task of a request; refused with 403 to a user who doesn't manage its process",
+          summary = "Completes or reopens a request, as a manager of the project its task is in",
+          description = "Completes (decides) or reopens the task of a request; refused with 403 to a user who manages neither the project its task is in nor the processes",
           method = "PATCH")
   @ApiResponses(value = { @ApiResponse(responseCode = "200", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),

@@ -3,7 +3,10 @@ package org.exoplatform.processes.dao;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import jakarta.persistence.Query;
@@ -456,4 +459,21 @@ public class WorkFlowDAO extends GenericDAOJPAImpl<WorkFlowEntity, Long> {
     return rows.isEmpty() ? null : rows.get(0);
   }
 
+  /**
+   * Reads the stored titles of processes.
+   *
+   * @param workFlowIds the process ids
+   * @return the title of each process that exists, by process id
+   */
+  public Map<Long, String> findTitles(Collection<Long> workFlowIds) {
+    if (workFlowIds == null || workFlowIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, String> titles = new HashMap<>();
+    getEntityManager().createNamedQuery("WorkFlow.findTitles", Object[].class)
+                      .setParameter("workFlowIds", new HashSet<>(workFlowIds))
+                      .getResultList()
+                      .forEach(row -> titles.put((Long) row[0], (String) row[1]));
+    return titles;
+  }
 }

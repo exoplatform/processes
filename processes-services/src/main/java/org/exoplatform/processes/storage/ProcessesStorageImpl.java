@@ -330,11 +330,16 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public Predicate requestOf(CriteriaBuilder cb,
-                             CommonAbstractCriteria query,
-                             Expression<Long> taskId,
-                             Collection<Long> workFlowIds) {
-    return RequestDAO.requestOf(cb, query, taskId, workFlowIds);
+  public Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId) {
+    return RequestDAO.isRequest(cb, query, taskId);
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
+  public Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds) {
+    return workFlowDAO.findTitles(workFlowIds);
   }
 
   /**
@@ -1176,7 +1181,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       TaskDto taskDto = taskService.getTask(workId);
       if (taskDto != null) {
         taskService.removeTask(workId);
-        ProjectDto projectDto = taskDto.getStatus().getProject();
+        // A task outside any project may have no status
+        ProjectDto projectDto = taskDto.getStatus() == null ? null : taskDto.getStatus().getProject();
         ProcessesUtils.broadcast(listenerService, "exo.process.request.removed", taskDto, projectDto);
       }
     } catch (EntityNotFoundException e) {
@@ -1827,6 +1833,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
+  @ContainerTransactional(atomic = true)
   public void deleteRequestRecord(long taskId) {
     requestDAO.deleteByTaskId(taskId);
   }

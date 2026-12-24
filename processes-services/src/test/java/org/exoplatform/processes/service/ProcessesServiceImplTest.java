@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -33,6 +34,8 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -46,6 +49,11 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.processes.model.WorkFlowLabel;
 import org.exoplatform.processes.Utils.EntityMapper;
+import org.exoplatform.task.dao.ProjectQuery;
+import org.exoplatform.task.dao.condition.AggregateCondition;
+import org.exoplatform.task.dao.condition.Condition;
+import org.exoplatform.task.dao.condition.Conditions;
+import org.exoplatform.task.dao.condition.SingleCondition;
 import org.exoplatform.task.dto.LabelDto;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.task.service.LabelService;
@@ -1414,9 +1422,9 @@ public class ProcessesServiceImplTest {
 
     Work sameWork = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     Throwable exception4 = assertThrows(IllegalArgumentException.class,
-                                        () -> this.processesService.updateWork(sameWork, CREATOR_ID));
+                                        () -> this.processesService.updateWork(sameWork, PROJECT_MANAGER_ID));
     assertEquals("there are no changes to save", exception4.getMessage());
-    verify(processesStorage, times(0)).saveWork(sameWork, CREATOR_ID);
+    verify(processesStorage, times(0)).saveWork(sameWork, PROJECT_MANAGER_ID);
 
     Work newWork = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     newWork.setDescription("anything");
@@ -1472,15 +1480,14 @@ public class ProcessesServiceImplTest {
   }
 
   /**
-   * A requester who doesn't manage the process changes neither the column nor
-   * the completion of their request through an update, whatever the column is
-   * named: they cancel and archive through their own calls, and a content
-   * change of theirs is ignored. A manager may set any column. Mutation: let
-   * the requester complete or move their request and a refusal of this test
-   * passes; drop the content reset and the requester's description is saved.
+   * A requester who doesn't manage the project of their request changes
+   * nothing of it through an update, its text included: the call is refused,
+   * never answered with the change dropped. They cancel and archive through
+   * their own calls. A manager may set any column. Mutation: read the request
+   * with getManageableWork in updateWork and every refusal passes.
    */
   @Test
-  public void updateWorkLeavesTheColumnAndTheCompletionToTheManagers() throws Exception {
+  public void updateWorkIsRefusedToTheRequesterWhateverTheyChange() throws Exception {
     Work validation = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     validation.setStatus("Validated");
     validation.setCompleted(true);
@@ -1495,7 +1502,7 @@ public class ProcessesServiceImplTest {
     assertThrows(IllegalAccessException.class, () -> processesService.updateWork(reopen, CREATOR_ID));
     Work rewrite = storedWork(WORK_ID, PROCESS_PROJECT_ID);
     rewrite.setDescription("rewritten");
-    assertThrows(IllegalArgumentException.class, () -> processesService.updateWork(rewrite, CREATOR_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.updateWork(rewrite, CREATOR_ID));
     verify(processesStorage, never()).saveWork(any(), anyLong());
 
     processesService.updateWork(validation, PROJECT_MANAGER_ID);
@@ -1652,17 +1659,224 @@ public class ProcessesServiceImplTest {
   }
 
   /**
-   * Only a request of a process is deleted, and only by its creator or a
-   * manager of its process. Mutation: drop getManageableWork from
-   * deleteWorkById(Long, long) and every refusal of this test fails, each on
-   * the never-deleted verification.
+   * Only a request of a process is deleted, and only by a manager of the
+   * project its task is in or an administrator: its requester cancels or
+   * archives it. Its record goes with its task, after it. Mutation: read the
+   * request with getManageableWork, or drop the record's deletion, and this
+   * test fails.
+   *
+   * @throws Exception on an unexpected refusal
    */
   @Test
-  public void deleteWorkByIdWithUserIsGuarded() {
-    assertThrows(IllegalArgumentException.class, () -> processesService.deleteWorkById(null, CREATOR_ID));
-    assertWorkWriteIsGuarded((workId, userId) -> processesService.deleteWorkById(workId, userId),
-                             () -> verify(processesStorage, never()).deleteWorkById(anyLong()),
-                             () -> verify(processesStorage, times(4)).deleteWorkById(WORK_ID));
+  public void deleteWorkByIdWithUserIsGuarded() throws Exception {
+    assertThrows(IllegalArgumentException.class, () -> processesService.deleteWorkById(null, PROJECT_MANAGER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.deleteWorkById(UNKNOWN_ID, PROJECT_MANAGER_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkById(NON_PROCESS_TASK_ID, PROCESSES_ADMIN_ID));
+    for (long refusedUserId : Arrays.asList(CREATOR_ID, NON_MEMBER_ID, OTHER_SPACE_ID, PARTICIPANT_ID, DISABLED_USER_ID, UNKNOWN_ID)) {
+      assertThrows("user " + refusedUserId + " must be refused",
+                   IllegalAccessException.class,
+                   () -> processesService.deleteWorkById(WORK_ID, refusedUserId));
+    }
+    verify(processesStorage, never()).deleteWorkById(anyLong());
+    verify(processesStorage, never()).deleteRequestRecord(anyLong());
+    for (long allowedUserId : Arrays.asList(PROJECT_MANAGER_ID, PROCESSES_ADMIN_ID, PLATFORM_ADMIN_ID)) {
+      processesService.deleteWorkById(WORK_ID, allowedUserId);
+    }
+    verify(processesStorage, times(3)).deleteWorkById(WORK_ID);
+    verify(processesStorage, times(3)).deleteRequestRecord(WORK_ID);
+    InOrder order = inOrder(processesStorage);
+    order.verify(processesStorage).deleteWorkById(WORK_ID);
+    order.verify(processesStorage).deleteRequestRecord(WORK_ID);
+  }
+
+  /**
+   * A request is decided under the rules of the project its task is in now: once
+   * moved by hand to another project, that project's manager decides it and
+   * the former one does not (D14). Mutation: read the process's project
+   * instead of the task's and this test fails.
+   *
+   * @throws Exception on an unexpected refusal
+   */
+  @Test
+  public void aMovedRequestIsDecidedByTheManagersOfItsNewProject() throws Exception {
+    mockOtherProject();
+    when(processesStorage.getWorkById(WORK_ID)).thenReturn(storedWork(WORK_ID, OTHER_PROJECT_ID));
+
+    assertThrows(IllegalAccessException.class, () -> processesService.updateWorkCompleted(WORK_ID, true, PROJECT_MANAGER_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.deleteWorkById(WORK_ID, PROJECT_MANAGER_ID));
+    processesService.updateWorkCompleted(WORK_ID, true, OTHER_SPACE_ID);
+    processesService.deleteWorkById(WORK_ID, OTHER_SPACE_ID);
+    verify(processesStorage).updateWorkCompleted(WORK_ID, true);
+    verify(processesStorage).deleteWorkById(WORK_ID);
+  }
+
+  /**
+   * Each request of a page says whether the user decides it, by the project
+   * its task is in, the page's projects being read in one call. Mutation: read
+   * one project per request, or answer the same value for the whole page, and
+   * this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void eachRequestOfAPageSaysWhetherTheUserDecidesIt() throws Exception {
+    mockOtherProject();
+    assertEquals(List.of(true, false, true), canDecideOfAPage(PROJECT_MANAGER_ID));
+    assertEquals(List.of(false, true, false), canDecideOfAPage(OTHER_SPACE_ID));
+    verify(projectService, times(2)).getProjects(Set.of(PROCESS_PROJECT_ID, OTHER_PROJECT_ID));
+    verify(projectService, never()).getProject(anyLong());
+
+    assertEquals(List.of(false, false, false), canDecideOfAPage(CREATOR_ID));
+    assertEquals(List.of(false, false, false), canDecideOfAPage(PARTICIPANT_ID));
+    assertEquals(List.of(false, false, false), canDecideOfAPage(DISABLED_USER_ID));
+    assertEquals(List.of(true, true, true), canDecideOfAPage(PROCESSES_ADMIN_ID));
+    assertEquals(List.of(true, true, true), canDecideOfAPage(PLATFORM_ADMIN_ID));
+  }
+
+  /**
+   * The projects a user manages are those whose manager entries name one of
+   * their memberships, and those naming them by id in a space they are a member
+   * of, each once: never those they only participate in. Mutation: search the
+   * participants too, drop either source or the space condition, or return a
+   * project twice, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void theManagedProjectsAreThoseNamingTheUserOrTheirMembershipsAsManager() throws Exception {
+    ProjectDto byMembership = new ProjectDto();
+    byMembership.setId(PROCESS_PROJECT_ID);
+    ProjectDto byId = mock(ProjectDto.class);
+    when(byId.getId()).thenReturn(OTHER_PROJECT_ID);
+    when(byId.isMemberOfProjectSpaces(any())).thenReturn(true);
+    ProjectDto outsideTheirSpaces = mock(ProjectDto.class);
+    when(outsideTheirSpaces.getId()).thenReturn(30L);
+    List<Set<String>> searched = new ArrayList<>();
+    when(projectService.findProjects(any(ProjectQuery.class), anyInt(), anyInt())).thenAnswer(invocation -> {
+      Set<String> managers = searchedManagers(invocation.getArgument(0));
+      searched.add(managers);
+      return managers.equals(Set.of("manager")) ? List.of(byId, outsideTheirSpaces) : List.of(byMembership, byId);
+    });
+
+    List<Long> projectIds = processesService.getManagedProjectIds(PROJECT_MANAGER_ID);
+
+    assertEquals(2, projectIds.size());
+    assertEquals(Set.of(PROCESS_PROJECT_ID, OTHER_PROJECT_ID), Set.copyOf(projectIds));
+    assertEquals(2, searched.size());
+    assertTrue(searched.contains(Set.of("manager")));
+    assertTrue(searched.contains(Set.of("manager:" + PROCESS_SPACE_GROUP, "*:" + PROCESS_SPACE_GROUP)));
+    assertThrows(IllegalAccessException.class, () -> processesService.getManagedProjectIds(DISABLED_USER_ID));
+  }
+
+  /**
+   * A '*' membership is searched as the group's 'manager:' and 'member:' ones
+   * too, as {@link ProjectDto#canEdit} counts it, and a user with no membership
+   * is searched by id only. Mutation: drop the expansion, or search an empty
+   * list, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void aMembershipOfAnyTypeManagesTheProjectsOfItsGroup() throws Exception {
+    long anyTypeUserId = 70L;
+    org.exoplatform.services.security.Identity anyType = mockUser(anyTypeUserId, "anytype", new MembershipEntry(PROCESS_SPACE_GROUP, "*"));
+    assertTrue(projectService.getProject(PROCESS_PROJECT_ID).canEdit(anyType));
+    List<Set<String>> searched = new ArrayList<>();
+    when(projectService.findProjects(any(ProjectQuery.class), anyInt(), anyInt())).thenAnswer(invocation -> {
+      searched.add(searchedManagers(invocation.getArgument(0)));
+      return List.of();
+    });
+
+    processesService.getManagedProjectIds(anyTypeUserId);
+    assertTrue(searched.toString(),
+               searched.contains(Set.of("*:" + PROCESS_SPACE_GROUP,
+                                        "manager:" + PROCESS_SPACE_GROUP,
+                                        "member:" + PROCESS_SPACE_GROUP)));
+
+    searched.clear();
+    processesService.getManagedProjectIds(NON_MEMBER_ID);
+    assertEquals(List.of(Set.of("nonmember")), searched);
+  }
+
+  /**
+   * A request read alone, or answered by a completion, an edit, a cancel or an
+   * archive, says whether the user decides it; a task no process created never
+   * does, even to the manager of its project. Mutation: drop the flag from any
+   * of these answers, or set it on a plain task, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void aRequestReadAloneSaysWhetherTheUserDecidesIt() throws Exception {
+    mockOtherProject();
+    when(processesStorage.getWorkById(anyLong(), eq(WORK_ID))).thenAnswer(invocation -> {
+      Work request = storedWork(WORK_ID, PROCESS_PROJECT_ID);
+      request.setWorkFlowId(WORKFLOW_ID);
+      return request;
+    });
+    when(processesStorage.getWorkById(anyLong(), eq(PLAIN_TASK_ID))).thenAnswer(invocation -> storedWork(PLAIN_TASK_ID, PROCESS_PROJECT_ID));
+
+    assertTrue(processesService.getWorkById(PROJECT_MANAGER_ID, WORK_ID).isCanDecide());
+    assertFalse(processesService.getWorkById(CREATOR_ID, WORK_ID).isCanDecide());
+    assertFalse(processesService.getWorkById(PROJECT_MANAGER_ID, PLAIN_TASK_ID).isCanDecide());
+
+    when(processesStorage.updateWorkCompleted(WORK_ID, true)).thenReturn(storedWork(WORK_ID, PROCESS_PROJECT_ID));
+    assertTrue(processesService.updateWorkCompleted(WORK_ID, true, PROJECT_MANAGER_ID).isCanDecide());
+
+    // A manager who made the request themselves edits, cancels and archives it
+    when(processesStorage.getWorkById(WORK_ID)).thenAnswer(invocation -> managersOwnRequest(false));
+    when(processesStorage.saveWork(any(), anyLong())).thenAnswer(invocation -> managersOwnRequest(false));
+    when(processesStorage.saveRequestState(anyLong(), any(), any(), any())).thenAnswer(invocation -> managersOwnRequest(true));
+    Work edited = managersOwnRequest(false);
+    edited.setDescription("edited");
+    assertTrue(processesService.updateWork(edited, PROJECT_MANAGER_ID).isCanDecide());
+    assertTrue(processesService.cancelWork(WORK_ID, PROJECT_MANAGER_ID).isCanDecide());
+    when(processesStorage.getWorkById(WORK_ID)).thenAnswer(invocation -> managersOwnRequest(true));
+    assertTrue(processesService.archiveWork(WORK_ID, true, PROJECT_MANAGER_ID).isCanDecide());
+  }
+
+  private Work managersOwnRequest(boolean completed) {
+    Work request = storedWork(WORK_ID, PROCESS_PROJECT_ID);
+    request.setCreatedBy("manager");
+    request.setCompleted(completed);
+    return request;
+  }
+
+  /**
+   * Reads the manager entries a project query searches, and checks it searches
+   * nothing else.
+   *
+   * @param query the query
+   * @return the manager entries
+   */
+  private static Set<String> searchedManagers(ProjectQuery query) {
+    Condition condition = query.getCondition();
+    while (condition instanceof AggregateCondition aggregate) {
+      assertEquals(1, aggregate.getConditions().size());
+      condition = aggregate.getConditions().get(0);
+    }
+    SingleCondition<?> single = (SingleCondition<?>) condition;
+    assertEquals(Conditions.MANAGER, single.getField());
+    return ((java.util.Collection<?>) single.getValue()).stream().map(String::valueOf).collect(Collectors.toSet());
+  }
+
+  private void mockOtherProject() throws Exception {
+    ProjectDto processProject = projectService.getProject(PROCESS_PROJECT_ID);
+    ProjectDto otherProject = new ProjectDto();
+    otherProject.setId(OTHER_PROJECT_ID);
+    otherProject.setManager(new HashSet<>(List.of(new MembershipEntry("/spaces/sales", "manager").toString())));
+    otherProject.setParticipator(new HashSet<>());
+    when(projectService.getProject(OTHER_PROJECT_ID)).thenReturn(otherProject);
+    when(projectService.getProjects(any())).thenReturn(List.of(processProject, otherProject));
+    clearInvocations(projectService);
+  }
+
+  private List<Boolean> canDecideOfAPage(long userId) throws Exception {
+    WorkFilter filter = new WorkFilter();
+    when(processesStorage.getWorks(userId, filter, 0, 10)).thenReturn(List.of(storedWork(WORK_ID, PROCESS_PROJECT_ID),
+                                                                             storedWork(DECIDED_WORK_ID, OTHER_PROJECT_ID),
+                                                                             storedWork(PLAIN_TASK_ID, PROCESS_PROJECT_ID)));
+    return processesService.getWorks(userId, filter, 0, 10).stream().map(Work::isCanDecide).toList();
   }
 
   /**
@@ -1910,34 +2124,6 @@ public class ProcessesServiceImplTest {
     assertThrows(ObjectNotFoundException.class, () -> processesService.countRequests(UNKNOWN_ID, false, PARTICIPANT_ID));
     verify(processesStorage, times(2)).countRequests(anyLong(), anyBoolean());
     verify(processesStorage, times(1)).countRequests(WORKFLOW_ID);
-  }
-
-  /**
-   * Runs one work write as every kind of user, refusals first: an unknown
-   * work is not found; a task of a non-process project, a non-member, a
-   * member of another space, a participant of the process space who isn't
-   * the creator, a disabled user and an unknown identity are refused; then
-   * the creator, the process project's manager, a /platform/processes member
-   * and a platform administrator succeed (four writes).
-   */
-  private void assertWorkWriteIsGuarded(WorkWrite write, Runnable verifyNothingWritten, Runnable verifyFourWrites) {
-    assertThrows(ObjectNotFoundException.class, () -> write.run(UNKNOWN_ID, CREATOR_ID));
-    assertThrows(IllegalAccessException.class, () -> write.run(NON_PROCESS_TASK_ID, PROCESSES_ADMIN_ID));
-    for (long refusedUserId : Arrays.asList(NON_MEMBER_ID, OTHER_SPACE_ID, PARTICIPANT_ID, DISABLED_USER_ID, UNKNOWN_ID)) {
-      assertThrows("user " + refusedUserId + " must be refused",
-                   IllegalAccessException.class,
-                   () -> write.run(WORK_ID, refusedUserId));
-    }
-    verifyNothingWritten.run();
-
-    for (long allowedUserId : Arrays.asList(CREATOR_ID, PROJECT_MANAGER_ID, PROCESSES_ADMIN_ID, PLATFORM_ADMIN_ID)) {
-      try {
-        write.run(WORK_ID, allowedUserId);
-      } catch (Exception e) {
-        throw new AssertionError("user " + allowedUserId + " must be allowed", e);
-      }
-    }
-    verifyFourWrites.run();
   }
 
   private org.exoplatform.services.security.Identity mockUser(long identityId, String username, MembershipEntry... memberships) {

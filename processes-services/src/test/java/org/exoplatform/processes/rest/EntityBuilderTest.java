@@ -181,6 +181,19 @@ public class EntityBuilderTest {
   }
 
   /**
+   * The REST view of a request says whether the user decides it. Mutation: drop
+   * the flag from the view and this test fails.
+   */
+  @Test
+  public void theViewOfARequestSaysWhetherTheUserDecidesIt() {
+    Work work = new Work();
+    work.setId(1L);
+    assertEquals(false, EntityBuilder.toWorkEntity(null, work, null).isCanDecide());
+    work.setCanDecide(true);
+    assertEquals(true, EntityBuilder.toWorkEntity(null, work, null).isCanDecide());
+  }
+
+  /**
    * The project mode a REST body states is read as NEW or EXISTING, an unstated
    * one as none, and any other value is refused with its message code; the
    * process built from the body carries it. Mutation: accept any value as NEW,
