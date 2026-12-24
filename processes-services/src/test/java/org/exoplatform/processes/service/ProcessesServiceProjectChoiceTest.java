@@ -265,11 +265,14 @@ public class ProcessesServiceProjectChoiceTest {
 
   /**
    * Only a processes administrator or a manager of the space lists its
-   * projects, and an unknown space answers not found. Mutation: drop the gate
-   * and a space member lists them.
+   * projects; an unknown space, or one the user can't see, answers not found.
+   * Mutation: drop the gate and a space member lists them; drop the check of
+   * the space and a stranger learns it exists.
    */
   @Test
   public void onlyAnAdministratorOrASpaceManagerListsTheProjects() {
+    assertThrows(ObjectNotFoundException.class, () -> processesService.listEligibleProjects(SPACE_ID, 0, 0, MEMBER_ID));
+    when(spaceService.canViewSpace(space, "member")).thenReturn(true);
     assertThrows(IllegalAccessException.class, () -> processesService.listEligibleProjects(SPACE_ID, 0, 0, MEMBER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.listEligibleProjects("99", 0, 0, ADMIN_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.listEligibleProjects(null, 0, 0, ADMIN_ID));
@@ -561,7 +564,7 @@ public class ProcessesServiceProjectChoiceTest {
 
     assertEquals(List.of(new WorkFlowLabel(101L, "Holiday"), new WorkFlowLabel(102L, "Urgent")),
                  processesService.listProjectLabels(SPACE_ID, ATTACHED_ID, SPACE_MANAGER_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.listProjectLabels(SPACE_ID, ATTACHED_ID, MEMBER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.listProjectLabels(SPACE_ID, ATTACHED_ID, MEMBER_ID));
     assertThrows(ObjectNotFoundException.class, () -> processesService.listProjectLabels("99", ATTACHED_ID, ADMIN_ID));
     IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
                                                     () -> processesService.listProjectLabels(SPACE_ID, TASKS_APP_ID, ADMIN_ID));

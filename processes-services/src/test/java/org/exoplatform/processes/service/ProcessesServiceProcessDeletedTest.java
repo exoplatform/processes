@@ -34,6 +34,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.processes.constant.ProcessesEvents;
 import org.exoplatform.processes.model.ProcessDeletion;
 import org.exoplatform.processes.model.ProcessPermission;
@@ -98,7 +99,7 @@ public class ProcessesServiceProcessDeletedTest {
     when(processesStorage.getWorkDraftyId(51L)).thenReturn(draft(51L, 2L));
 
     service().deleteWorkDraftById(50L, USER_ID);
-    assertThrows(IllegalAccessException.class, () -> service().deleteWorkDraftById(51L, USER_ID));
+    assertThrows(ObjectNotFoundException.class, () -> service().deleteWorkDraftById(51L, USER_ID));
     service().deleteWorkDraftById(51L);
 
     InOrder order = inOrder(processesStorage, listenerService);
@@ -124,6 +125,10 @@ public class ProcessesServiceProcessDeletedTest {
   @Test
   public void aRefusedOrFailedDeletionIsNotBroadcast() throws Exception {
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, USER_ID)).thenReturn(workFlow(false));
+    assertThrows(ObjectNotFoundException.class, () -> service().deleteWorkflowById(WORKFLOW_ID, USER_ID));
+    WorkFlow seen = workFlow(false);
+    seen.setAcl(new ProcessPermission(true, true, false, false));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, USER_ID)).thenReturn(seen);
     assertThrows(IllegalAccessException.class, () -> service().deleteWorkflowById(WORKFLOW_ID, USER_ID));
 
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, 2L)).thenReturn(workFlow(true));

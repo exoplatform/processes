@@ -384,7 +384,11 @@ public class ProcessesServiceProcessFormTest {
     when(processesStorage.getWorkFlowById(8L, EDITOR_ID)).thenReturn(null);
 
     assertEquals(List.of(5L), processesService.getProcessFormIds(WORKFLOW_ID, EDITOR_ID));
-    assertThrows(IllegalAccessException.class, () -> processesService.getProcessFormIds(WORKFLOW_ID, 9L));
+    assertThrows(ObjectNotFoundException.class, () -> processesService.getProcessFormIds(WORKFLOW_ID, 9L));
+    WorkFlow seen = storedWorkFlow(false);
+    seen.setAcl(new ProcessPermission(true, false, false, true));
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, 10L)).thenReturn(seen);
+    assertThrows(IllegalAccessException.class, () -> processesService.getProcessFormIds(WORKFLOW_ID, 10L));
     assertThrows(ObjectNotFoundException.class, () -> processesService.getProcessFormIds(8L, EDITOR_ID));
   }
 

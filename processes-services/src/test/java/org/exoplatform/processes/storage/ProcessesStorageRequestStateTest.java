@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -51,6 +52,11 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dao.TaskQuery;
+import org.exoplatform.task.dao.condition.AggregateCondition;
+import org.exoplatform.task.dao.condition.Condition;
+import org.exoplatform.task.dao.condition.PredicateCondition;
+import org.exoplatform.task.dao.condition.SingleCondition;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.dto.StatusDto;
 import org.exoplatform.task.dto.TaskDto;
@@ -310,6 +316,45 @@ class ProcessesStorageRequestStateTest {
     assertFalse(processesStorage.clearLeftoverCancel(43L));
     assertFalse(processesStorage.clearLeftoverCancel(44L));
     verify(requestDAO, never()).update(any());
+  }
+
+  /**
+   * The pending requests are the open tasks a process created, read in one
+   * query that names no column (EXO-94923), in the given projects or, with
+   * none given, in any; each names the process of its record, even when two
+   * processes share its project. Mutation: drop the restriction to the
+   * requests, the projects or the open tasks, or query by a column name, and
+   * this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  void thePendingRequestsAreTheOpenTasksOfTheGivenProjects() throws Exception {
+    TaskDto first = new TaskDto();
+    first.setId(22L);
+    TaskDto second = new TaskDto();
+    second.setId(21L);
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(java.util.List.of(first, second));
+    when(requestDAO.findWorkFlowIdsByTaskIds(any())).thenReturn(java.util.Map.of(21L, 7L, 22L, 8L));
+
+    assertEquals(java.util.List.of(8L, 7L),
+                 processesStorage.getPendingRequests(java.util.List.of(5L, 6L), 100).stream().map(Work::getWorkFlowId).toList());
+    processesStorage.getPendingRequests(null, 100);
+
+    ArgumentCaptor<TaskQuery> queries = ArgumentCaptor.forClass(TaskQuery.class);
+    verify(taskService, org.mockito.Mockito.times(2)).findTasks(queries.capture(), org.mockito.ArgumentMatchers.eq(0), org.mockito.ArgumentMatchers.eq(100));
+    assertEquals(java.util.List.of(5L, 6L), queries.getAllValues().get(0).getProjectIds());
+    assertNull(queries.getAllValues().get(1).getProjectIds());
+    for (TaskQuery query : queries.getAllValues()) {
+      java.util.List<Condition> conditions = ((AggregateCondition) query.getCondition()).getConditions();
+      assertEquals(1, conditions.stream().filter(PredicateCondition.class::isInstance).count());
+      java.util.List<String> fields = conditions.stream()
+                                                .filter(SingleCondition.class::isInstance)
+                                                .map(condition -> ((SingleCondition<?>) condition).getField())
+                                                .toList();
+      assertTrue(fields.contains("completed"), fields.toString());
+      assertTrue(fields.stream().noneMatch(field -> field.startsWith("status.name")), fields.toString());
+    }
   }
 
   /**

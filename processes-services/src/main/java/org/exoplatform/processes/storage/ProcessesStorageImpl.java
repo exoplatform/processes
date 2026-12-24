@@ -99,6 +99,9 @@ public class ProcessesStorageImpl implements ProcessesStorage {
 
   private static final Log                 LOG                      = ExoLogger.getLogger(ProcessesStorageImpl.class);
 
+  /** The code of a request refused because its process has no project any more */
+  private static final String              PROJECT_NOT_FOUND        = "processes.project.notFound";
+
   /** The code of a change refused because the request is closed */
   private static final String              REQUEST_CLOSED           = "processes.request.closed";
 
@@ -338,8 +341,24 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId) {
-    return RequestDAO.isRequest(cb, query, taskId);
+  public List<Work> getPendingRequests(List<Long> projectIds, int limit) throws Exception {
+    TaskQuery taskQuery = new TaskQuery();
+    if (projectIds != null) {
+      taskQuery.setProjectIds(projectIds);
+    }
+    // A request is pending while its task is not completed, whatever column
+    // of its project it sits in
+    taskQuery.setCompleted(Boolean.FALSE);
+    // Only requests: the other tasks of the projects are left out
+    taskQuery.add(new PredicateCondition<Task>((cb, query, root) -> RequestDAO.isRequest(cb, query, root.<Long> get("id"))));
+    taskQuery.setOrderBy(List.of(new OrderBy("id", false)));
+    List<TaskDto> tasks = taskService.findTasks(taskQuery, 0, limit);
+    Map<Long, Long> workFlowIds = getRequestWorkFlowIds(tasks.stream().map(TaskDto::getId).toList());
+    return tasks.stream().map(task -> {
+      Work request = EntityMapper.taskToWork(task);
+      request.setWorkFlowId(workFlowIds.getOrDefault(task.getId(), 0L));
+      return request;
+    }).toList();
   }
 
   /**
@@ -853,15 +872,15 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * @param work the request, whose project id the Service set from its process
    * @param identity the requester
    * @return the created task
-   * @throws IllegalArgumentException when the project does not exist, or
-   *           processes.project.noStatus when it has no column
+   * @throws IllegalArgumentException processes.project.notFound when the project does not
+   *           exist, or processes.project.noStatus when it has no column
    */
   private TaskDto createWorkTask(Work work, Identity identity) {
     TaskDto taskDto;
     try {
       projectService.getProject(work.getProjectId());
     } catch (EntityNotFoundException e) {
-      throw new IllegalArgumentException("Task's project not found");
+      throw new IllegalArgumentException(PROJECT_NOT_FOUND);
     }
     // The Service names every request by the fixed rule (RequestTitle)
     taskDto = EntityMapper.workToTask(work);

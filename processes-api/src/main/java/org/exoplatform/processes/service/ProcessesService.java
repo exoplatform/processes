@@ -20,6 +20,10 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 
+import jakarta.persistence.criteria.CommonAbstractCriteria;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.Predicate;
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.file.services.FileStorageException;
 import org.exoplatform.processes.model.*;
@@ -28,10 +32,6 @@ import org.exoplatform.social.core.identity.model.Identity;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
-import jakarta.persistence.criteria.CommonAbstractCriteria;
-import jakarta.persistence.criteria.CriteriaBuilder;
-import jakarta.persistence.criteria.Expression;
-import jakarta.persistence.criteria.Predicate;
 
 public interface ProcessesService {
 
@@ -92,8 +92,7 @@ public interface ProcessesService {
    *          a read made by the platform itself, whose permissions are all
    *          false
    * @return the {@link WorkFlow}, or null when it doesn't exist
-   * @throws IllegalAccessException when the identity isn't an active user, or
-   *           neither participates in the workflow nor may add a request to it
+   * @throws IllegalAccessException when the identity isn't an active user
    */
   WorkFlow getWorkFlow(long id, Long userIdentityId) throws IllegalAccessException;
 
@@ -134,7 +133,8 @@ public interface ProcessesService {
    * @param projectId the project id
    * @param userIdentityId the reading user's identity id
    * @return the project's labels
-   * @throws ObjectNotFoundException when the space does not exist
+   * @throws ObjectNotFoundException when the space does not exist, or the user
+   *           can't see it
    * @throws IllegalAccessException when the user is neither a processes
    *           administrator nor a manager of the space
    * @throws IllegalArgumentException processes.project.notEligible when a
@@ -155,7 +155,8 @@ public interface ProcessesService {
    * @param limit the page size, 0 for every project
    * @param userIdentityId the reading user's identity id
    * @return the page and the number of eligible projects
-   * @throws ObjectNotFoundException when the space does not exist
+   * @throws ObjectNotFoundException when the space does not exist, or the user
+   *           can't see it
    * @throws IllegalAccessException when the user is neither a processes
    *           administrator nor a manager of the space
    * @throws IllegalArgumentException processes.projects.invalidPage for a
@@ -177,7 +178,8 @@ public interface ProcessesService {
    * @throws IllegalArgumentException processes.project.notEligible for a space
    *           change, processes.space.notFound for a space that does not
    *           exist, or when nothing changed
-   * @throws ObjectNotFoundException when the process does not exist
+   * @throws ObjectNotFoundException when the process does not exist, or the user
+   *           can't see it
    * @throws IllegalAccessException when the user may not edit it, or may not
    *           move it to the space sent
    */
@@ -242,10 +244,11 @@ public interface ProcessesService {
    * @param work the request
    * @param userId the requester's identity id
    * @return the created request
-   * @throws IllegalAccessException when the user can't add a request to the
-   *           process, or the draft is another user's
+   * @throws IllegalAccessException when the user sees the process and can't
+   *           add a request to it
    * @throws ObjectNotFoundException when the process or the draft does not
-   *           exist
+   *           exist, the user can't see the process, or the draft is another
+   *           user's
    * @throws IllegalArgumentException processes.request.workflowRequired when no
    *           process is named, processes.request.draftMismatch when the draft
    *           is of another process
@@ -265,10 +268,11 @@ public interface ProcessesService {
    * @param userId the requester's identity id
    * @param agentTitle the title the AI agent sent, or null
    * @return the created request
-   * @throws IllegalAccessException when the user can't add a request to the
-   *           process, or the draft is another user's
+   * @throws IllegalAccessException when the user sees the process and can't
+   *           add a request to it
    * @throws ObjectNotFoundException when the process or the draft does not
-   *           exist
+   *           exist, the user can't see the process, or the draft is another
+   *           user's
    * @throws IllegalArgumentException processes.request.workflowRequired when no
    *           process is named, processes.request.draftMismatch when the draft
    *           is of another process
@@ -287,9 +291,11 @@ public interface ProcessesService {
    *           {@code processes.request.closed} when it was closed since
    * @throws org.exoplatform.processes.exception.RequestBusyException when
    *           another change holds the request
-   * @throws ObjectNotFoundException when the request doesn't exist
-   * @throws IllegalAccessException when the task isn't a request of a process,
-   *           or when the user may not decide it
+   * @throws ObjectNotFoundException when the request does not exist, the task
+   *           isn't a request of a process, or the user is neither its requester
+   *           nor a manager of its project
+   * @throws IllegalAccessException when the user is the request's requester and
+   *           may not decide it
    */
   Work updateWork(Work work, long userId) throws IllegalArgumentException,
             ObjectNotFoundException,
@@ -363,9 +369,11 @@ public interface ProcessesService {
    *
    * @param workId Work id
    * @param userIdentityId user identity id
-   * @throws ObjectNotFoundException when the work doesn't exist
-   * @throws IllegalAccessException when the task isn't a request of a process,
-   *           or when the user isn't allowed to manage it
+   * @throws ObjectNotFoundException when the request does not exist, the task
+   *           isn't a request of a process, or the user is neither its requester
+   *           nor a manager of its project
+   * @throws IllegalAccessException when the user is the request's requester and
+   *           may not decide it
    */
   void deleteWorkById(Long workId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException;
 
@@ -398,9 +406,11 @@ public interface ProcessesService {
    *           already closed
    * @throws org.exoplatform.processes.exception.RequestBusyException when
    *           another change holds the request
-   * @throws ObjectNotFoundException when the work doesn't exist
-   * @throws IllegalAccessException when the task isn't a request of a process,
-   *           or when the user isn't allowed to manage it
+   * @throws ObjectNotFoundException when the request does not exist, the task
+   *           isn't a request of a process, or the user is neither its requester
+   *           nor a manager of its project
+   * @throws IllegalAccessException when the user is the request's requester and
+   *           may not decide it
    */
   Work updateWorkCompleted(Long workId, boolean completed, long userIdentityId) throws ObjectNotFoundException,
                                                                                 IllegalAccessException;
@@ -414,9 +424,11 @@ public interface ProcessesService {
    * @param workId the request's task id
    * @param userIdentityId the user's identity id
    * @return the cancelled request
-   * @throws ObjectNotFoundException when the request doesn't exist
-   * @throws IllegalAccessException when the task isn't a request, or the user
-   *           isn't its requester
+   * @throws ObjectNotFoundException when the request does not exist, the task
+   *           isn't a request of a process, or the user is neither its requester
+   *           nor a manager of its project
+   * @throws IllegalAccessException when the user manages the request's project
+   *           and isn't its requester
    * @throws IllegalArgumentException with the code
    *           {@code processes.request.closed} when the request is closed
    * @throws org.exoplatform.processes.exception.RequestBusyException when
@@ -433,9 +445,11 @@ public interface ProcessesService {
    * @param archived true to archive, false to restore
    * @param userIdentityId the user's identity id
    * @return the request
-   * @throws ObjectNotFoundException when the request doesn't exist
-   * @throws IllegalAccessException when the task isn't a request, the user
-   *           isn't its requester, or the request to archive is pending
+   * @throws ObjectNotFoundException when the request does not exist, the task
+   *           isn't a request of a process, or the user is neither its requester
+   *           nor a manager of its project
+   * @throws IllegalAccessException when the user manages the request's project
+   *           and isn't its requester, or the request to archive is pending
    */
   Work archiveWork(long workId, boolean archived, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException;
 
@@ -487,9 +501,10 @@ public interface ProcessesService {
    * @param work Work draft object
    * @param userId user identity
    * @return {@link Work}
+   * @throws ObjectNotFoundException when the draft doesn't exist, or it is
+   *           another user's
    * @throws IllegalArgumentException
-   * @throws ObjectNotFoundException
-   * @throws IllegalAccessException when the user isn't the draft's creator
+   * @throws IllegalAccessException when the user isn't active
    */
   Work updateWorkDraft(Work work, long userId) throws IllegalArgumentException, ObjectNotFoundException, IllegalAccessException;
 
@@ -519,8 +534,9 @@ public interface ProcessesService {
    *
    * @param id Work draft id
    * @param userIdentityId user identity id
-   * @throws ObjectNotFoundException when the draft doesn't exist
-   * @throws IllegalAccessException when the user isn't the draft's creator
+   * @throws ObjectNotFoundException when the draft doesn't exist,
+   *           or it is another user's
+   * @throws IllegalAccessException when the user isn't active
    */
   void deleteWorkDraftById(Long id, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException;
 
@@ -586,8 +602,7 @@ public interface ProcessesService {
    * @return {@link IllustrativeAttachment}
    * @throws ObjectNotFoundException when the workflow doesn't exist or has no
    *           illustration
-   * @throws IllegalAccessException when the identity isn't an active user, or
-   *           can't see the workflow
+   * @throws IllegalAccessException when the identity isn't an active user
    * @throws FileStorageException
    * @throws IOException
    */
@@ -736,27 +751,20 @@ public interface ProcessesService {
   Predicate requestOf(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId, Collection<Long> workFlowIds);
 
   /**
-   * Builds the restriction of a Task query to the tasks that are requests of
-   * any process
-   *
-   * @param cb the criteria builder of the query
-   * @param query the query, to create the subquery from
-   * @param taskId the task id expression of the query
-   * @return the restriction
-   */
-  Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId);
-
-  /**
-   * Reads the ids of the task projects whose requests a user decides as one of
-   * their managers, by the rule of {@code ProjectDto#canEdit}. A processes
-   * administrator decides every request, whatever this list holds: see
-   * {@link #isProcessesAdministrator(long)}
+   * Lists the requests awaiting a decision that a user can take as a manager:
+   * those whose task is not completed, whatever its column, in the projects the
+   * user manages, by the rule of {@code ProjectDto#canEdit}, a project the task
+   * was moved to by hand included; or in any project for a processes
+   * administrator
    *
    * @param userIdentityId the user identity id
-   * @return the distinct project ids, empty when the user manages none
-   * @throws IllegalAccessException when the user isn't an active user
+   * @param limit the most requests to return
+   * @return the requests, the most recent first, each with the id of the
+   *         process that created it
+   * @throws Exception when the user isn't an active user, or the tasks can't
+   *           be read
    */
-  List<Long> getManagedProjectIds(long userIdentityId) throws IllegalAccessException;
+  List<Work> getPendingRequests(long userIdentityId, int limit) throws Exception; // NOSONAR Task's query declares it
 
   /**
    * Reads the stored titles of processes, in one query
@@ -781,8 +789,9 @@ public interface ProcessesService {
    * @param draftId the draft id
    * @param userIdentityId the user's identity id
    * @return the draft
-   * @throws ObjectNotFoundException when no such draft exists
-   * @throws IllegalAccessException when the draft is not the user's
+   * @throws ObjectNotFoundException when no such draft exists,
+   *           or it is another user's
+   * @throws IllegalAccessException when the user isn't active
    */
   Work getWorkDraft(long draftId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException;
 
