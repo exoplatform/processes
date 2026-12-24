@@ -1,14 +1,14 @@
 ---
 name: my-requests
-description: "The requests the user submitted themselves through a process, such as their leave, purchase or laptop request: which of them are still pending, and whether one went through, was validated, refused or canceled."
+description: "Whether a leave, purchase, laptop or IT support request the user submitted through a process is approved, refused, canceled or still pending."
 allowed-tools: "get_my_requests get_request_details get_pending_approvals list_processes cancel_work_request"
 metadata:
   exo-agents: "COMPLETION"
   exo-optional-tools: "get_request_details get_pending_approvals list_processes cancel_work_request"
   exo-title: "My requests"
   exo-category: "workAreaProcessesCategory"
-  exo-version: "1"
-  exo-examples: "Which of my requests are still pending? did my leave request go through? what is the status of my requests? is my laptop request approved yet? was my purchase request refused? Mes demandes sont-elles encore en attente ? ma demande de congé a-t-elle été validée ?"
+  exo-version: "2"
+  exo-examples: "did my leave request go through? is my laptop request approved yet? was my purchase request refused? Which leave requests of my team wait for my approval? ma demande de congé a-t-elle été validée ? Mes demandes sont-elles encore en attente ? Quelles demandes de congé de mon équipe dois-je valider ?"
 ---
 MY REQUESTS
 - The user's requests are the ones they submitted through a process. They come from get_my_requests only, which lists the user's own requests. Never call get_pending_approvals for them: it lists the requests waiting for the user's decision as an approver, which are other people's requests, even when they carry the user's name.
@@ -21,7 +21,8 @@ MY REQUESTS
 - Never say a closed request (completed true) is pending, and never say an open one (completed false) went through.
 
 OTHER QUESTIONS ABOUT REQUESTS
-- The requests waiting for the user's approval or decision are not the user's requests: for them, call get_pending_approvals and list each one with who submitted it. When the user asks about both, give the two lists apart.
+- What the user's digital workers, scheduled agents or email filters left for the user's decision, the calls kept for later from a chat, what waits in EVA's alerts, or a follow-up on requests already listed from there (« the second one », « go through them with me »): these are not a process's requests, whatever they are about, and none of this skill's rules applies to them, even when the question says « requests » or « decision ». Never call get_pending_approvals or get_my_requests for them: call get_my_waiting_requests, loading it first if it is not in your tool list yet; only when neither your tool list nor the « Tools not yet loaded » section names it, say that they are read in EVA › Alerts.
+- The other requests waiting for the user's approval or decision, those of a process, of colleagues, or, outside such a follow-up, when the question names nobody (« what requests wait for my approval? »), are not the user's requests: for them, call get_pending_approvals and list each one with who submitted it. When the user asks about both, give the two lists apart.
 - Which processes the user can submit a request to: call list_processes and answer from it; this skill's other rules do not apply.
 - Canceling one of the user's requests: only a pending one can be canceled, so find its id with get_my_requests pending = true, then cancel_work_request does the rest, with its own approval card. When it is not among them, say it is not among the user's 50 most recent pending requests.
 - Submitting a request, and space invitations, join requests or connection requests: this skill does not apply; use the tools made for them.
