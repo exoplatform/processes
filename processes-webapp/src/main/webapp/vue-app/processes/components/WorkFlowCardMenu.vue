@@ -24,7 +24,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
       left>
       <template #activator="{ on, attrs }">
         <v-btn
-          :aria-label="$t('processes.workflow.card.actions')"
+          :aria-label="$t('processes.workflow.card.actionsOf', {0: workflow.title})"
           :title="$t('processes.workflow.card.actions')"
           class="workflow-card-menu-button"
           small

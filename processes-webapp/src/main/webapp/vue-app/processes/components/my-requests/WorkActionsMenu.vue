@@ -21,7 +21,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
     left>
     <template #activator="{ on, attrs }">
       <v-btn
-        :aria-label="$t('processes.myRequests.actions')"
+        :aria-label="menuLabel"
         :title="$t('processes.myRequests.actions')"
         :small="small"
         class="my-request-menu-button"
@@ -113,6 +113,15 @@ export default {
     },
   },
   computed: {
+    /**
+     * Names the menu's button after the request it acts on, by its own title, or its process's when it has none.
+     *
+     * @returns {String} the button's accessible name
+     */
+    menuLabel() {
+      const title = this.work.title || this.work.workFlow && this.work.workFlow.title;
+      return title ? this.$t('processes.myRequests.actionsOf', {0: title}) : this.$t('processes.myRequests.actions');
+    },
     /**
      * Tells whether the requester may archive the request, or unarchive it: a sent request that is
      * finished (decided or canceled, its task completed, whatever its column), or one archived.
