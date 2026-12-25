@@ -437,6 +437,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
                                                         repositoryService.getCurrentRepository());
       return decideRequesterAttachments(userId,
+                                        workflowId,
                                         projectId,
                                         attachments,
                                         systemSession,
@@ -453,6 +454,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   @Override
   public List<Attachment> checkRequestAttachments(long userId,
                                                   long draftId,
+                                                  long workflowId,
                                                   long projectId,
                                                   List<Attachment> selectedAttachments,
                                                   Map<String, Long> copyOrigins,
@@ -478,6 +480,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       }
       List<SkippedAttachment> skipped = new ArrayList<>();
       requestAttachments = decideRequesterAttachments(userId,
+                                                      workflowId,
                                                       projectId,
                                                       selectedAttachments,
                                                       systemSession,
@@ -739,20 +742,27 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   /**
    * Decides the attachments a requester's draft or request takes under "Keep
-   * documents inside the space": a document of a space keeping its documents
-   * inside may go only to the drive of the process's own space, and only for
-   * a requester who is a member of that space now; for any other requester it
-   * is left out and added to {@code skippedAttachments}. The process's space
-   * and the requester's membership are read only when such a document comes.
-   * A draft's copy, made and recorded by the draft's first save, is decided as
+   * documents inside the space". A document of a space keeping its documents
+   * inside may go only to the drive of the process's own space: any other one
+   * refuses the draft or the request, before anything else is decided. When
+   * the process's space keeps its documents inside, a requester who is not a
+   * member of it now takes none of the process's documents, whatever space
+   * they come from, as a copy of them would lie in that space's drive (D-44),
+   * nor any other document that space keeps inside: each is left out and added
+   * to {@code skippedAttachments}, under the process's space. The process's
+   * documents are the ones linked to it and the draft's recorded copies; any
+   * other attachment, one the requester adds, is decided by the drive it lies
+   * in.
+   * A draft's copy, made and recorded by the draft's first save, refuses as
    * the document it was copied from, by the space recorded for it, and, unless
    * it still lies in the draft's folder in the process space's drive, also by
    * the drive it lies in, a copy left in another space's drive after its
    * process moved; any other node, one with no origin recorded included (a
    * copy made before origins were recorded, a node placed there by hand), is
-   * decided by the drive it lies in. A node decided by two spaces is refused
-   * or left out as either of them refuses it or leaves it out.
+   * decided by the drive it lies in.
    *
+   * @param workflowId id of the process, whose linked documents are read only
+   *          for a requester they are left out for
    * @param draftCopyIds ids of the draft's copies lying in its folder of the
    *          process space's drive, decided by their origin alone
    * @param copyOrigins the space each draft copy was copied from, 0 for none,
@@ -765,6 +775,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @throws RepositoryException when a document's space can't be read
    */
   private List<Attachment> decideRequesterAttachments(long userId,
+                                                      long workflowId,
                                                       long projectId,
                                                       List<Attachment> attachments,
                                                       Session systemSession,
@@ -772,46 +783,44 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                       Map<String, Long> copyOrigins,
                                                       List<SkippedAttachment> skippedAttachments) throws IllegalAccessException,
                                                                                                   RepositoryException {
-    List<Attachment> taken = new ArrayList<>();
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     Map<String, Boolean> keptInsideBySpace = new HashMap<>();
-    Space processSpace = null;
-    Boolean member = null;
+    Space processSpace = getProcessSpace(projectId, null);
+    Map<String, Node> nodes = new HashMap<>();
+    Set<String> keptInsideIds = new HashSet<>();
     for (Attachment attachment : attachments) {
-      Node node = attachment == null || StringUtils.isBlank(attachment.getId()) ? null
-                                                                                 : getNodeOrNull(systemSession,
-                                                                                                 attachment.getId());
-      List<Space> spaces = node == null ? Collections.emptyList()
-                                        : getKeptInsideSpaces(guard,
-                                                              node,
-                                                              attachment.getId(),
-                                                              draftCopyIds,
-                                                              copyOrigins,
-                                                              keptInsideBySpace);
-      if (spaces.isEmpty()) {
-        taken.add(attachment);
+      String attachmentId = attachment == null ? null : attachment.getId();
+      Node node = StringUtils.isBlank(attachmentId) ? null : getNodeOrNull(systemSession, attachmentId);
+      if (node == null) {
         continue;
       }
-      if (processSpace == null) {
-        processSpace = projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
-      }
-      for (Space space : spaces) {
+      nodes.put(attachmentId, node);
+      for (Space space : getKeptInsideSpaces(guard, node, attachmentId, draftCopyIds, copyOrigins, keptInsideBySpace)) {
         if (processSpace == null || !space.getId().equals(processSpace.getId())) {
           throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                        space.getSpaceId(),
                                                        guard.getDocumentIdentifier(node),
                                                        ATTACH_TO_PROCESS_ACTION);
         }
+        keptInsideIds.add(attachmentId);
       }
-      // Every space deciding the node is the process's own
-      Space space = processSpace;
-      if (member == null) {
-        member = spaceService.isMember(space, getActingAclIdentity(userId).getUserId());
-      }
-      if (Boolean.TRUE.equals(member)) {
-        taken.add(attachment);
+    }
+    if (nodes.isEmpty() || processSpace == null
+        || !keptInsideBySpace.computeIfAbsent(processSpace.getId(), id -> guard.isDocumentsKeptInside(processSpace))
+        || spaceService.isMember(processSpace, getActingAclIdentity(userId).getUserId())) {
+      return new ArrayList<>(attachments);
+    }
+    List<Attachment> taken = new ArrayList<>();
+    Set<String> processDocumentIds = new HashSet<>(copyOrigins.keySet());
+    processDocumentIds.addAll(getLinkedIds(userId, workflowId));
+    for (Attachment attachment : attachments) {
+      Node node = attachment == null ? null : nodes.get(attachment.getId());
+      if (node != null && (keptInsideIds.contains(attachment.getId()) || processDocumentIds.contains(attachment.getId()))) {
+        skippedAttachments.add(new SkippedAttachment(attachment.getId(),
+                                                     processSpace.getSpaceId(),
+                                                     guard.getDocumentIdentifier(node)));
       } else {
-        skippedAttachments.add(new SkippedAttachment(attachment.getId(), space.getSpaceId(), guard.getDocumentIdentifier(node)));
+        taken.add(attachment);
       }
     }
     return taken;

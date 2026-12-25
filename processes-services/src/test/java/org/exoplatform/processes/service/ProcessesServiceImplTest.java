@@ -866,6 +866,7 @@ public class ProcessesServiceImplTest {
     when(processesStorage.getWorkDraftCopyOrigins(DRAFT_ID)).thenReturn(copyOrigins);
     when(processesAttachmentService.checkRequestAttachments(eq(CREATOR_ID),
                                                             eq(DRAFT_ID),
+                                                            eq(WORKFLOW_ID),
                                                             eq(PROCESS_PROJECT_ID),
                                                             eq(draftAttachments),
                                                             eq(copyOrigins),
@@ -1362,11 +1363,12 @@ public class ProcessesServiceImplTest {
     SkippedAttachment skipped = new SkippedAttachment("copy", 3L, "kept");
     when(processesAttachmentService.checkRequestAttachments(eq(CREATOR_ID),
                                                             eq(DRAFT_ID),
+                                                            eq(WORKFLOW_ID),
                                                             eq(PROCESS_PROJECT_ID),
                                                             any(),
                                                             any(),
                                                             any())).thenAnswer(invocation -> {
-                                                              invocation.<List<SkippedAttachment>> getArgument(5).add(skipped);
+                                                              invocation.<List<SkippedAttachment>> getArgument(6).add(skipped);
                                                               return new ArrayList<Attachment>();
                                                             });
     when(processesStorage.saveWork(any(), eq(CREATOR_ID))).thenAnswer(invocation -> new Work());
@@ -1378,7 +1380,7 @@ public class ProcessesServiceImplTest {
 
     assertEquals(Collections.singletonList(skipped), request.getSkippedAttachments());
 
-    when(processesAttachmentService.checkRequestAttachments(anyLong(), anyLong(), anyLong(), any(), any(), any()))
+    when(processesAttachmentService.checkRequestAttachments(anyLong(), anyLong(), anyLong(), anyLong(), any(), any(), any()))
         .thenThrow(keptInsideRefusal());
     Work refusedWork = new Work();
     refusedWork.setProjectId(PROCESS_PROJECT_ID);

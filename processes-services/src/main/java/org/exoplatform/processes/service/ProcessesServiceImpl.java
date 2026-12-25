@@ -245,6 +245,7 @@ public class ProcessesServiceImpl implements ProcessesService {
       List<SkippedAttachment> skippedAttachments = new ArrayList<>();
       work.setAttachments(processesAttachmentService.checkRequestAttachments(userId,
                                                                              work.getDraftId(),
+                                                                             workFlow.getId(),
                                                                              workFlow.getProjectId(),
                                                                              selectedAttachments,
                                                                              processesStorage.getWorkDraftCopyOrigins(work.getDraftId()),
