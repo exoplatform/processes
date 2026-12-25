@@ -109,5 +109,10 @@
             <set-method>addACLPlugin</set-method>
             <type>org.exoplatform.processes.plugin.WorkflowAttachmentACLPlugin</type>
         </component-plugin>
+        <component-plugin>
+            <name>WorkDraftAttachmentACLPlugin</name>
+            <set-method>addACLPlugin</set-method>
+            <type>org.exoplatform.processes.plugin.WorkDraftAttachmentACLPlugin</type>
+        </component-plugin>
     </external-component-plugins>
 </configuration>
