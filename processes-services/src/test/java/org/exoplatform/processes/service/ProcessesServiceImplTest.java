@@ -1194,6 +1194,14 @@ public class ProcessesServiceImplTest {
     assertEquals(WORKFLOW_ID, newWork.getWorkFlow().getId());
   }
 
+  @Test
+  public void isWorkDraftCreatorIsTrueForTheCreatorOnly() {
+    when(processesStorage.getWorkDraftyId(DRAFT_ID)).thenReturn(storedDraft(CREATOR_ID));
+    assertTrue(processesService.isWorkDraftCreator(DRAFT_ID, CREATOR_ID));
+    assertFalse(processesService.isWorkDraftCreator(DRAFT_ID, PARTICIPANT_ID));
+    assertFalse(processesService.isWorkDraftCreator(UNKNOWN_ID, CREATOR_ID));
+  }
+
   /**
    * Only the draft's creator can overwrite it. Mutation: drop the creator check
    * and this test fails.
