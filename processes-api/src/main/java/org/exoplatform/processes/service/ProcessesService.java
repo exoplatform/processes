@@ -223,7 +223,7 @@ public interface ProcessesService {
   /**
    * Counts the open requests of the processes of a page, in one query, for
    * those that show it to the user they were read for
-   * ({@link WorkFlow#isCanShowPending()})
+   * ({@code WorkFlow#canShowPending})
    *
    * @param workFlows the processes, read for the user
    * @return the count of each process that shows it, by process id
