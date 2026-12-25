@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,6 +46,7 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -92,7 +95,9 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesAttachmentServiceImplTest {
@@ -143,6 +148,9 @@ public class ProcessesAttachmentServiceImplTest {
 
   @Mock
   private DocumentSpaceGuard         documentSpaceGuard;
+
+  @Mock
+  private SpaceSecurityService       spaceSecurityService;
 
   @Mock
   private ArrivalFailureRecorder     arrivalFailureRecorder;
@@ -212,6 +220,7 @@ public class ProcessesAttachmentServiceImplTest {
     // The guard's own mock reads every path as outside the space drives: no arrival unless a test says otherwise
     doReturn(documentArrival).when(service).getDocumentArrival();
     doReturn(documentSpaceGuard).when(service).getDocumentSpaceGuard();
+    doReturn(spaceSecurityService).when(service).getSpaceSecurityService();
     doReturn(arrivalFailureRecorder).when(service).getArrivalFailureRecorder();
     doReturn(arrivalSessionProvider).when(service).createSystemProvider();
     this.processesAttachmentService = service;
@@ -1341,6 +1350,90 @@ public class ProcessesAttachmentServiceImplTest {
 
     verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", "other");
     assertRefusalLoggedAsRefusal(events, "keptInside");
+  }
+
+  /**
+   * The folders processes creates for a process, a draft and a request, with a
+   * document or without, name a user of the process's project only while the
+   * project keeps their rights: a manager or a participant named by id who
+   * left the space its managers name gets no entry, one who is still a
+   * committed member, disabled or not, keeps theirs, and the project's groups
+   * too. The rows are read without the enabled filter of
+   * SpaceSecurityService#getCommittedMembers, which the mock answers empty. A project
+   * whose managers name no space keeps every named user (EXO-93226, row #13).
+   * Mutation: name every user, name none, count an invited user, read the managers or the
+   * participants alone, or withdraw a user of a project whose managers name
+   * no space, and this test fails.
+   */
+  @Test
+  public void theFoldersOfAProcessDontNameAUserWhoLeftItsSpace() throws Exception {
+    mockRequesterSessions();
+    spaceService.getSpaceByGroupId(SPACE_GROUP).setId("3");
+    // Every status row of the user, disabled or not; jack, who left, is invited again
+    when(spaceSecurityService.getMemberStatuses(3L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    when(spaceSecurityService.getMemberStatuses(3L, "paul")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
+    when(spaceSecurityService.getMemberStatuses(3L, "jack")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
+    Set<String> spaceManagers = Set.of("manager:" + SPACE_GROUP, "john", "mary");
+    Set<String> participators = new LinkedHashSet<>(Arrays.asList("member:" + SPACE_GROUP, "jack", "paul"));
+
+    for (String entityType : Arrays.asList("workflow", "workdraft", "task")) {
+      Map<String, String[]> permissions = folderPermissions(entityType, spaceManagers, participators, "document");
+      assertFalse(entityType, permissions.containsKey("john"));
+      assertFalse(entityType, permissions.containsKey("jack"));
+      assertArrayEquals(entityType, PermissionType.ALL, permissions.get("mary"));
+      assertArrayEquals(entityType, new String[] { PermissionType.READ }, permissions.get("paul"));
+      assertArrayEquals(entityType, PermissionType.ALL, permissions.get("manager:" + SPACE_GROUP));
+      assertArrayEquals(entityType, new String[] { PermissionType.READ }, permissions.get("member:" + SPACE_GROUP));
+    }
+    Map<String, String[]> permissions = folderPermissions("task", spaceManagers, participators);
+    assertFalse(permissions.containsKey("john"));
+    assertFalse(permissions.containsKey("jack"));
+    assertArrayEquals(PermissionType.ALL, permissions.get("mary"));
+
+    permissions = folderPermissions("task", Set.of("john"), participators);
+    assertArrayEquals(PermissionType.ALL, permissions.get("john"));
+    assertArrayEquals(new String[] { PermissionType.READ }, permissions.get("jack"));
+  }
+
+  /**
+   * Moves the attachments of a draft into an entity's folder, which is created
+   * even for none.
+   *
+   * @return the permissions the folder is given
+   */
+  @SuppressWarnings("unchecked")
+  private Map<String, String[]> folderPermissions(String entityType,
+                                                  Set<String> managers,
+                                                  Set<String> participators,
+                                                  String... attachmentIds) throws Exception {
+    mockEntityFolder(entityType, TASK_ID);
+    ProjectDto project = projectService.getProject(PROJECT_ID);
+    project.setManager(managers);
+    project.setParticipator(participators);
+    for (String id : attachmentIds) {
+      sourceNode(systemSession, id, folder(DRAFT_FOLDER));
+    }
+    // The folder a request without documents gets is the drive's own node
+    ExtendedNode createdFolder = mock(ExtendedNode.class);
+    Node driveRoot = (Node) systemSession.getItem(DRIVE_HOME);
+    when(driveRoot.getNode(String.valueOf(TASK_ID))).thenReturn(createdFolder);
+    processesAttachmentService.moveAttachmentsToEntity(attachments(attachmentIds),
+                                                       REQUESTER_ID,
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       TASK_ID,
+                                                       entityType,
+                                                       PROJECT_ID);
+    ExtendedNode entityFolder = attachmentIds.length == 0 ? createdFolder
+                                                          : (ExtendedNode) Utils.getParentFolderNode(systemSession,
+                                                                                                    manageDriveService,
+                                                                                                    nodeHierarchyCreator,
+                                                                                                    nodeFinder,
+                                                                                                    null,
+                                                                                                    entityType + "/" + TASK_ID);
+    ArgumentCaptor<Map<String, String[]>> permissions = ArgumentCaptor.forClass(Map.class);
+    verify(entityFolder).setPermissions(permissions.capture());
+    return permissions.getValue();
   }
 
   /**

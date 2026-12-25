@@ -33,6 +33,7 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
@@ -43,7 +44,9 @@ import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
 
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 
 import javax.jcr.*;
 import java.time.LocalDate;
@@ -204,8 +207,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
       projectDto = projectService.getProject(projectId);
-      projectDto.getParticipator().forEach(participator -> permissions.put(participator, new String[] { PermissionType.READ }));
-      projectDto.getManager().forEach(manager -> permissions.put(manager, PermissionType.ALL));
+      putProjectPermissions(projectDto, permissions);
       if (space != null) {
         String participator = projectDto.getParticipator().iterator().next();
         String groupId = participator.substring(participator.indexOf(":") + 1);
@@ -1259,6 +1261,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     return DocumentSpaceGuard.getInstance();
   }
 
+  protected SpaceSecurityService getSpaceSecurityService() {
+    return CommonsUtils.getService(SpaceSecurityService.class);
+  }
+
   protected ArrivalFailureRecorder getArrivalFailureRecorder() {
     return ArrivalFailureRecorder.getInstance();
   }
@@ -1304,6 +1310,65 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   }
 
+  /**
+   * Gives the participants of a process's project the read of a folder, and
+   * its managers every right on it. A user named by id whose rights the
+   * project withdraws, having left its space, gets no entry.
+   */
+  private void putProjectPermissions(ProjectDto project, Map<String, String[]> permissions) {
+    Set<String> withdrawnUsers = getWithdrawnUsers(project);
+    project.getParticipator()
+           .stream()
+           .filter(participator -> !withdrawnUsers.contains(participator))
+           .forEach(participator -> permissions.put(participator, new String[] { PermissionType.READ }));
+    project.getManager()
+           .stream()
+           .filter(manager -> !withdrawnUsers.contains(manager))
+           .forEach(manager -> permissions.put(manager, PermissionType.ALL));
+  }
+
+  /**
+   * @return the users the project names by id whose rights it withdraws, by
+   *         its own rule ({@link ProjectDto#isMemberOfProjectSpaces}) read on
+   *         the committed rows of the spaces its managers name: a disabled
+   *         user who is still a member keeps them. None when its managers name
+   *         no space
+   */
+  private Set<String> getWithdrawnUsers(ProjectDto project) {
+    Set<String> users = Stream.concat(project.getParticipator().stream(), project.getManager().stream())
+                              .filter(entry -> StringUtils.isNotBlank(entry) && !entry.contains(":") && !entry.startsWith("/"))
+                              .collect(Collectors.toSet());
+    if (users.isEmpty()) {
+      return users;
+    }
+    Set<Space> spaces = project.getManager()
+                               .stream()
+                               .map(MembershipEntry::parse)
+                               .filter(Objects::nonNull)
+                               .map(MembershipEntry::getGroup)
+                               .distinct()
+                               .map(spaceService::getSpaceByGroupId)
+                               .filter(Objects::nonNull)
+                               .collect(Collectors.toSet());
+    return users.stream().filter(user -> {
+      Set<MembershipEntry> memberships = spaces.stream()
+                                               .filter(space -> holdsMemberRow(space, user))
+                                               .map(space -> new MembershipEntry(space.getGroupId()))
+                                               .collect(Collectors.toSet());
+      return !project.isMemberOfProjectSpaces(new Identity(user, memberships));
+    }).collect(Collectors.toSet());
+  }
+
+  /**
+   * @return true when the user, disabled or not, holds a member or a manager
+   *         row of the space: SpaceSecurityService#getCommittedMembers leaves
+   *         the disabled ones out
+   */
+  private boolean holdsMemberRow(Space space, String username) {
+    Set<SpaceMembershipStatus> statuses = getSpaceSecurityService().getMemberStatuses(space.getSpaceId(), username);
+    return statuses.contains(SpaceMembershipStatus.MEMBER) || statuses.contains(SpaceMembershipStatus.MANAGER);
+  }
+
   private void createWorkflowTaskFolder(long userId, long projectId, String entityType, long entityId) {
     org.exoplatform.social.core.identity.model.Identity userIdentity = identityManager.getIdentity(String.valueOf(userId));
     Map<String, String[]> permissions = new HashMap<>();
@@ -1314,8 +1379,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
       projectDto = projectService.getProject(projectId);
-      projectDto.getParticipator().forEach(participator -> permissions.put(participator, new String[]{PermissionType.READ}));
-      projectDto.getManager().forEach(manager -> permissions.put(manager, PermissionType.ALL));
+      putProjectPermissions(projectDto, permissions);
       if (space != null) {
         String participator = projectDto.getParticipator().iterator().next();
         String groupId = participator.substring(participator.indexOf(":") + 1);
