@@ -63,19 +63,35 @@ public class ProcessesUtils {
                                  projectId);
   }
 
+  /**
+   * @param projectService the project service
+   * @param spaceService the space service
+   * @param projectId the project of a process
+   * @return the space of the project, when its managers name one: the first its
+   *         participants name, a participant named by id naming none, else the
+   *         first its managers name; null for a project outside any space
+   */
   public static Space getProjectParentSpace(ProjectService projectService, SpaceService spaceService, Long projectId) {
     try {
       ProjectDto projectDto = projectService.getProject(projectId);
-      boolean isProjectInSpace = projectDto.getManager().stream().anyMatch(manager -> manager.contains("/spaces/"));
-      if (isProjectInSpace) {
-        String participator = projectDto.getParticipator().iterator().next();
-        String groupId = participator.substring(participator.indexOf(":") + 1);
-        return spaceService.getSpaceByGroupId(groupId);
+      String managersGroupId = getSpaceGroupId(projectDto.getManager());
+      if (managersGroupId != null) {
+        String participatorsGroupId = getSpaceGroupId(projectDto.getParticipator());
+        return spaceService.getSpaceByGroupId(participatorsGroupId == null ? managersGroupId : participatorsGroupId);
       }
     } catch (EntityNotFoundException e) {
       LOG.error("Project Not found", e);
     }
     return null;
+  }
+
+  private static String getSpaceGroupId(Set<String> permissions) {
+    return permissions == null ? null
+                               : permissions.stream()
+                                            .map(permission -> permission.substring(permission.indexOf(":") + 1))
+                                            .filter(groupId -> groupId.startsWith("/spaces/"))
+                                            .findFirst()
+                                            .orElse(null);
   }
 
   /**

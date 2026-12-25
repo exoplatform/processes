@@ -209,8 +209,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       projectDto = projectService.getProject(projectId);
       putProjectPermissions(projectDto, permissions);
       if (space != null) {
-        String participator = projectDto.getParticipator().iterator().next();
-        String groupId = participator.substring(participator.indexOf(":") + 1);
+        String groupId = space.getGroupId();
         boolean spaceHasARedactor = space != null && space.getRedactors() != null && space.getRedactors().length > 0;
         if (spaceHasARedactor){
           permissions.put("redactor:" + groupId, PermissionType.ALL);
@@ -439,7 +438,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
                                                         repositoryService.getCurrentRepository());
       return decideRequesterAttachments(userId,
-                                        workflowId,
+                                        null,
                                         projectId,
                                         attachments,
                                         systemSession,
@@ -764,7 +763,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * decided by the drive it lies in.
    *
    * @param workflowId id of the process, whose linked documents are read only
-   *          for a requester they are left out for
+   *          for a requester they are left out for, null when the attachments
+   *          are those documents
    * @param draftCopyIds ids of the draft's copies lying in its folder of the
    *          process space's drive, decided by their origin alone
    * @param copyOrigins the space each draft copy was copied from, 0 for none,
@@ -777,7 +777,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @throws RepositoryException when a document's space can't be read
    */
   private List<Attachment> decideRequesterAttachments(long userId,
-                                                      long workflowId,
+                                                      Long workflowId,
                                                       long projectId,
                                                       List<Attachment> attachments,
                                                       Session systemSession,
@@ -814,7 +814,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     }
     List<Attachment> taken = new ArrayList<>();
     Set<String> processDocumentIds = new HashSet<>(copyOrigins.keySet());
-    processDocumentIds.addAll(getLinkedIds(userId, workflowId));
+    processDocumentIds.addAll(workflowId == null ? nodes.keySet() : getLinkedIds(userId, workflowId));
     for (Attachment attachment : attachments) {
       Node node = attachment == null ? null : nodes.get(attachment.getId());
       if (node != null && (keptInsideIds.contains(attachment.getId()) || processDocumentIds.contains(attachment.getId()))) {
@@ -830,14 +830,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   /**
    * Deletes the draft's copies of process documents its requester may no
-   * longer take, rather than moving them into the request; one whose deletion
-   * fails stays in the draft's folder it lies in, logged.
+   * longer take, rather than moving them into the request, then the draft's
+   * folder they leave empty; one whose deletion fails stays in the draft's
+   * folder it lies in, logged.
    */
   private void deleteSkippedDraftCopies(Session systemSession, List<Node> draftCopies, long draftId) {
     for (Node draftCopy : draftCopies) {
       try {
+        Node draftFolder = draftCopy.getParent();
         draftCopy.remove();
         systemSession.save();
+        removeEmptySourceEntityFolder(draftFolder);
       } catch (RepositoryException e) {
         LOG.error("A copy the requester may no longer take stays in the folder of the request draft {}", draftId, e);
         discardChanges(systemSession);
@@ -1381,8 +1384,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       projectDto = projectService.getProject(projectId);
       putProjectPermissions(projectDto, permissions);
       if (space != null) {
-        String participator = projectDto.getParticipator().iterator().next();
-        String groupId = participator.substring(participator.indexOf(":") + 1);
+        String groupId = space.getGroupId();
         boolean spaceHasARedactor = space != null && space.getRedactors() != null && space.getRedactors().length > 0;
         if (spaceHasARedactor) {
           permissions.put("redactor:" + groupId, PermissionType.ALL);

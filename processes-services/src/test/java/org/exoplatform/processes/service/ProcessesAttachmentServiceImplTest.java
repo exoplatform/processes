@@ -1374,7 +1374,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(spaceSecurityService.getMemberStatuses(3L, "paul")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
     when(spaceSecurityService.getMemberStatuses(3L, "jack")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
     Set<String> spaceManagers = Set.of("manager:" + SPACE_GROUP, "john", "mary");
-    Set<String> participators = new LinkedHashSet<>(Arrays.asList("member:" + SPACE_GROUP, "jack", "paul"));
+    Set<String> participators = new LinkedHashSet<>(Arrays.asList("jack", "member:" + SPACE_GROUP, "paul"));
 
     for (String entityType : Arrays.asList("workflow", "workdraft", "task")) {
       Map<String, String[]> permissions = folderPermissions(entityType, spaceManagers, participators, "document");
@@ -1384,11 +1384,13 @@ public class ProcessesAttachmentServiceImplTest {
       assertArrayEquals(entityType, new String[] { PermissionType.READ }, permissions.get("paul"));
       assertArrayEquals(entityType, PermissionType.ALL, permissions.get("manager:" + SPACE_GROUP));
       assertArrayEquals(entityType, new String[] { PermissionType.READ }, permissions.get("member:" + SPACE_GROUP));
+      assertArrayEquals(entityType, PermissionType.ALL, permissions.get("*:" + SPACE_GROUP));
     }
     Map<String, String[]> permissions = folderPermissions("task", spaceManagers, participators);
     assertFalse(permissions.containsKey("john"));
     assertFalse(permissions.containsKey("jack"));
     assertArrayEquals(PermissionType.ALL, permissions.get("mary"));
+    assertArrayEquals(PermissionType.ALL, permissions.get("*:" + SPACE_GROUP));
 
     permissions = folderPermissions("task", Set.of("john"), participators);
     assertArrayEquals(PermissionType.ALL, permissions.get("john"));
@@ -2194,6 +2196,7 @@ public class ProcessesAttachmentServiceImplTest {
                                new SkippedAttachment("kept", 3L, "kept")),
                  skipped);
     verify(spaceService, times(2)).isMember(hr, "requester");
+    verify(attachmentService, times(2)).getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow");
 
     when(documentSpaceGuard.isDocumentsKeptInside(hr)).thenReturn(false);
     skipped.clear();
@@ -2244,9 +2247,10 @@ public class ProcessesAttachmentServiceImplTest {
    * rather than moved into the request, and reported; a document of that
    * space lying outside the draft's folder, such as the process's own, is
    * left where it is and out of the request; the others are taken. A member
-   * takes them all and nothing is deleted. Mutation: take them for anyone,
-   * move the draft's copy, delete a node outside the draft's folder, or drop
-   * the report, and this test fails.
+   * takes them all and nothing is deleted. The draft's folder goes with its
+   * last copy. Mutation: take them for anyone, move the draft's copy, delete a
+   * node outside the draft's folder, keep the emptied folder, or drop the
+   * report, and this test fails.
    */
   @Test
   public void checkRequestAttachmentsDeletesTheDraftCopyOfARequesterWhoLeftTheSpace() throws Exception {
@@ -2291,6 +2295,8 @@ public class ProcessesAttachmentServiceImplTest {
     order.verify(draftCopy).remove();
     order.verify(session).save();
     verify(processDocument, never()).remove();
+    verify(draftCopy.getParent()).remove();
+    verify(processDocument.getParent(), never()).remove();
     verify(arrivalSessionProvider, times(2)).close();
   }
 
@@ -2332,6 +2338,8 @@ public class ProcessesAttachmentServiceImplTest {
     ExtendedNode hrCopy = documentIn(session, "hrCopy", hr, true, DRAFT_FOLDER);
     documentIn(session, "salesCopy", hr, true, DRAFT_FOLDER);
     documentIn(session, "own", null, false, PERSONAL_DOCUMENTS);
+    Node filledFolder = openCopy.getParent();
+    when(filledFolder.hasNodes()).thenReturn(true);
     ExtendedNode linked = documentIn(session, "linked", open, false, "/Groups/spaces/open/Documents");
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("linked"));
     Map<String, Long> copyOrigins = Map.of("personalCopy", 0L, "openCopy", 5L, "hrCopy", 3L, "salesCopy", 4L);
@@ -2362,6 +2370,7 @@ public class ProcessesAttachmentServiceImplTest {
     verify(personalCopy).remove();
     verify(openCopy).remove();
     verify(linked, never()).remove();
+    verify(openCopy.getParent(), never()).remove();
     // A document of another protected space placed by hand in the draft's folder of that space's drive
     String salesDraftFolder = "/Groups/spaces/sales/Documents/workdraft/" + DRAFT_ID;
     when(spaceService.getSpaceByGroupId("/spaces/sales")).thenReturn(sales);

@@ -17,10 +17,13 @@
 package org.exoplatform.processes.Utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -31,6 +34,8 @@ import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.processes.model.ProfileEntity;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dto.ProjectDto;
+import org.exoplatform.task.service.ProjectService;
 
 class ProcessesUtilsTest {
 
@@ -67,6 +72,42 @@ class ProcessesUtilsTest {
   void getRequesterEntriesOfNoListIsEmpty() {
     assertTrue(ProcessesUtils.getRequesterEntries(mock(SpaceService.class), List.of()).isEmpty());
     assertTrue(ProcessesUtils.getRequesterEntries(mock(SpaceService.class), null).isEmpty());
+  }
+
+  /**
+   * A project belongs to a space when its managers name one; a participant or
+   * a manager named by id, whatever its place among them, names no space.
+   * Mutation: read the first participant only, take a user name for a group,
+   * or drop the managers' space, and this test fails.
+   */
+  @Test
+  void getProjectParentSpaceSkipsTheUsersNamedById() throws Exception {
+    ProjectService projectService = mock(ProjectService.class);
+    SpaceService spaceService = mock(SpaceService.class);
+    Space hr = new Space();
+    Space sales = new Space();
+    when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(hr);
+    when(spaceService.getSpaceByGroupId("/spaces/sales")).thenReturn(sales);
+    ProjectDto project = new ProjectDto();
+    when(projectService.getProject(1L)).thenReturn(project);
+
+    project.setManager(inOrder("john", "manager:/spaces/hr"));
+    project.setParticipator(inOrder("john", "*:/platform/users", "member:/spaces/hr"));
+    assertSame(hr, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setParticipator(inOrder("john", "member:/spaces/sales"));
+    assertSame(sales, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setParticipator(inOrder("john"));
+    assertSame(hr, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setManager(inOrder("john"));
+    project.setParticipator(inOrder("member:/spaces/hr"));
+    assertNull(ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+  }
+
+  private Set<String> inOrder(String... permissions) {
+    return new LinkedHashSet<>(List.of(permissions));
   }
 
   private CreatorIdentityEntity requester(String remoteId, String providerId) {
