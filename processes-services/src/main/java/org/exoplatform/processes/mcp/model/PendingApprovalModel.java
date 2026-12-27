@@ -32,10 +32,12 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * @param taskId the request's task id
  * @param title its title
  * @param description its description
- * @param status the name of its column
+ * @param status the name of its column, null when it is given to the user in a
+ *          project they can't open
  * @param requestedBy its requester's user name
  * @param createdDate its creation date
- * @param projectId its task project id
+ * @param projectId its task project id, 0 when it is given to the user in a
+ *          project they can't open
  * @param processTitle the title of its process, in the user's language
  * @param givenToMe true when it is given to the user, false when it is given to
  *          nobody; left out of the answer when the list doesn't say it

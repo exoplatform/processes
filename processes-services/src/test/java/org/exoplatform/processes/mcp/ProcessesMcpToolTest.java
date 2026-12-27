@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
@@ -985,6 +986,42 @@ public class ProcessesMcpToolTest {
     verify(processesService, never()).getManagedProjectIds(anyLong());
     verify(processesService, never()).isProcessesAdministrator(anyLong());
     assertEquals(List.of(21L, 23L, 22L), readTaskIds());
+  }
+
+  /**
+   * A request given to the user in a project they can't open is told, title
+   * and text, with nothing else of that project: neither its id, its name, its
+   * column, its members nor its other requests. In a project they can open,
+   * the id and the column are given. Mutation: tell the project whoever reads,
+   * or hide it from everyone, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void aRequestGivenInAClosedProjectShowsNothingElseOfTheProject() throws Exception {
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(List.of(new RequestToDecide(21L, null, true),
+                                                                             new RequestToDecide(22L, null, true)));
+    TaskDto closed = pendingTask(21L, 987654L);
+    closed.setDescription("Two days in May");
+    closed.getStatus().setName("Secret column");
+    closed.getStatus().getProject().setName("Secret project");
+    closed.getStatus().getProject().setManager(Set.of("secretmanager"));
+    closed.getStatus().getProject().setParticipator(Set.of("secretmember"));
+    TaskDto open = pendingTask(22L, 5L);
+    open.getStatus().getProject().setParticipator(Set.of("testuser"));
+    TaskDto notGiven = pendingTask(24L, 987654L);
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(closed, open, notGiven));
+
+    List<PendingApprovalModel> pending = tool.getPendingApprovals(true);
+
+    assertEquals(List.of(21L, 22L), pending.stream().map(PendingApprovalModel::taskId).toList());
+    String told = JsonMapper.shared().writeValueAsString(pending.get(0));
+    assertEquals("Pending task 21", pending.get(0).title());
+    assertEquals("Two days in May", pending.get(0).description());
+    assertFalse(told, told.toLowerCase(Locale.ROOT).contains("secret"));
+    assertFalse(told, told.contains("987654"));
+    assertEquals(5L, pending.get(1).projectId());
+    assertEquals("To Do", pending.get(1).status());
   }
 
   /**

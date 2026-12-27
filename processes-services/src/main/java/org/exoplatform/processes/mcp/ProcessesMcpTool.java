@@ -429,10 +429,40 @@ public class ProcessesMcpTool implements McpToolPlugin {
       TaskDto task = tasks.get(request.taskId());
       if (task != null) {
         String processTitle = request.workFlowId() == null ? null : processTitles.get(request.workFlowId());
-        pending.add(toPendingApprovalModel(task, processTitle, request.givenToUser()));
+        PendingApprovalModel model = toPendingApprovalModel(task, processTitle, request.givenToUser());
+        pending.add(request.givenToUser() && !canOpenProject(task) ? withoutProject(model) : model);
       }
     }
     return pending;
+  }
+
+  /**
+   * @param task a request's task
+   * @return true when the user may open its project, or it has none
+   */
+  private boolean canOpenProject(TaskDto task) {
+    return task.getStatus() == null || task.getStatus().getProject() == null
+        || task.getStatus().getProject().canView(getCurrentUserAclIdentity());
+  }
+
+  /**
+   * Leaves out what a request says of its project: a user given a request in a
+   * project they can't open reads that request, and nothing else of the
+   * project.
+   *
+   * @param request the request
+   * @return it, without its project's id nor its column's name
+   */
+  private static PendingApprovalModel withoutProject(PendingApprovalModel request) {
+    return new PendingApprovalModel(request.taskId(),
+                                    request.title(),
+                                    request.description(),
+                                    null,
+                                    request.requestedBy(),
+                                    request.createdDate(),
+                                    0,
+                                    request.processTitle(),
+                                    request.givenToMe());
   }
 
   // Reads the titles of processes, in the current user's language, by process id
