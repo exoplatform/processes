@@ -47,6 +47,7 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 
 import org.exoplatform.processes.dao.RequestDAO;
+import org.exoplatform.processes.model.RequestToDecide;
 import org.exoplatform.task.dao.TaskQuery;
 import org.exoplatform.task.dao.condition.AggregateCondition;
 import org.exoplatform.task.dao.condition.Condition;
@@ -267,6 +268,19 @@ public class ProcessesStorageRequestReadsTest {
     order.verify(requestDAO).findTaskIdsByWorkFlowId(7L);
     order.verify(requestDAO).deleteByWorkFlowId(7L);
     order.verify(workFlowDAO).delete(workFlow);
+  }
+
+  /**
+   * A request the user releases between the two reads is answered once
+   * (EXO-98464). Mutation: keep the second read as it is and this test fails.
+   */
+  @Test
+  public void aRequestReleasedBetweenTheTwoReadsIsAnsweredOnce() {
+    when(taskService.<Long> selectTaskField(any(TaskQuery.class), eq("id"))).thenReturn(List.of(3L), List.of(8L, 3L));
+    when(requestDAO.findWorkFlowIdsByTaskIds(any())).thenReturn(Map.of(3L, 7L, 8L, 7L));
+
+    assertEquals(List.of(new RequestToDecide(3L, 7L, true), new RequestToDecide(8L, 7L, false)),
+                 processesStorage.getRequestsToDecide("john", List.of(5L)));
   }
 
   private TaskQuery capturedFindQuery(int limit) throws Exception {

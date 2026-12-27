@@ -359,7 +359,9 @@ public class ProcessesStorageImpl implements ProcessesStorage {
       TaskQuery unassignedQuery = openRequestsQuery();
       unassignedQuery.setProjectIds(projectIds);
       unassignedQuery.setUnassigned(true);
-      unassignedIds = selectTaskIds(unassignedQuery);
+      // A request released between the two reads is told once
+      Set<Long> given = new HashSet<>(givenIds);
+      unassignedIds = selectTaskIds(unassignedQuery).stream().filter(taskId -> !given.contains(taskId)).toList();
     }
     List<Long> taskIds = new ArrayList<>(givenIds);
     taskIds.addAll(unassignedIds);

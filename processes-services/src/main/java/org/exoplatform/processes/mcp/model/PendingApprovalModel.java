@@ -22,7 +22,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
  * Lean, serialization-safe view of a request pending in a task project the
- * current user manages, or in any project for a processes administrator: its
+ * current user manages, or in any project for a processes administrator, or,
+ * with for_me, of a request given to them in any project: its
  * task is not completed, whatever column of that project it sits in. taskId is the underlying
  * task id: pass it to the Task MCP tools to respond (update_task_status to move
  * it to the project's column that words the outcome, complete_task to decide

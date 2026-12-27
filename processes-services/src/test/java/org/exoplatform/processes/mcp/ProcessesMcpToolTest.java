@@ -958,10 +958,10 @@ public class ProcessesMcpToolTest {
   /**
    * With for_me, the list is the requests the overview counts (EXO-98464), in
    * their order, whatever the order of the tasks read, each saying whether it
-   * is given to the user; a task gone since is left out, and neither the
-   * managed projects nor the administrator's right widens it. Mutation: read
-   * the managed projects' requests, lose the order, or drop the flag, and this
-   * test fails.
+   * is given to the user; only their tasks are read, a task gone since is left
+   * out, and neither the managed projects nor the administrator's right widens
+   * it. Mutation: read the managed projects' requests, drop the restriction to
+   * the ids, lose the order, or drop the flag, and this test fails.
    *
    * @throws Exception never, the mocks throw nothing
    */
@@ -984,6 +984,49 @@ public class ProcessesMcpToolTest {
     assertTrue(JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(pending.get(0))).get("givenToMe").asBoolean());
     verify(processesService, never()).getManagedProjectIds(anyLong());
     verify(processesService, never()).isProcessesAdministrator(anyLong());
+    assertEquals(List.of(21L, 23L, 22L), readTaskIds());
+  }
+
+  /**
+   * With for_me, at most 100 requests are listed, the first ones: the user's
+   * own before those given to nobody. Mutation: drop the limit and this test
+   * fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsForMeListsAtMost100Requests() throws Exception {
+    List<RequestToDecide> requests = java.util.stream.LongStream.rangeClosed(1, 101)
+                                                                .mapToObj(id -> new RequestToDecide(id, 7L, id < 101))
+                                                                .toList();
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(requests);
+
+    tool.getPendingApprovals(true);
+
+    assertEquals(java.util.stream.LongStream.rangeClosed(1, 100).boxed().toList(), readTaskIds());
+  }
+
+  /**
+   * @return the task ids the only Task query is restricted to
+   * @throws Exception never, the mocks throw nothing
+   */
+  @SuppressWarnings("unchecked")
+  private List<Long> readTaskIds() throws Exception {
+    ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
+    verify(taskService, times(1)).findTasks(query.capture(), eq(0), eq(100));
+    PredicateCondition<Task> restriction = ((AggregateCondition) query.getValue().getCondition()).getConditions()
+                                                                                                 .stream()
+                                                                                                 .filter(PredicateCondition.class::isInstance)
+                                                                                                 .map(condition -> (PredicateCondition<Task>) condition)
+                                                                                                 .findFirst()
+                                                                                                 .orElseThrow();
+    Root<Task> root = mock(Root.class);
+    jakarta.persistence.criteria.Path<Object> id = mock(jakarta.persistence.criteria.Path.class);
+    when(root.get("id")).thenReturn(id);
+    restriction.getBuilder().build(mock(CriteriaBuilder.class), mock(CriteriaQuery.class), root);
+    ArgumentCaptor<java.util.Collection<Long>> ids = ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(id).in(ids.capture());
+    return List.copyOf(ids.getValue());
   }
 
   /**

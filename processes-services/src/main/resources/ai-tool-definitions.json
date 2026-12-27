@@ -146,7 +146,7 @@
         "properties": {
           "for_me": {
             "type": "boolean",
-            "description": "Optional. true lists only the requests given to the current user, in any process, and those given to nobody in the projects they manage; 'givenToMe' tells which. Use it when an overview of what waits for the user counted these requests, or when the user asks for the requests given to them. Omit it for every other question."
+            "description": "Optional. true lists only the requests given to the current user, in any process, and those given to nobody in the projects they manage; 'givenToMe' tells which. At most 100 are listed, those given to the user first: when 100 come back, say there may be more. Use it when an overview of what waits for the user counted these requests, or when the user asks for the requests given to them. Omit it for every other question."
           }
         }
       },
