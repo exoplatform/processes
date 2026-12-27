@@ -20,6 +20,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -50,7 +51,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 
 import org.junit.After;
@@ -66,6 +71,7 @@ import org.exoplatform.processes.mcp.model.PendingApprovalModel;
 import org.exoplatform.processes.mcp.model.ProcessModel;
 import org.exoplatform.processes.mcp.model.RequestModel;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.RequestToDecide;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.ProcessPermission;
@@ -83,6 +89,14 @@ import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dao.TaskQuery;
+import org.exoplatform.task.dao.condition.AggregateCondition;
+import org.exoplatform.task.dao.condition.PredicateCondition;
+import org.exoplatform.task.domain.Task;
+import org.exoplatform.task.dto.ProjectDto;
+import org.exoplatform.task.dto.StatusDto;
+import org.exoplatform.task.dto.TaskDto;
+import org.exoplatform.task.service.TaskService;
 
 import io.meeds.social.translation.service.TranslationService;
 
@@ -99,6 +113,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class ProcessesMcpToolTest {
 
   private ProcessesService processesService;
+
+  private TaskService      taskService;
 
   private IdentityManager  identityManager;
 
@@ -117,6 +133,7 @@ public class ProcessesMcpToolTest {
   @Before
   public void setUp() {
     processesService = mock(ProcessesService.class);
+    taskService = mock(TaskService.class);
     identityManager = mock(IdentityManager.class);
     spaceService = mock(SpaceService.class);
     processSpaceScopeResolver = mock(ProcessSpaceScopeResolver.class);
@@ -128,6 +145,7 @@ public class ProcessesMcpToolTest {
     processTranslationService = new ProcessTranslationService(translationService, localeConfigService);
     attachmentService = mock(AttachmentService.class);
     tool = spy(new ProcessesMcpTool(processesService,
+                                    taskService,
                                     identityManager,
                                     spaceService,
                                     processSpaceScopeResolver,
@@ -868,12 +886,15 @@ public class ProcessesMcpToolTest {
     when(processesService.getPendingRequests(1L, 100)).thenReturn(List.of(onboarding, leave, second));
     when(processesService.getWorkFlowTitles(List.of(7L, 8L))).thenReturn(Map.of(7L, "Onboarding", 8L, "Leave"));
 
-    List<PendingApprovalModel> pending = tool.getPendingApprovals();
+    List<PendingApprovalModel> pending = tool.getPendingApprovals(null);
 
     assertEquals(List.of("Onboarding", "Leave", "Onboarding"), pending.stream().map(PendingApprovalModel::processTitle).toList());
     assertEquals(21L, pending.get(0).taskId());
     assertEquals(5L, pending.get(0).projectId());
     assertEquals("To Do", pending.get(0).status());
+    // the list as it was before the for_me option (EXO-98464): no new field
+    assertFalse(JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(pending.get(0))).has("givenToMe"));
+    verify(processesService, never()).getRequestsToDecide(anyLong());
     verify(processesService, times(1)).getWorkFlowTitles(any());
   }
 
@@ -885,6 +906,151 @@ public class ProcessesMcpToolTest {
     work.setProjectId(5L);
     work.setWorkFlowId(workFlowId);
     return work;
+  }
+
+  /**
+   * With for_me, the list is the requests the overview counts (EXO-98464), in
+   * their order, whatever the order of the tasks read, each saying whether it
+   * is given to the user; only their tasks are read, a task gone since is left
+   * out, and neither the managed projects nor the administrator's right widens
+   * it. Mutation: read the managed projects' requests, drop or negate the
+   * restriction to the ids, lose the order, or drop the flag, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsForMeListsTheRequestsTheOverviewCounts() throws Exception {
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(List.of(new RequestToDecide(21L, 7L, true),
+                                                                             new RequestToDecide(23L, 7L, true),
+                                                                             new RequestToDecide(22L, null, false)));
+    when(processesService.getWorkFlowTitles(List.of(7L, 7L))).thenReturn(Map.of(7L, "Leave"));
+    TaskDto unassigned = pendingTask(22L, 5L);
+    TaskDto given = pendingTask(21L, 9L);
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(unassigned, given));
+
+    List<PendingApprovalModel> pending = tool.getPendingApprovals(true);
+
+    assertEquals(List.of(21L, 22L), pending.stream().map(PendingApprovalModel::taskId).toList());
+    assertEquals(List.of(true, false), pending.stream().map(PendingApprovalModel::givenToMe).toList());
+    assertEquals("Leave", pending.get(0).processTitle());
+    assertNull(pending.get(1).processTitle());
+    assertTrue(JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(pending.get(0))).get("givenToMe").asBoolean());
+    verify(processesService, never()).getPendingRequests(anyLong(), anyInt());
+    verify(processesService, never()).isProcessesAdministrator(anyLong());
+    assertEquals(List.of(21L, 23L, 22L), readTaskIds());
+  }
+
+  /**
+   * A request given to the user in a project they can't open is told, title
+   * and text, with nothing else of that project: neither its id, its name, its
+   * column, its members nor its other requests. In a project they can open,
+   * the id and the column are given. Mutation: tell the project whoever reads,
+   * or hide it from everyone, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void aRequestGivenInAClosedProjectShowsNothingElseOfTheProject() throws Exception {
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(List.of(new RequestToDecide(21L, null, true),
+                                                                             new RequestToDecide(22L, null, true)));
+    TaskDto closed = pendingTask(21L, 987654L);
+    closed.setDescription("Two days in May");
+    closed.getStatus().setName("Secret column");
+    closed.getStatus().getProject().setName("Secret project");
+    closed.getStatus().getProject().setManager(Set.of("secretmanager"));
+    closed.getStatus().getProject().setParticipator(Set.of("secretmember"));
+    TaskDto open = pendingTask(22L, 5L);
+    open.getStatus().getProject().setParticipator(Set.of("testuser"));
+    TaskDto notGiven = pendingTask(24L, 987654L);
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(closed, open, notGiven));
+
+    List<PendingApprovalModel> pending = tool.getPendingApprovals(true);
+
+    assertEquals(List.of(21L, 22L), pending.stream().map(PendingApprovalModel::taskId).toList());
+    String told = JsonMapper.shared().writeValueAsString(pending.get(0));
+    assertEquals("Pending task 21", pending.get(0).title());
+    assertEquals("Two days in May", pending.get(0).description());
+    assertFalse(told, told.toLowerCase(Locale.ROOT).contains("secret"));
+    assertFalse(told, told.contains("987654"));
+    assertEquals(5L, pending.get(1).projectId());
+    assertEquals("To Do", pending.get(1).status());
+  }
+
+  /**
+   * With for_me, at most 100 requests are listed, the first ones: the user's
+   * own before those given to nobody. Mutation: drop the limit and this test
+   * fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsForMeListsAtMost100Requests() throws Exception {
+    List<RequestToDecide> requests = java.util.stream.LongStream.rangeClosed(1, 101)
+                                                                .mapToObj(id -> new RequestToDecide(id, 7L, id < 101))
+                                                                .toList();
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(requests);
+
+    tool.getPendingApprovals(true);
+
+    assertEquals(java.util.stream.LongStream.rangeClosed(1, 100).boxed().toList(), readTaskIds());
+  }
+
+  /**
+   * @return the task ids the only Task query is restricted to
+   * @throws Exception never, the mocks throw nothing
+   */
+  @SuppressWarnings("unchecked")
+  private List<Long> readTaskIds() throws Exception {
+    ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
+    verify(taskService, times(1)).findTasks(query.capture(), eq(0), eq(100));
+    PredicateCondition<Task> restriction = ((AggregateCondition) query.getValue().getCondition()).getConditions()
+                                                                                                 .stream()
+                                                                                                 .filter(PredicateCondition.class::isInstance)
+                                                                                                 .map(condition -> (PredicateCondition<Task>) condition)
+                                                                                                 .findFirst()
+                                                                                                 .orElseThrow();
+    Root<Task> root = mock(Root.class);
+    jakarta.persistence.criteria.Path<Object> id = mock(jakarta.persistence.criteria.Path.class);
+    when(root.get("id")).thenReturn(id);
+    Predicate amongIds = mock(Predicate.class);
+    when(id.in(any(java.util.Collection.class))).thenReturn(amongIds);
+    assertSame(amongIds, restriction.getBuilder().build(mock(CriteriaBuilder.class), mock(CriteriaQuery.class), root));
+    ArgumentCaptor<java.util.Collection<Long>> ids = ArgumentCaptor.forClass(java.util.Collection.class);
+    verify(id).in(ids.capture());
+    return List.copyOf(ids.getValue());
+  }
+
+  /**
+   * With for_me and nothing to decide, no task is read. Mutation: query with an
+   * empty list of ids and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsForMeIsEmptyWhenNothingWaits() throws Exception {
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(List.of());
+
+    assertTrue(tool.getPendingApprovals(true).isEmpty());
+    verify(taskService, never()).findTasks(any(TaskQuery.class), anyInt(), anyInt());
+  }
+
+  /**
+   * @param id the task id
+   * @param projectId its project id
+   * @return a pending request task
+   */
+  private static TaskDto pendingTask(long id, long projectId) {
+    ProjectDto project = new ProjectDto();
+    project.setId(projectId);
+    StatusDto status = new StatusDto();
+    status.setName("To Do");
+    status.setProject(project);
+    TaskDto task = new TaskDto();
+    task.setId(id);
+    task.setTitle("Pending task " + id);
+    task.setStatus(status);
+    task.setCreatedBy("john");
+    return task;
   }
 
 }

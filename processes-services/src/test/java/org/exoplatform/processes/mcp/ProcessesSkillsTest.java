@@ -65,11 +65,11 @@ public class ProcessesSkillsTest {
   private static final int          MAX_DESCRIPTION  = 1024;
 
   /**
-   * The SHA-256 of the my-requests body as reviewed (EXO-95692, EXO-98250): a
+   * The SHA-256 of the my-requests body as reviewed (EXO-95692, EXO-98250, EXO-98464): a
    * change to any of its sentences fails this test until the rules above and this
    * digest are updated together.
    */
-  private static final String       MY_REQUESTS_BODY = "3652632adbeb7910b0494f112eba356fe868377be4790b3d3f4edfb21013b971";
+  private static final String       MY_REQUESTS_BODY = "9c2f81d5691a85206241b382c14fd848eb346f697199ed88c5cbed662e2730da";
 
   /**
    * The SHA-256 of what the assistant compares my-requests with a question
@@ -221,6 +221,7 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("Never say a closed request (completed true) is pending, and never say an open one (completed false) went through"));
     assertTrue(body, body.contains("for them, call get_pending_approvals and list each one with who submitted it"));
     assertTrue(body, body.contains("give the two lists apart"));
+    assertTrue(body, body.contains("when they ask for the process requests it counted, call it with for_me = true"));
     assertTrue(body, body.contains("call list_processes and answer from it"));
     assertTrue(body, body.contains("this skill does not apply"));
   }

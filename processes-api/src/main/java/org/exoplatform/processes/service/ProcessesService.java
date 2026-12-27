@@ -790,6 +790,20 @@ public interface ProcessesService {
   List<Work> getPendingRequests(long userIdentityId, int limit) throws Exception; // NOSONAR Task's query declares it
 
   /**
+   * Reads the open requests that wait for a user's decision: those given to
+   * them, as assignee or coworker, in any process, then those given to nobody
+   * in the task projects they manage. A processes administrator gets the same
+   * ones, not every request of the platform. A request given to someone else
+   * is left out, even in a project the user manages.
+   *
+   * @param userIdentityId the user identity id
+   * @return the requests, each once, the given ones first, the most recent
+   *         first in each part
+   * @throws IllegalAccessException when the user isn't an active user
+   */
+  List<RequestToDecide> getRequestsToDecide(long userIdentityId) throws IllegalAccessException;
+
+  /**
    * Reads the stored titles of processes, in one query
    *
    * @param workFlowIds the process ids

@@ -143,7 +143,12 @@
       "description": "Lists the requests still pending a decision in the task projects the current user manages, or, for a processes administrator, in every project. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most the 100 most recent requests. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when no request is pending there.",
       "input_schema": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "for_me": {
+            "type": "boolean",
+            "description": "Optional. true lists only the requests given to the current user, in any process, and those given to nobody in the projects they manage; 'givenToMe' tells which. At most 100 are listed, those given to the user first: when 100 come back, say there may be more. A request with no 'status' and a 'projectId' of 0 is in a project the user can't open: give the request, not its project, and answer it with add_task_comment, which says the decision, then complete_task, never update_task_status. Use it when an overview of what waits for the user counted these requests, or when the user asks for the requests given to them. Omit it for every other question."
+          }
+        }
       },
       "annotations": {
         "readOnlyHint": true,
