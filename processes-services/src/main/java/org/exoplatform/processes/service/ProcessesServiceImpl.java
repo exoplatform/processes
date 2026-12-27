@@ -670,6 +670,15 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
+  public List<RequestToDecide> getRequestsToDecide(long userIdentityId) throws IllegalAccessException {
+    String userName = getAclIdentity(userIdentityId).getUserId();
+    return processesStorage.getRequestsToDecide(userName, getManagedProjectIds(userIdentityId));
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds) {
     return processesStorage.getWorkFlowTitles(workFlowIds);
   }

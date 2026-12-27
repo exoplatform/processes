@@ -18,6 +18,8 @@ package org.exoplatform.processes.mcp.model;
 
 import java.util.Date;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 /**
  * Lean, serialization-safe view of a request pending in a task project the
  * current user manages, or in any project for a processes administrator: its
@@ -34,6 +36,8 @@ import java.util.Date;
  * @param createdDate its creation date
  * @param projectId its task project id
  * @param processTitle the title of its process, in the user's language
+ * @param givenToMe true when it is given to the user, false when it is given to
+ *          nobody; left out of the answer when the list doesn't say it
  */
 public record PendingApprovalModel(long taskId,
                                    String title,
@@ -42,5 +46,6 @@ public record PendingApprovalModel(long taskId,
                                    String requestedBy,
                                    Date createdDate,
                                    long projectId,
-                                   String processTitle) {
+                                   String processTitle,
+                                   @JsonInclude(JsonInclude.Include.NON_NULL) Boolean givenToMe) {
 }

@@ -39,6 +39,7 @@ import org.exoplatform.processes.mcp.model.PendingApprovalModel;
 import org.exoplatform.processes.mcp.model.ProcessModel;
 import org.exoplatform.processes.mcp.model.RequestModel;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.RequestToDecide;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.util.RequestState;
 import org.exoplatform.processes.model.WorkFilter;
@@ -78,7 +79,7 @@ import io.meeds.mcp.server.plugin.McpToolPlugin;
  * id ({@code update_task_status} to the column that words the outcome,
  * {@code complete_task} to decide it, {@code add_task_comment}).
  * This class deliberately does NOT duplicate that task-write path; it only
- * surfaces the pending requests to act on via {@link #getPendingApprovals()}.
+ * surfaces the pending requests to act on via {@link #getPendingApprovals(Boolean)}.
  */
 @Service
 @Profile("mcp-server")
@@ -357,11 +358,17 @@ public class ProcessesMcpTool implements McpToolPlugin {
    * update_task_status to the project's column that words the outcome,
    * complete_task to decide it, add_task_comment. READ.
    *
+   * @param forMe true to list instead exactly the requests
+   *          {@link ProcessesService#getRequestsToDecide(long)} counts, each
+   *          saying whether it is given to the user or to nobody
    * @return the pending requests
    * @throws Exception when the projects or the tasks can't be read
    */
-  public List<PendingApprovalModel> getPendingApprovals() throws Exception {
+  public List<PendingApprovalModel> getPendingApprovals(Boolean forMe) throws Exception {
     long userIdentityId = getCurrentUserIdentityId();
+    if (Boolean.TRUE.equals(forMe)) {
+      return getRequestsToDecide(userIdentityId);
+    }
     TaskQuery taskQuery = new TaskQuery();
     if (!processesService.isProcessesAdministrator(userIdentityId)) {
       List<Long> projectIds = processesService.getManagedProjectIds(userIdentityId);
@@ -386,7 +393,7 @@ public class ProcessesMcpTool implements McpToolPlugin {
     List<PendingApprovalModel> pending = new ArrayList<>();
     for (TaskDto task : tasks) {
       Long workFlowId = processOfTask.get(task.getId());
-      pending.add(toPendingApprovalModel(task, workFlowId == null ? null : processTitles.get(workFlowId)));
+      pending.add(toPendingApprovalModel(task, workFlowId == null ? null : processTitles.get(workFlowId), null));
     }
     return pending;
   }
@@ -394,6 +401,39 @@ public class ProcessesMcpTool implements McpToolPlugin {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  /**
+   * Lists the requests that wait for the user's decision, at most MAX_PENDING:
+   * the ones given to them first, then the ones given to nobody.
+   *
+   * @param userIdentityId the user's identity id
+   * @return the requests
+   * @throws Exception when the requests or their tasks can't be read
+   */
+  private List<PendingApprovalModel> getRequestsToDecide(long userIdentityId) throws Exception {
+    List<RequestToDecide> requests = processesService.getRequestsToDecide(userIdentityId).stream().limit(MAX_PENDING).toList();
+    if (requests.isEmpty()) {
+      return new ArrayList<>();
+    }
+    List<Long> taskIds = requests.stream().map(RequestToDecide::taskId).toList();
+    TaskQuery taskQuery = new TaskQuery();
+    taskQuery.add(new PredicateCondition<Task>((cb, query, root) -> root.<Long> get("id").in(taskIds)));
+    Map<Long, TaskDto> tasks = new HashMap<>();
+    taskService.findTasks(taskQuery, 0, MAX_PENDING).forEach(task -> tasks.put(task.getId(), task));
+    Map<Long, String> processTitles = getProcessTitles(requests.stream()
+                                                               .map(RequestToDecide::workFlowId)
+                                                               .filter(Objects::nonNull)
+                                                               .toList());
+    List<PendingApprovalModel> pending = new ArrayList<>();
+    for (RequestToDecide request : requests) {
+      TaskDto task = tasks.get(request.taskId());
+      if (task != null) {
+        String processTitle = request.workFlowId() == null ? null : processTitles.get(request.workFlowId());
+        pending.add(toPendingApprovalModel(task, processTitle, request.givenToUser()));
+      }
+    }
+    return pending;
+  }
 
   // Reads the titles of processes, in the current user's language, by process id
   private Map<Long, String> getProcessTitles(Collection<Long> workFlowIds) {
@@ -505,9 +545,11 @@ public class ProcessesMcpTool implements McpToolPlugin {
    * @param task the request's task
    * @param processTitle the title of the process that created it, in the
    *          user's language, or null when unknown
+   * @param givenToMe whether the request is given to the user, or null when
+   *          the list doesn't say it
    * @return the model
    */
-  private PendingApprovalModel toPendingApprovalModel(TaskDto task, String processTitle) {
+  private PendingApprovalModel toPendingApprovalModel(TaskDto task, String processTitle, Boolean givenToMe) {
     long projectId = 0;
     String statusName = null;
     if (task.getStatus() != null) {
@@ -523,7 +565,8 @@ public class ProcessesMcpTool implements McpToolPlugin {
                                     task.getCreatedBy(),
                                     task.getCreatedTime(),
                                     projectId,
-                                    processTitle);
+                                    processTitle,
+                                    givenToMe);
   }
 
 }

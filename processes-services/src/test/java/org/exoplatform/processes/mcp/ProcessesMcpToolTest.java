@@ -68,6 +68,7 @@ import org.exoplatform.processes.mcp.model.PendingApprovalModel;
 import org.exoplatform.processes.mcp.model.ProcessModel;
 import org.exoplatform.processes.mcp.model.RequestModel;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.RequestToDecide;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.ProcessPermission;
@@ -876,7 +877,7 @@ public class ProcessesMcpToolTest {
   public void getPendingApprovalsIsEmptyForAUserWhoManagesNoProject() throws Exception {
     when(processesService.getManagedProjectIds(anyLong())).thenReturn(List.of());
 
-    assertTrue(tool.getPendingApprovals().isEmpty());
+    assertTrue(tool.getPendingApprovals(null).isEmpty());
     verify(taskService, never()).findTasks(any(TaskQuery.class), anyInt(), anyInt());
   }
 
@@ -891,7 +892,7 @@ public class ProcessesMcpToolTest {
   public void getPendingApprovalsReadsEveryProjectForAnAdministrator() throws Exception {
     when(processesService.isProcessesAdministrator(anyLong())).thenReturn(true);
 
-    tool.getPendingApprovals();
+    tool.getPendingApprovals(null);
 
     ArgumentCaptor<TaskQuery> query = ArgumentCaptor.forClass(TaskQuery.class);
     verify(taskService).findTasks(query.capture(), anyInt(), anyInt());
@@ -920,12 +921,15 @@ public class ProcessesMcpToolTest {
     when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(onboardingRequest, leaveRequest));
     when(processesService.getRequestWorkFlowIds(List.of(21L, 22L))).thenReturn(Map.of(21L, 7L, 22L, 8L));
 
-    List<PendingApprovalModel> pending = tool.getPendingApprovals();
+    List<PendingApprovalModel> pending = tool.getPendingApprovals(null);
 
     assertEquals(2, pending.size());
     assertEquals("Onboarding", pending.get(0).processTitle());
     assertEquals("Leave", pending.get(1).processTitle());
     assertEquals(5L, pending.get(0).projectId());
+    // the list as it was before the for_me option (EXO-98464): no new field
+    assertFalse(JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(pending.get(0))).has("givenToMe"));
+    verify(processesService, never()).getRequestsToDecide(anyLong());
     verify(processesService, times(1)).getWorkFlowTitles(any());
     verify(processesService, never()).getWorkFlows(any(), anyInt(), anyInt(), anyLong());
 
@@ -949,6 +953,51 @@ public class ProcessesMcpToolTest {
     when(root.get("id")).thenReturn(id);
     restriction.getBuilder().build(cb, criteria, root);
     verify(processesService).isRequest(eq(cb), eq(criteria), eq((jakarta.persistence.criteria.Path) id));
+  }
+
+  /**
+   * With for_me, the list is the requests the overview counts (EXO-98464), in
+   * their order, whatever the order of the tasks read, each saying whether it
+   * is given to the user; a task gone since is left out, and neither the
+   * managed projects nor the administrator's right widens it. Mutation: read
+   * the managed projects' requests, lose the order, or drop the flag, and this
+   * test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsForMeListsTheRequestsTheOverviewCounts() throws Exception {
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(List.of(new RequestToDecide(21L, 7L, true),
+                                                                             new RequestToDecide(23L, 7L, true),
+                                                                             new RequestToDecide(22L, null, false)));
+    when(processesService.getWorkFlowTitles(List.of(7L, 7L))).thenReturn(Map.of(7L, "Leave"));
+    TaskDto unassigned = pendingTask(22L, 5L);
+    TaskDto given = pendingTask(21L, 9L);
+    when(taskService.findTasks(any(TaskQuery.class), anyInt(), anyInt())).thenReturn(List.of(unassigned, given));
+
+    List<PendingApprovalModel> pending = tool.getPendingApprovals(true);
+
+    assertEquals(List.of(21L, 22L), pending.stream().map(PendingApprovalModel::taskId).toList());
+    assertEquals(List.of(true, false), pending.stream().map(PendingApprovalModel::givenToMe).toList());
+    assertEquals("Leave", pending.get(0).processTitle());
+    assertNull(pending.get(1).processTitle());
+    assertTrue(JsonMapper.shared().readTree(JsonMapper.shared().writeValueAsString(pending.get(0))).get("givenToMe").asBoolean());
+    verify(processesService, never()).getManagedProjectIds(anyLong());
+    verify(processesService, never()).isProcessesAdministrator(anyLong());
+  }
+
+  /**
+   * With for_me and nothing to decide, no task is read. Mutation: query with an
+   * empty list of ids and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void getPendingApprovalsForMeIsEmptyWhenNothingWaits() throws Exception {
+    when(processesService.getRequestsToDecide(anyLong())).thenReturn(List.of());
+
+    assertTrue(tool.getPendingApprovals(true).isEmpty());
+    verify(taskService, never()).findTasks(any(TaskQuery.class), anyInt(), anyInt());
   }
 
   /**

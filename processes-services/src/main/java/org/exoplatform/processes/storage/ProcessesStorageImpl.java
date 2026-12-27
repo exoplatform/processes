@@ -88,6 +88,7 @@ import org.exoplatform.processes.constant.ProcessesEvents;
 import org.exoplatform.processes.model.ProcessDeletion;
 import java.util.Objects;
 import org.exoplatform.processes.model.ProjectMoveState;
+import org.exoplatform.processes.model.RequestToDecide;
 import org.exoplatform.processes.constant.TaskMoveResult;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.IdentityConstants;
@@ -349,6 +350,30 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
+  public List<RequestToDecide> getRequestsToDecide(String userName, List<Long> projectIds) {
+    TaskQuery givenQuery = openRequestsQuery();
+    givenQuery.setAssignedTo(List.of(userName), true);
+    List<Long> givenIds = selectTaskIds(givenQuery);
+    List<Long> unassignedIds = List.of();
+    if (projectIds != null && !projectIds.isEmpty()) {
+      TaskQuery unassignedQuery = openRequestsQuery();
+      unassignedQuery.setProjectIds(projectIds);
+      unassignedQuery.setUnassigned(true);
+      unassignedIds = selectTaskIds(unassignedQuery);
+    }
+    List<Long> taskIds = new ArrayList<>(givenIds);
+    taskIds.addAll(unassignedIds);
+    Map<Long, Long> workFlowIds = getRequestWorkFlowIds(taskIds);
+    List<RequestToDecide> requests = new ArrayList<>();
+    givenIds.forEach(taskId -> requests.add(new RequestToDecide(taskId, workFlowIds.get(taskId), true)));
+    unassignedIds.forEach(taskId -> requests.add(new RequestToDecide(taskId, workFlowIds.get(taskId), false)));
+    return requests;
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds) {
     return workFlowDAO.findTitles(workFlowIds);
   }
@@ -393,6 +418,30 @@ public class ProcessesStorageImpl implements ProcessesStorage {
                                                 query,
                                                 root) -> RequestDAO.requestOf(cb, query, root.<Long> get("id"), List.of(workFlowId))));
     return taskQuery;
+  }
+
+  /**
+   * Builds the query of the requests of any process whose task is not
+   * completed.
+   *
+   * @return the query
+   */
+  private TaskQuery openRequestsQuery() {
+    TaskQuery taskQuery = new TaskQuery();
+    taskQuery.setCompleted(Boolean.FALSE);
+    taskQuery.add(new PredicateCondition<Task>((cb, query, root) -> RequestDAO.isRequest(cb, query, root.<Long> get("id"))));
+    return taskQuery;
+  }
+
+  /**
+   * Reads the ids of the tasks a query selects, without loading the tasks.
+   *
+   * @param taskQuery the query
+   * @return the distinct ids, the highest first
+   */
+  private List<Long> selectTaskIds(TaskQuery taskQuery) {
+    List<Long> taskIds = taskService.selectTaskField(taskQuery, "id");
+    return taskIds == null ? List.of() : taskIds.stream().distinct().sorted(Comparator.reverseOrder()).toList();
   }
 
   /**

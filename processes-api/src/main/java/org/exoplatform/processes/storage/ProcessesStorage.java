@@ -513,6 +513,18 @@ public interface ProcessesStorage {
   Predicate isRequest(CriteriaBuilder cb, CommonAbstractCriteria query, Expression<Long> taskId);
 
   /**
+   * Reads the open requests given to a user, as assignee or coworker, then
+   * those of some task projects given to nobody. It checks no permission.
+   *
+   * @param userName the user name
+   * @param projectIds the task projects to read the requests given to nobody
+   *          from; none is read when it is empty
+   * @return the requests, each once, the given ones first, the most recent
+   *         first in each part
+   */
+  List<RequestToDecide> getRequestsToDecide(String userName, List<Long> projectIds);
+
+  /**
    * Reads the stored titles of processes, in one query
    *
    * @param workFlowIds the process ids
