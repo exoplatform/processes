@@ -63,6 +63,7 @@ import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessPermission;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.RequestToDecide;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -1819,6 +1820,28 @@ public class ProcessesServiceImplTest {
     assertTrue(searched.contains(Set.of("manager")));
     assertTrue(searched.contains(Set.of("manager:" + PROCESS_SPACE_GROUP, "*:" + PROCESS_SPACE_GROUP)));
     assertThrows(IllegalAccessException.class, () -> processesService.getPendingRequests(DISABLED_USER_ID, 100));
+  }
+
+  /**
+   * The requests to decide are read for the user's own name and the projects
+   * they manage (EXO-98464); a disabled user reads none. Mutation: pass another
+   * name or no project, and this test fails.
+   *
+   * @throws Exception never, the mocks throw nothing
+   */
+  @Test
+  public void theRequestsToDecideAreReadForTheUserAndTheProjectsTheyManage() throws Exception {
+    ProjectDto managed = new ProjectDto();
+    managed.setId(PROCESS_PROJECT_ID);
+    when(projectService.findProjects(any(ProjectQuery.class),
+                                     anyInt(),
+                                     anyInt())).thenAnswer(invocation -> searchedManagers(invocation.getArgument(0)).equals(Set.of("manager")) ? List.of()
+                                                                                                                                              : List.of(managed));
+    List<RequestToDecide> requests = List.of(new RequestToDecide(WORK_ID, WORKFLOW_ID, true));
+    when(processesStorage.getRequestsToDecide("manager", List.of(PROCESS_PROJECT_ID))).thenReturn(requests);
+
+    assertEquals(requests, processesService.getRequestsToDecide(PROJECT_MANAGER_ID));
+    assertThrows(IllegalAccessException.class, () -> processesService.getRequestsToDecide(DISABLED_USER_ID));
   }
 
   /**

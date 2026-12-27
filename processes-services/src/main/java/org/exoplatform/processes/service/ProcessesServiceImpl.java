@@ -680,6 +680,15 @@ public class ProcessesServiceImpl implements ProcessesService {
    * {@inheritDoc}
    */
   @Override
+  public List<RequestToDecide> getRequestsToDecide(long userIdentityId) throws IllegalAccessException {
+    org.exoplatform.services.security.Identity aclIdentity = getAclIdentity(userIdentityId);
+    return processesStorage.getRequestsToDecide(aclIdentity.getUserId(), getManagedProjectIds(aclIdentity));
+  }
+
+  /**
+   * {@inheritDoc}
+   */
+  @Override
   public Map<Long, String> getWorkFlowTitles(Collection<Long> workFlowIds) {
     return processesStorage.getWorkFlowTitles(workFlowIds);
   }

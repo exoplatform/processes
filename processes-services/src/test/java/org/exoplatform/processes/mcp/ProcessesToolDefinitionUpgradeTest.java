@@ -185,6 +185,8 @@ public class ProcessesToolDefinitionUpgradeTest {
                 }
               });
     assertTrue(replaced.contains("cc8572a9ba96c239b46d4e61260eee2cc5427a17b6c8f8939fd9ecf2c348ff8a"));
+    // the text without the for_me option (EXO-98464)
+    assertTrue(replaced.contains("a94d5e6d9c80803fd6a96e7aa5a331150b6971d7b8e2865b5555a3ce0def5fa0"));
   }
 
   /**
