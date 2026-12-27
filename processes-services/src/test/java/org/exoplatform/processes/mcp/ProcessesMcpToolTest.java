@@ -20,6 +20,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -54,6 +55,7 @@ import java.util.Set;
 
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 
 import org.junit.After;
@@ -961,8 +963,8 @@ public class ProcessesMcpToolTest {
    * their order, whatever the order of the tasks read, each saying whether it
    * is given to the user; only their tasks are read, a task gone since is left
    * out, and neither the managed projects nor the administrator's right widens
-   * it. Mutation: read the managed projects' requests, drop the restriction to
-   * the ids, lose the order, or drop the flag, and this test fails.
+   * it. Mutation: read the managed projects' requests, drop or negate the
+   * restriction to the ids, lose the order, or drop the flag, and this test fails.
    *
    * @throws Exception never, the mocks throw nothing
    */
@@ -1060,7 +1062,9 @@ public class ProcessesMcpToolTest {
     Root<Task> root = mock(Root.class);
     jakarta.persistence.criteria.Path<Object> id = mock(jakarta.persistence.criteria.Path.class);
     when(root.get("id")).thenReturn(id);
-    restriction.getBuilder().build(mock(CriteriaBuilder.class), mock(CriteriaQuery.class), root);
+    Predicate amongIds = mock(Predicate.class);
+    when(id.in(any(java.util.Collection.class))).thenReturn(amongIds);
+    assertSame(amongIds, restriction.getBuilder().build(mock(CriteriaBuilder.class), mock(CriteriaQuery.class), root));
     ArgumentCaptor<java.util.Collection<Long>> ids = ArgumentCaptor.forClass(java.util.Collection.class);
     verify(id).in(ids.capture());
     return List.copyOf(ids.getValue());
