@@ -112,10 +112,12 @@ public interface ProcessesAttachmentService {
      * Selects the process's attachments a new request draft copies, deciding
      * them under "Keep documents inside the space": a document of a space
      * keeping its documents inside, a shortcut deciding as its target, is
-     * copied only into a draft of a process of that same space, and only for
-     * a requester who is a member of that space when the draft is saved; for
-     * any other requester it is left out and reported. A process of another
-     * space, or of none, refuses the draft. Whether a space keeps its
+     * copied only into a draft of a process of that same space: a process of
+     * another space, or of none, refuses the draft. When the process's space
+     * keeps its documents inside, a requester who is not a member of it when
+     * the draft is saved takes none of the process's documents, whatever space
+     * they come from: each is left out and reported under the process's space,
+     * as its copy would lie in that space's drive. Whether a space keeps its
      * documents inside is read once per space. Nothing is written: the draft's
      * copy follows, as
      * {@link #copyAttachmentsToEntity(List, Long, Long, String, Long, String, Long)}
@@ -129,8 +131,8 @@ public interface ProcessesAttachmentService {
      * @throws IllegalAccessException a {@code DocumentKeptInsideRefusedException}
      *           naming the space and the document, when the draft would take a
      *           document out of its space; or when the requester isn't the
-     *           current user while the process holds a document of a space
-     *           keeping its documents inside
+     *           current user while the process's space keeps its documents
+     *           inside
      * @throws IllegalStateException when the space of one of them can't be
      *           read
      */
@@ -180,25 +182,28 @@ public interface ProcessesAttachmentService {
      * Decides, under "Keep documents inside the space", the attachments
      * selected for a request created from a draft: a document of a space
      * keeping its documents inside, a shortcut deciding as its target, is
-     * taken only by a request of a process of that same space, and only for a
-     * requester who is a member of that space when the request is created.
+     * taken only by a request of a process of that same space: a process of
+     * another space, or of none, refuses the request.
      * A draft's copy of a process document, made and recorded by the draft's
-     * first save, is decided as the document it was copied from, by the space
+     * first save, refuses as the document it was copied from, by the space
      * recorded for it, and, unless it still lies in the draft's folder in the
      * process space's drive, also by the drive it lies in (a copy left in
      * another space's drive after its process moved); any other node, one
      * with no origin recorded included (a copy made before origins were
      * recorded, a node placed there by hand), is decided by the drive it lies
      * in.
-     * A node decided by two spaces is refused or left out as either of them
-     * refuses it or leaves it out. For any other requester such a document is
-     * left out and reported: a draft's copy still lying in one of the draft's
-     * folders is deleted rather than moved into the request, any other node is
-     * left where it is.
-     * A process of another space, or of none, refuses the request. Whether a
-     * space keeps its documents inside is read once per space. Nothing is
-     * written but those deletions, made only once every attachment is
-     * decided and none is refused. The request's save then moves or copies
+     * When the process's space keeps its documents inside, a requester who is
+     * not a member of it when the request is created takes none of the
+     * process's documents, the draft's recorded copies and the ones linked to
+     * the process, whatever space they come from, nor any other document that
+     * space keeps inside: each is left out and reported under the process's
+     * space. A draft's copy still lying in one of the draft's folders is
+     * deleted rather than moved into the request, any other node is left where
+     * it is. A document the requester adds is decided by the drive it lies in.
+     * Whether a space keeps its documents inside is read once per space.
+     * The draft's folder is deleted too when those deletions leave it empty.
+     * Nothing is written but those deletions, made only once every attachment
+     * is decided and none is refused. The request's save then moves or copies
      * each attachment taken, read again by its id, without deciding it again:
      * a node moved into a space keeping its documents inside, or whose space
      * turns that setting on, or whose requester leaves that space, between
@@ -207,6 +212,7 @@ public interface ProcessesAttachmentService {
      *
      * @param userId identity id of the requester, the current user
      * @param draftId id of the request draft
+     * @param workflowId id of the draft's process
      * @param projectId task project id of the draft's process
      * @param selectedAttachments the attachments
      *          {@link #selectRequestAttachments(long, long, long, long, List)}
@@ -218,13 +224,14 @@ public interface ProcessesAttachmentService {
      * @throws IllegalAccessException a {@code DocumentKeptInsideRefusedException}
      *           naming the space and the document, when the request would take
      *           a document out of its space; or when the requester isn't the
-     *           current user while an attachment is a document of a space
-     *           keeping its documents inside
+     *           current user while the process's space keeps its documents
+     *           inside
      * @throws IllegalStateException when the space of one of them can't be
      *           read
      */
     List<Attachment> checkRequestAttachments(long userId,
                                              long draftId,
+                                             long workflowId,
                                              long projectId,
                                              List<Attachment> selectedAttachments,
                                              Map<String, Long> copyOrigins,

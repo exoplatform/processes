@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
@@ -23,6 +24,7 @@ import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -33,6 +35,7 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.identity.provider.OrganizationIdentityProvider;
@@ -43,7 +46,9 @@ import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
 
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 
 import javax.jcr.*;
 import java.time.LocalDate;
@@ -204,11 +209,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
       projectDto = projectService.getProject(projectId);
-      projectDto.getParticipator().forEach(participator -> permissions.put(participator, new String[] { PermissionType.READ }));
-      projectDto.getManager().forEach(manager -> permissions.put(manager, PermissionType.ALL));
+      putProjectPermissions(projectDto, permissions);
       if (space != null) {
-        String participator = projectDto.getParticipator().iterator().next();
-        String groupId = participator.substring(participator.indexOf(":") + 1);
+        String groupId = space.getGroupId();
         boolean spaceHasARedactor = space != null && space.getRedactors() != null && space.getRedactors().length > 0;
         if (spaceHasARedactor){
           permissions.put("redactor:" + groupId, PermissionType.ALL);
@@ -437,6 +440,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       Session systemSession = systemProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
                                                         repositoryService.getCurrentRepository());
       return decideRequesterAttachments(userId,
+                                        null,
                                         projectId,
                                         attachments,
                                         systemSession,
@@ -453,6 +457,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   @Override
   public List<Attachment> checkRequestAttachments(long userId,
                                                   long draftId,
+                                                  long workflowId,
                                                   long projectId,
                                                   List<Attachment> selectedAttachments,
                                                   Map<String, Long> copyOrigins,
@@ -478,6 +483,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       }
       List<SkippedAttachment> skipped = new ArrayList<>();
       requestAttachments = decideRequesterAttachments(userId,
+                                                      workflowId,
                                                       projectId,
                                                       selectedAttachments,
                                                       systemSession,
@@ -739,20 +745,28 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   /**
    * Decides the attachments a requester's draft or request takes under "Keep
-   * documents inside the space": a document of a space keeping its documents
-   * inside may go only to the drive of the process's own space, and only for
-   * a requester who is a member of that space now; for any other requester it
-   * is left out and added to {@code skippedAttachments}. The process's space
-   * and the requester's membership are read only when such a document comes.
-   * A draft's copy, made and recorded by the draft's first save, is decided as
+   * documents inside the space". A document of a space keeping its documents
+   * inside may go only to the drive of the process's own space: any other one
+   * refuses the draft or the request, before anything else is decided. When
+   * the process's space keeps its documents inside, a requester who is not a
+   * member of it now takes none of the process's documents, whatever space
+   * they come from, as a copy of them would lie in that space's drive (D-44),
+   * nor any other document that space keeps inside: each is left out and added
+   * to {@code skippedAttachments}, under the process's space. The process's
+   * documents are the ones linked to it and the draft's recorded copies; any
+   * other attachment, one the requester adds, is decided by the drive it lies
+   * in.
+   * A draft's copy, made and recorded by the draft's first save, refuses as
    * the document it was copied from, by the space recorded for it, and, unless
    * it still lies in the draft's folder in the process space's drive, also by
    * the drive it lies in, a copy left in another space's drive after its
    * process moved; any other node, one with no origin recorded included (a
    * copy made before origins were recorded, a node placed there by hand), is
-   * decided by the drive it lies in. A node decided by two spaces is refused
-   * or left out as either of them refuses it or leaves it out.
+   * decided by the drive it lies in.
    *
+   * @param workflowId id of the process, whose linked documents are read only
+   *          for a requester they are left out for, null when the attachments
+   *          are those documents
    * @param draftCopyIds ids of the draft's copies lying in its folder of the
    *          process space's drive, decided by their origin alone
    * @param copyOrigins the space each draft copy was copied from, 0 for none,
@@ -765,6 +779,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @throws RepositoryException when a document's space can't be read
    */
   private List<Attachment> decideRequesterAttachments(long userId,
+                                                      Long workflowId,
                                                       long projectId,
                                                       List<Attachment> attachments,
                                                       Session systemSession,
@@ -772,46 +787,44 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                       Map<String, Long> copyOrigins,
                                                       List<SkippedAttachment> skippedAttachments) throws IllegalAccessException,
                                                                                                   RepositoryException {
-    List<Attachment> taken = new ArrayList<>();
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     Map<String, Boolean> keptInsideBySpace = new HashMap<>();
-    Space processSpace = null;
-    Boolean member = null;
+    Space processSpace = getProcessSpace(projectId, null);
+    Map<String, Node> nodes = new HashMap<>();
+    Set<String> keptInsideIds = new HashSet<>();
     for (Attachment attachment : attachments) {
-      Node node = attachment == null || StringUtils.isBlank(attachment.getId()) ? null
-                                                                                 : getNodeOrNull(systemSession,
-                                                                                                 attachment.getId());
-      List<Space> spaces = node == null ? Collections.emptyList()
-                                        : getKeptInsideSpaces(guard,
-                                                              node,
-                                                              attachment.getId(),
-                                                              draftCopyIds,
-                                                              copyOrigins,
-                                                              keptInsideBySpace);
-      if (spaces.isEmpty()) {
-        taken.add(attachment);
+      String attachmentId = attachment == null ? null : attachment.getId();
+      Node node = StringUtils.isBlank(attachmentId) ? null : getNodeOrNull(systemSession, attachmentId);
+      if (node == null) {
         continue;
       }
-      if (processSpace == null) {
-        processSpace = projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
-      }
-      for (Space space : spaces) {
+      nodes.put(attachmentId, node);
+      for (Space space : getKeptInsideSpaces(guard, node, attachmentId, draftCopyIds, copyOrigins, keptInsideBySpace)) {
         if (processSpace == null || !space.getId().equals(processSpace.getId())) {
           throw new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                        space.getSpaceId(),
                                                        guard.getDocumentIdentifier(node),
                                                        ATTACH_TO_PROCESS_ACTION);
         }
+        keptInsideIds.add(attachmentId);
       }
-      // Every space deciding the node is the process's own
-      Space space = processSpace;
-      if (member == null) {
-        member = spaceService.isMember(space, getActingAclIdentity(userId).getUserId());
-      }
-      if (Boolean.TRUE.equals(member)) {
-        taken.add(attachment);
+    }
+    if (nodes.isEmpty() || processSpace == null
+        || !keptInsideBySpace.computeIfAbsent(processSpace.getId(), id -> guard.isDocumentsKeptInside(processSpace))
+        || spaceService.isMember(processSpace, getActingAclIdentity(userId).getUserId())) {
+      return new ArrayList<>(attachments);
+    }
+    List<Attachment> taken = new ArrayList<>();
+    Set<String> processDocumentIds = new HashSet<>(copyOrigins.keySet());
+    processDocumentIds.addAll(workflowId == null ? nodes.keySet() : getLinkedIds(userId, workflowId));
+    for (Attachment attachment : attachments) {
+      Node node = attachment == null ? null : nodes.get(attachment.getId());
+      if (node != null && (keptInsideIds.contains(attachment.getId()) || processDocumentIds.contains(attachment.getId()))) {
+        skippedAttachments.add(new SkippedAttachment(attachment.getId(),
+                                                     processSpace.getSpaceId(),
+                                                     guard.getDocumentIdentifier(node)));
       } else {
-        skippedAttachments.add(new SkippedAttachment(attachment.getId(), space.getSpaceId(), guard.getDocumentIdentifier(node)));
+        taken.add(attachment);
       }
     }
     return taken;
@@ -819,14 +832,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   /**
    * Deletes the draft's copies of process documents its requester may no
-   * longer take, rather than moving them into the request; one whose deletion
-   * fails stays in the draft's folder it lies in, logged.
+   * longer take, rather than moving them into the request, then the draft's
+   * folder they leave empty; one whose deletion fails stays in the draft's
+   * folder it lies in, logged.
    */
   private void deleteSkippedDraftCopies(Session systemSession, List<Node> draftCopies, long draftId) {
     for (Node draftCopy : draftCopies) {
       try {
+        Node draftFolder = draftCopy.getParent();
         draftCopy.remove();
         systemSession.save();
+        removeEmptySourceEntityFolder(draftFolder);
       } catch (RepositoryException e) {
         LOG.error("A copy the requester may no longer take stays in the folder of the request draft {}", draftId, e);
         discardChanges(systemSession);
@@ -1129,10 +1145,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * into a request merges whoever creates the request: the link to the process
    * checked that its user may edit the process and could read the document
    * (D-42), links stored before these checks being trusted alike
-   * ({@link ArrivalOrigin#linked}). A copy keeps the access lists it
-   * was copied with: its source's own list when the source holds one, its
-   * folder's when it holds none. It runs once the copy has committed, through
-   * system sessions of its own. When the arrival fails on any node, or whether
+   * ({@link ArrivalOrigin#linked}). A copy made inside the drive takes its
+   * folder's access instead ({@link #takeFolderAccess}). Any other copy keeps
+   * the access lists it was copied with: its source's own list when the
+   * source holds one, its folder's when it holds none. It runs once the copy
+   * has committed, through system sessions of its own. When the arrival fails on any node, or whether
    * the copy arrives in a space cannot be read, the copy is deleted by its id;
    * a copy whose deletion fails is recorded for the retry, with the acting
    * user and the source's path, keeping what the arrival left, or the lists
@@ -1157,8 +1174,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                      boolean linkedByEditor) {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     String drive = guard.getDriveRootOf(copyPath);
-    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+    if (drive == null) {
       return true;
+    }
+    if (sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return takeFolderAccess(workspace, copyPath, drive);
     }
     DocumentArrival arrival = getDocumentArrival();
     ArrivalOrigin origin = linkedByEditor ? ArrivalOrigin.linked(actingIdentity, workspace, sourcePath)
@@ -1212,11 +1232,83 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   /**
+   * Gives a copy made inside a space's drive the access of the folder it lies
+   * in, in place of the lists its source and the nodes below it hold: neither
+   * the copy nor a node below it keeps a list of its own. Whoever the copy is
+   * made for, no read is checked here: a process's own document was checked
+   * when it was linked to the process, links stored before that check being
+   * trusted alike, and any other one when it was selected
+   * ({@link #selectAttachments}). The source is never written. When a step
+   * fails, the copy is deleted; one whose deletion fails too is not recorded,
+   * since the retry of an arrival would keep its source's list, and is left
+   * unlinked, logged; one whose id cannot be read is left as it is, logged.
+   *
+   * @param drive the root of the drive both the source and the copy lie in
+   * @return true when the copy is kept as the attachment
+   */
+  private boolean takeFolderAccess(String workspace, String copyPath, String drive) {
+    String copyId = null;
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      ExtendedNode copy = (ExtendedNode) systemSession.getItem(copyPath);
+      copyId = copy.getIdentifier();
+      removeOwnAccess(systemSession, copy, copy);
+      return true;
+    } catch (Exception e) {
+      if (copyId == null) {
+        LOG.error("Copy at {} not identified: it keeps the access lists it was copied with", copyPath, e);
+      } else {
+        LOG.error("Copy {} at {} could not take its folder's access", copyId, copyPath, e);
+        deleteCopy(workspace,
+                   copyId,
+                   drive,
+                   null,
+                   null,
+                   "it could not take its folder's access",
+                   "the access lists it was copied with, or its folder's entries, and is to be deleted by hand");
+      }
+      return false;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Makes a node, then each node below it, read its parent's access list: the
+   * parent's entries are written on the node and saved before its own list is
+   * removed, since removing the mixin alone leaves the list in effect.
+   *
+   * @param copy the copied document, checked out before the first write when
+   *          it is kept checked in
+   */
+  private void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
+    if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      if (!copy.isCheckedOut()) {
+        copy.checkout();
+      }
+      Map<String, String[]> parentPermissions = new HashMap<>();
+      for (AccessControlEntry entry : ((ExtendedNode) node.getParent()).getACL().getPermissionEntries()) {
+        parentPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
+      }
+      node.setPermissions(parentPermissions);
+      session.save();
+      node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      session.save();
+    }
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      removeOwnAccess(session, (ExtendedNode) children.nextNode(), copy);
+    }
+  }
+
+  /**
    * Deletes a copy by its id through a system session of its own; a copy
-   * whose deletion fails is recorded for the retry, with its origin.
+   * whose deletion fails is recorded for the retry, with its origin, when it
+   * has one.
    *
    * @param origin the acting user and the source's path, which the retry
-   *          decides from again
+   *          decides from again; null when no retry of an arrival applies
    * @param reason why the copy is deleted, for the log
    * @param kept the access lists the copy keeps when its deletion fails, for
    *          the log
@@ -1236,7 +1328,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       LOG.error("Copy {} deleted, the attachment staying its source document: {}", copyId, reason);
     } catch (Exception e) {
       LOG.error("Copy {} could not be deleted ({}): it keeps {}", copyId, reason, kept, e);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
+      if (origin != null) {
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
+      }
     } finally {
       systemProvider.close();
     }
@@ -1248,6 +1342,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  protected SpaceSecurityService getSpaceSecurityService() {
+    return CommonsUtils.getService(SpaceSecurityService.class);
   }
 
   protected ArrivalFailureRecorder getArrivalFailureRecorder() {
@@ -1295,6 +1393,65 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   }
 
+  /**
+   * Gives the participants of a process's project the read of a folder, and
+   * its managers every right on it. A user named by id whose rights the
+   * project withdraws, having left its space, gets no entry.
+   */
+  private void putProjectPermissions(ProjectDto project, Map<String, String[]> permissions) {
+    Set<String> withdrawnUsers = getWithdrawnUsers(project);
+    project.getParticipator()
+           .stream()
+           .filter(participator -> !withdrawnUsers.contains(participator))
+           .forEach(participator -> permissions.put(participator, new String[] { PermissionType.READ }));
+    project.getManager()
+           .stream()
+           .filter(manager -> !withdrawnUsers.contains(manager))
+           .forEach(manager -> permissions.put(manager, PermissionType.ALL));
+  }
+
+  /**
+   * @return the users the project names by id whose rights it withdraws, by
+   *         its own rule ({@link ProjectDto#isMemberOfProjectSpaces}) read on
+   *         the committed rows of the spaces its managers name: a disabled
+   *         user who is still a member keeps them. None when its managers name
+   *         no space
+   */
+  private Set<String> getWithdrawnUsers(ProjectDto project) {
+    Set<String> users = Stream.concat(project.getParticipator().stream(), project.getManager().stream())
+                              .filter(entry -> StringUtils.isNotBlank(entry) && !entry.contains(":") && !entry.startsWith("/"))
+                              .collect(Collectors.toSet());
+    if (users.isEmpty()) {
+      return users;
+    }
+    Set<Space> spaces = project.getManager()
+                               .stream()
+                               .map(MembershipEntry::parse)
+                               .filter(Objects::nonNull)
+                               .map(MembershipEntry::getGroup)
+                               .distinct()
+                               .map(spaceService::getSpaceByGroupId)
+                               .filter(Objects::nonNull)
+                               .collect(Collectors.toSet());
+    return users.stream().filter(user -> {
+      Set<MembershipEntry> memberships = spaces.stream()
+                                               .filter(space -> holdsMemberRow(space, user))
+                                               .map(space -> new MembershipEntry(space.getGroupId()))
+                                               .collect(Collectors.toSet());
+      return !project.isMemberOfProjectSpaces(new Identity(user, memberships));
+    }).collect(Collectors.toSet());
+  }
+
+  /**
+   * @return true when the user, disabled or not, holds a member or a manager
+   *         row of the space: SpaceSecurityService#getCommittedMembers leaves
+   *         the disabled ones out
+   */
+  private boolean holdsMemberRow(Space space, String username) {
+    Set<SpaceMembershipStatus> statuses = getSpaceSecurityService().getMemberStatuses(space.getSpaceId(), username);
+    return statuses.contains(SpaceMembershipStatus.MEMBER) || statuses.contains(SpaceMembershipStatus.MANAGER);
+  }
+
   private void createWorkflowTaskFolder(long userId, long projectId, String entityType, long entityId) {
     org.exoplatform.social.core.identity.model.Identity userIdentity = identityManager.getIdentity(String.valueOf(userId));
     Map<String, String[]> permissions = new HashMap<>();
@@ -1305,11 +1462,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
       projectDto = projectService.getProject(projectId);
-      projectDto.getParticipator().forEach(participator -> permissions.put(participator, new String[]{PermissionType.READ}));
-      projectDto.getManager().forEach(manager -> permissions.put(manager, PermissionType.ALL));
+      putProjectPermissions(projectDto, permissions);
       if (space != null) {
-        String participator = projectDto.getParticipator().iterator().next();
-        String groupId = participator.substring(participator.indexOf(":") + 1);
+        String groupId = space.getGroupId();
         boolean spaceHasARedactor = space != null && space.getRedactors() != null && space.getRedactors().length > 0;
         if (spaceHasARedactor) {
           permissions.put("redactor:" + groupId, PermissionType.ALL);

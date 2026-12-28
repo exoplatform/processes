@@ -2,7 +2,13 @@ package org.exoplatform.processes.Utils;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -63,19 +69,42 @@ public class ProcessesUtils {
                                  projectId);
   }
 
+  /**
+   * @param projectService the project service
+   * @param spaceService the space service
+   * @param projectId the project of a process
+   * @return the space of the project, when its managers name one: a space its
+   *         participants name too, else one its participants name, else one its
+   *         managers name, the first by group id of those still existing, a
+   *         user named by id naming none; null for a project outside any space
+   */
   public static Space getProjectParentSpace(ProjectService projectService, SpaceService spaceService, Long projectId) {
     try {
       ProjectDto projectDto = projectService.getProject(projectId);
-      boolean isProjectInSpace = projectDto.getManager().stream().anyMatch(manager -> manager.contains("/spaces/"));
-      if (isProjectInSpace) {
-        String participator = projectDto.getParticipator().iterator().next();
-        String groupId = participator.substring(participator.indexOf(":") + 1);
-        return spaceService.getSpaceByGroupId(groupId);
+      SortedSet<String> managersGroupIds = getSpaceGroupIds(projectDto.getManager());
+      if (!managersGroupIds.isEmpty()) {
+        SortedSet<String> participatorsGroupIds = getSpaceGroupIds(projectDto.getParticipator());
+        return Stream.of(participatorsGroupIds.stream().filter(managersGroupIds::contains),
+                         participatorsGroupIds.stream(),
+                         managersGroupIds.stream())
+                     .flatMap(Function.identity())
+                     .map(spaceService::getSpaceByGroupId)
+                     .filter(Objects::nonNull)
+                     .findFirst()
+                     .orElse(null);
       }
     } catch (EntityNotFoundException e) {
       LOG.error("Project Not found", e);
     }
     return null;
+  }
+
+  private static SortedSet<String> getSpaceGroupIds(Set<String> permissions) {
+    return permissions == null ? new TreeSet<>()
+                               : permissions.stream()
+                                            .map(permission -> permission.substring(permission.indexOf(":") + 1))
+                                            .filter(groupId -> groupId.startsWith("/spaces/"))
+                                            .collect(Collectors.toCollection(TreeSet::new));
   }
 
   /**

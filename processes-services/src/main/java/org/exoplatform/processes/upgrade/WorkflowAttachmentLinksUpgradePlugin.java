@@ -22,12 +22,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+
+import org.apache.commons.collections.CollectionUtils;
 
 import org.exoplatform.commons.upgrade.UpgradePluginExecutionContext;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
@@ -51,6 +52,7 @@ import org.exoplatform.services.organization.User;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
 
@@ -312,17 +314,17 @@ public class WorkflowAttachmentLinksUpgradePlugin extends UpgradeProductPlugin {
     if (workFlow.getProjectId() <= 0) {
       return null;
     }
+    ProjectDto project;
     try {
-      projectService.getProject(workFlow.getProjectId());
+      project = projectService.getProject(workFlow.getProjectId());
     } catch (EntityNotFoundException e) {
       LOG.info("The project of process {} no longer exists: the process is read as one in no space", workFlow.getId());
       return null;
     }
-    try {
-      return ProcessesUtils.getProjectParentSpace(projectService, spaceService, workFlow.getProjectId());
-    } catch (NoSuchElementException e) {
-      return null;
-    }
+    return CollectionUtils.isEmpty(project.getParticipator()) ? null
+                                                              : ProcessesUtils.getProjectParentSpace(projectService,
+                                                                                                     spaceService,
+                                                                                                     workFlow.getProjectId());
   }
 
   /**

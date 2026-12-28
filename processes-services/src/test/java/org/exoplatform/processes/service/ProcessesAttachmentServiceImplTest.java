@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -25,6 +26,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +36,7 @@ import java.util.stream.Collectors;
 import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
+import javax.jcr.NodeIterator;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -44,6 +48,7 @@ import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -70,6 +75,7 @@ import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -92,7 +98,9 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesAttachmentServiceImplTest {
@@ -143,6 +151,9 @@ public class ProcessesAttachmentServiceImplTest {
 
   @Mock
   private DocumentSpaceGuard         documentSpaceGuard;
+
+  @Mock
+  private SpaceSecurityService       spaceSecurityService;
 
   @Mock
   private ArrivalFailureRecorder     arrivalFailureRecorder;
@@ -212,6 +223,7 @@ public class ProcessesAttachmentServiceImplTest {
     // The guard's own mock reads every path as outside the space drives: no arrival unless a test says otherwise
     doReturn(documentArrival).when(service).getDocumentArrival();
     doReturn(documentSpaceGuard).when(service).getDocumentSpaceGuard();
+    doReturn(spaceSecurityService).when(service).getSpaceSecurityService();
     doReturn(arrivalFailureRecorder).when(service).getArrivalFailureRecorder();
     doReturn(arrivalSessionProvider).when(service).createSystemProvider();
     this.processesAttachmentService = service;
@@ -1344,6 +1356,92 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * The folders processes creates for a process, a draft and a request, with a
+   * document or without, name a user of the process's project only while the
+   * project keeps their rights: a manager or a participant named by id who
+   * left the space its managers name gets no entry, one who is still a
+   * committed member, disabled or not, keeps theirs, and the project's groups
+   * too. The rows are read without the enabled filter of
+   * SpaceSecurityService#getCommittedMembers, which the mock answers empty. A project
+   * whose managers name no space keeps every named user (EXO-93226, row #13).
+   * Mutation: name every user, name none, count an invited user, read the managers or the
+   * participants alone, or withdraw a user of a project whose managers name
+   * no space, and this test fails.
+   */
+  @Test
+  public void theFoldersOfAProcessDontNameAUserWhoLeftItsSpace() throws Exception {
+    mockRequesterSessions();
+    spaceService.getSpaceByGroupId(SPACE_GROUP).setId("3");
+    // Every status row of the user, disabled or not; jack, who left, is invited again
+    when(spaceSecurityService.getMemberStatuses(3L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    when(spaceSecurityService.getMemberStatuses(3L, "paul")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
+    when(spaceSecurityService.getMemberStatuses(3L, "jack")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
+    Set<String> spaceManagers = Set.of("manager:" + SPACE_GROUP, "john", "mary");
+    Set<String> participators = new LinkedHashSet<>(Arrays.asList("jack", "member:" + SPACE_GROUP, "paul"));
+
+    for (String entityType : Arrays.asList("workflow", "workdraft", "task")) {
+      Map<String, String[]> permissions = folderPermissions(entityType, spaceManagers, participators, "document");
+      assertFalse(entityType, permissions.containsKey("john"));
+      assertFalse(entityType, permissions.containsKey("jack"));
+      assertArrayEquals(entityType, PermissionType.ALL, permissions.get("mary"));
+      assertArrayEquals(entityType, new String[] { PermissionType.READ }, permissions.get("paul"));
+      assertArrayEquals(entityType, PermissionType.ALL, permissions.get("manager:" + SPACE_GROUP));
+      assertArrayEquals(entityType, new String[] { PermissionType.READ }, permissions.get("member:" + SPACE_GROUP));
+      assertArrayEquals(entityType, PermissionType.ALL, permissions.get("*:" + SPACE_GROUP));
+    }
+    Map<String, String[]> permissions = folderPermissions("task", spaceManagers, participators);
+    assertFalse(permissions.containsKey("john"));
+    assertFalse(permissions.containsKey("jack"));
+    assertArrayEquals(PermissionType.ALL, permissions.get("mary"));
+    assertArrayEquals(PermissionType.ALL, permissions.get("*:" + SPACE_GROUP));
+
+    permissions = folderPermissions("task", Set.of("john"), participators);
+    assertArrayEquals(PermissionType.ALL, permissions.get("john"));
+    assertArrayEquals(new String[] { PermissionType.READ }, permissions.get("jack"));
+  }
+
+  /**
+   * Moves the attachments of a draft into an entity's folder, which is created
+   * even for none.
+   *
+   * @return the permissions the folder is given
+   */
+  @SuppressWarnings("unchecked")
+  private Map<String, String[]> folderPermissions(String entityType,
+                                                  Set<String> managers,
+                                                  Set<String> participators,
+                                                  String... attachmentIds) throws Exception {
+    mockEntityFolder(entityType, TASK_ID);
+    ProjectDto project = projectService.getProject(PROJECT_ID);
+    project.setManager(managers);
+    project.setParticipator(participators);
+    for (String id : attachmentIds) {
+      sourceNode(systemSession, id, folder(DRAFT_FOLDER));
+    }
+    // The folder a request without documents gets is the drive's own node
+    ExtendedNode createdFolder = mock(ExtendedNode.class);
+    Node driveRoot = (Node) systemSession.getItem(DRIVE_HOME);
+    when(driveRoot.getNode(String.valueOf(TASK_ID))).thenReturn(createdFolder);
+    processesAttachmentService.moveAttachmentsToEntity(attachments(attachmentIds),
+                                                       REQUESTER_ID,
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       TASK_ID,
+                                                       entityType,
+                                                       PROJECT_ID);
+    ExtendedNode entityFolder = attachmentIds.length == 0 ? createdFolder
+                                                          : (ExtendedNode) Utils.getParentFolderNode(systemSession,
+                                                                                                    manageDriveService,
+                                                                                                    nodeHierarchyCreator,
+                                                                                                    nodeFinder,
+                                                                                                    null,
+                                                                                                    entityType + "/" + TASK_ID);
+    ArgumentCaptor<Map<String, String[]>> permissions = ArgumentCaptor.forClass(Map.class);
+    verify(entityFolder).setPermissions(permissions.capture());
+    return permissions.getValue();
+  }
+
+  /**
    * A move removes the source folder only when it is the folder the processes
    * keep for the source entity in the process drive, never the folder a
    * user's document came from, nor a folder of the same names in another
@@ -1640,24 +1738,162 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A copy made from the same space's drive, a process's own attachment for
-   * instance, and a copy outside every space drive, made for a process with no
-   * space, take no arrival: neither opens a session for it. Mutation: drop
-   * either test of the paths and this test fails.
+   * A copy outside every space drive, made for a process with no space, takes
+   * no arrival and no folder's access: no session is opened for it. Mutation:
+   * drop the test of the drive and this test fails.
    */
   @Test
-  public void aCopyFromTheSameSpaceDriveOrOutsideEverySpaceDriveTakesNoArrival() throws Exception {
-    CopyFixture copy = copyIntoTheRequestFolder("form", DRIVE_HOME + "/workflow/" + WORKFLOW_ID + "/form.docx");
-
-    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
-
-    when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(null);
-    copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/form.docx");
+  public void aCopyOutsideEverySpaceDriveKeepsItsAccess() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/form.docx");
     when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(null);
 
     assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("pick")));
     verify(arrivalSessionProvider, never()).getSession(nullable(String.class), any());
     verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class), nullable(ArrivalOrigin.class));
+  }
+
+  /**
+   * A process's document that names a manager who left the space, copied into
+   * a request's draft inside the space's drive, takes the draft folder's
+   * access whoever the requester is, one from outside the space included: the
+   * folder's entries are saved on the copy, then its own list is removed and
+   * saved, before the platform's session reads the copy and before its link,
+   * and the process's own document is not written. Mutation: return before
+   * that for a source in the drive, drop the entries' write or either save,
+   * or swap the two steps, and this test fails.
+   */
+  @Test
+  public void aProcessDocumentCopiedInItsDriveTakesTheRequestFoldersAccess() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    List<Attachment> decided = attachments("form");
+
+    copyToTheDraft(decided);
+
+    ArgumentCaptor<Map<String, String[]>> written = ArgumentCaptor.captor();
+    InOrder order = inOrder(copy.workspace, copy.arrivalCopy, copy.arrivalSession, systemSession, attachmentService);
+    order.verify(copy.workspace).copy(copy.sourcePath, copy.copyPath);
+    order.verify(copy.arrivalCopy).setPermissions(written.capture());
+    order.verify(copy.arrivalSession).save();
+    order.verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    order.verify(copy.arrivalSession).save();
+    order.verify(systemSession).getItem(copy.copyPath);
+    order.verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, DRAFT_ID, "workdraft", COPY_ID);
+    assertEquals(Set.of("requester", "*:" + SPACE_GROUP), written.getValue().keySet());
+    assertArrayEquals(PermissionType.ALL, written.getValue().get("requester"));
+    assertArrayEquals(new String[] { PermissionType.READ }, written.getValue().get("*:" + SPACE_GROUP));
+    assertEquals(Collections.singletonList(COPY_ID), ids(decided));
+    verify(copy.source, never()).setPermissions(any());
+    verify(copy.source, never()).removeMixin(any());
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class), nullable(ArrivalOrigin.class));
+    verify(arrivalSessionProvider).close();
+  }
+
+  /**
+   * A copy in the drive that holds no list of its own already reads its
+   * folder's and is not written. Mutation: write it anyway and this test
+   * fails.
+   */
+  @Test
+  public void aCopyInItsDriveWithNoListOfItsOwnIsNotWritten() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalCopy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(false);
+    List<Attachment> decided = attachments("form");
+
+    copyToTheDraft(decided);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(decided));
+    verify(copy.arrivalCopy, never()).setPermissions(any());
+    verify(copy.arrivalSession, never()).save();
+  }
+
+  /**
+   * Every copy made in the drive takes its folder's access, whoever it is made
+   * for: a process's document the draft still holds, which its requester can't
+   * read, gives them the request's copy. Mutation: ask that the requester
+   * reads the source, and this test fails.
+   */
+  @Test
+  public void aCopyInItsDriveIsGivenToARequesterWhoCantReadItsSource() throws Exception {
+    CopyFixture copy = copyInTheDrive("task", TASK_ID);
+    when(requesterSession.getNodeByIdentifier("form")).thenThrow(new AccessDeniedException("no read"));
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
+    verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", COPY_ID);
+  }
+
+  /**
+   * A node below the copy that holds a list of its own takes its parent's
+   * access too, after the copy, and also when the copy holds no list itself.
+   * Mutation: handle the copy alone, or return for a copy with no list, and
+   * this test fails.
+   */
+  @Test
+  public void aNodeBelowACopyInItsDriveKeepsNoListOfItsOwn() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    ExtendedNode content = contentWithItsOwnList(copy);
+
+    copyToTheDraft(attachments("form"));
+
+    InOrder order = inOrder(copy.arrivalCopy, content);
+    order.verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    order.verify(content).setPermissions(any());
+    order.verify(content).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+
+    copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalCopy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(false);
+    content = contentWithItsOwnList(copy);
+
+    copyToTheDraft(attachments("form"));
+
+    verify(copy.arrivalCopy, never()).removeMixin(any());
+    verify(content).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+  }
+
+  /**
+   * A copy kept checked in is checked out before it is written. Mutation:
+   * drop the checkout and this test fails.
+   */
+  @Test
+  public void aCheckedInCopyIsCheckedOutBeforeItTakesTheFoldersAccess() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalCopy.isCheckedOut()).thenReturn(false);
+
+    copyToTheDraft(attachments("form"));
+
+    InOrder order = inOrder(copy.arrivalCopy);
+    order.verify(copy.arrivalCopy).checkout();
+    order.verify(copy.arrivalCopy).setPermissions(any());
+  }
+
+  /**
+   * A copy that can't take its folder's access, at either step, is deleted
+   * and never linked, the attachment staying its source document; one whose
+   * deletion fails too is left, not recorded, since the retry of an arrival
+   * keeps its source's list; one that can't be read is left, its id unknown.
+   * Mutation: keep the copy when a step fails and this test fails.
+   */
+  @Test
+  public void aCopyThatCantTakeItsFoldersAccessIsDeletedAndNotLinked() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    doThrow(new RepositoryException("mixin")).when(copy.arrivalCopy).removeMixin(any());
+    List<Attachment> decided = attachments("form");
+    copyToTheDraft(decided);
+    assertEquals(Collections.singletonList("form"), ids(decided));
+    verify(copy.arrivalCopy).remove();
+    verify(arrivalFailureRecorder, never()).record(any());
+
+    copy = copyInTheDrive("workdraft", DRAFT_ID);
+    doThrow(new RepositoryException("locked")).when(copy.arrivalSession).save();
+    copyToTheDraft(attachments("form"));
+    verify(copy.arrivalCopy).remove();
+    verify(arrivalFailureRecorder, never()).record(any());
+
+    copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalSession.getItem(copy.copyPath)).thenThrow(new RepositoryException("read"));
+    copyToTheDraft(attachments("form"));
+    verify(copy.arrivalCopy, never()).remove();
+    verify(attachmentService, never()).linkAttachmentToEntity(anyLong(), anyLong(), nullable(String.class), eq(COPY_ID));
   }
 
   /**
@@ -2061,40 +2297,53 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A new draft copies a process document of a space keeping its documents
-   * inside only for a requester who is a member of that space: any other
-   * requester's draft leaves it out, reported with its space and document,
-   * and takes the process's other documents; the membership is read once.
+   * A new draft of a process whose space keeps its documents inside copies
+   * the process's documents only for a requester who is a member of that
+   * space: any other requester's draft takes none of them, a document of a
+   * space that doesn't keep its documents inside or of a personal drive
+   * included, each reported once with the process's space and its document;
+   * the membership is read once. A process whose space doesn't keep its
+   * documents inside gives them to any requester (EXO-93226, D-44).
    * The list returned is the one the copy writes the copies' ids into.
-   * Mutation: copy it for anyone, drop the report, read the membership for
-   * each document, or return a list the copy can't write, and this test
-   * fails.
+   * Mutation: leave out only the documents the space protects, copy them for
+   * anyone, leave them out whatever the space's setting, report them under
+   * their own space, drop the report, read the membership for each document,
+   * or return a list the copy can't write, and this test fails.
    */
   @Test
-  public void selectDraftAttachmentsLeavesAKeptInsideDocumentOutForARequesterWhoIsNoMember() throws Exception {
+  public void selectDraftAttachmentsLeavesEveryProcessDocumentOutForARequesterWhoIsNoMember() throws Exception {
     mockRequesterSessions();
     ExtendedSession session = mockCheckSession();
     Space hr = space("3", SPACE_GROUP);
     PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(projectService, spaceService, PROJECT_ID)).thenReturn(hr);
     spaceDocument(session, "open", space("4", "/spaces/sales"), false);
+    spaceDocument(session, "personal", null, false);
     spaceDocument(session, "kept", hr, true);
-    spaceDocument(session, "alsoKept", hr, true);
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow"))
-        .thenAnswer(invocation -> attachments("open", "kept", "alsoKept"));
+        .thenAnswer(invocation -> attachments("open", "personal", "kept"));
 
     when(spaceService.isMember(hr, "requester")).thenReturn(true);
     List<SkippedAttachment> skipped = new ArrayList<>();
     List<Attachment> copied = processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped);
-    assertEquals(Arrays.asList("open", "kept", "alsoKept"), ids(copied));
+    assertEquals(Arrays.asList("open", "personal", "kept"), ids(copied));
     assertTrue(skipped.isEmpty());
     copied.set(0, attachment("copy"));
 
     when(spaceService.isMember(hr, "requester")).thenReturn(false);
     copied = processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped);
-    assertEquals(Collections.singletonList("open"), ids(copied));
-    assertEquals(Arrays.asList(new SkippedAttachment("kept", 3L, "kept"), new SkippedAttachment("alsoKept", 3L, "alsoKept")),
+    assertTrue(copied.isEmpty());
+    assertEquals(Arrays.asList(new SkippedAttachment("open", 3L, "open"),
+                               new SkippedAttachment("personal", 3L, "personal"),
+                               new SkippedAttachment("kept", 3L, "kept")),
                  skipped);
     verify(spaceService, times(2)).isMember(hr, "requester");
+    verify(attachmentService, times(2)).getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow");
+
+    when(documentSpaceGuard.isDocumentsKeptInside(hr)).thenReturn(false);
+    skipped.clear();
+    copied = processesAttachmentService.selectDraftAttachments(REQUESTER_ID, WORKFLOW_ID, PROJECT_ID, skipped);
+    assertEquals(Arrays.asList("open", "personal", "kept"), ids(copied));
+    assertTrue(skipped.isEmpty());
   }
 
   /**
@@ -2139,9 +2388,10 @@ public class ProcessesAttachmentServiceImplTest {
    * rather than moved into the request, and reported; a document of that
    * space lying outside the draft's folder, such as the process's own, is
    * left where it is and out of the request; the others are taken. A member
-   * takes them all and nothing is deleted. Mutation: take them for anyone,
-   * move the draft's copy, delete a node outside the draft's folder, or drop
-   * the report, and this test fails.
+   * takes them all and nothing is deleted. The draft's folder goes with its
+   * last copy. Mutation: take them for anyone, move the draft's copy, delete a
+   * node outside the draft's folder, keep the emptied folder, or drop the
+   * report, and this test fails.
    */
   @Test
   public void checkRequestAttachmentsDeletesTheDraftCopyOfARequesterWhoLeftTheSpace() throws Exception {
@@ -2161,6 +2411,7 @@ public class ProcessesAttachmentServiceImplTest {
     assertEquals(Arrays.asList("draftCopy", "pick", "processDocument"),
                  ids(processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                         DRAFT_ID,
+                                                                        WORKFLOW_ID,
                                                                         PROJECT_ID,
                                                                         selected,
                                                                         copyOrigins,
@@ -2171,6 +2422,7 @@ public class ProcessesAttachmentServiceImplTest {
     when(spaceService.isMember(hr, "requester")).thenReturn(false);
     List<Attachment> taken = processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                                 DRAFT_ID,
+                                                                                WORKFLOW_ID,
                                                                                 PROJECT_ID,
                                                                                 selected,
                                                                                 copyOrigins,
@@ -2184,42 +2436,32 @@ public class ProcessesAttachmentServiceImplTest {
     order.verify(draftCopy).remove();
     order.verify(session).save();
     verify(processDocument, never()).remove();
+    verify(draftCopy.getParent()).remove();
+    verify(processDocument.getParent(), never()).remove();
     verify(arrivalSessionProvider, times(2)).close();
   }
 
   /**
-   * A draft's copy lies in the process space's drive whatever it was copied
-   * from, so it is decided as the document it was copied from, by the space
-   * recorded for it at the draft's first save: a copy of a document of no
-   * space, or of a space that doesn't keep its documents inside, reaches a
-   * requester who is not a member of the process's space (D-42); a copy of
-   * the process's space's document does not, and a copy of another space's
-   * document, that space keeping its documents inside now, refuses the
-   * request. A node of the draft's folder with no origin recorded, a copy
-   * made before origins were recorded or a node placed there by hand, is
-   * decided by the drive it lies in: one of the process's space is left out
-   * for a requester who is not a member and left where it is, only the
-   * draft's copies being deleted; one placed in the draft's folder of another
-   * space keeping its documents inside refuses the request, and so does a
-   * recorded copy left there after its process moved. A recorded copy left
-   * in another space's drive is decided both by its origin and by that drive:
-   * a copy of a protected space's document left in a space that doesn't keep
-   * its documents inside refuses the request, and a copy of the process
-   * space's document left there is left out and deleted; a copy of the
-   * process space's document left in a protected space's drive, its process
-   * having moved, is decided by both, and refused, as is a copy of a
-   * protected space's document moved into the process space's drive out of
-   * the draft's folders; one of the process space's document moved out of every
-   * draft's folder is left out and left where it is. Mutation: decide a
-   * draft's copy by the drive it lies in, a recorded origin as none, take a
-   * node with no origin recorded, delete one, or decide a copy left in
-   * another space's drive by its origin alone, its drive alone, the first or
-   * the last space deciding it alone, or delete a copy outside the draft's
-   * folders,
-   * and this test fails.
+   * In a space keeping its documents inside, a requester who is not a member
+   * takes none of the process's documents at the submit (D-44): the copies
+   * the draft recorded, whatever they were copied from, are left out and
+   * deleted, and a document still linked to the process, its copy having
+   * failed, is left out and left where it is. A document the requester added
+   * from their own drive is taken. A node of the draft's folder with no origin
+   * recorded is decided by the drive it lies in, and left where it is.
+   * A copy still refuses the request as the document it was copied from: a
+   * copy of another space's document, that space keeping its documents inside
+   * now, and a document or a copy lying in the drive of another space keeping
+   * them inside, whatever its origin. A recorded copy left in the draft's
+   * folder of a space the process left is left out and deleted, one moved out
+   * of every draft's folder left out and left where it is. Mutation: take a
+   * recorded copy of an unprotected document, take a document linked to the
+   * process, leave out the requester's own, delete a node that is no recorded
+   * copy or lies outside the draft's folders, or decide a copy by its origin
+   * alone or its drive alone, and this test fails.
    */
   @Test
-  public void checkRequestAttachmentsDecidesADraftCopyAsTheDocumentItWasCopiedFrom() throws Exception {
+  public void checkRequestAttachmentsLeavesEveryProcessDocumentOutForARequesterWhoIsNoMember() throws Exception {
     mockRequesterSessions();
     ExtendedSession session = mockCheckSession();
     Space hr = space("3", SPACE_GROUP);
@@ -2236,27 +2478,40 @@ public class ProcessesAttachmentServiceImplTest {
     ExtendedNode unrecorded = documentIn(session, "unrecorded", hr, true, DRAFT_FOLDER);
     ExtendedNode hrCopy = documentIn(session, "hrCopy", hr, true, DRAFT_FOLDER);
     documentIn(session, "salesCopy", hr, true, DRAFT_FOLDER);
+    documentIn(session, "own", null, false, PERSONAL_DOCUMENTS);
+    Node filledFolder = openCopy.getParent();
+    when(filledFolder.hasNodes()).thenReturn(true);
+    ExtendedNode linked = documentIn(session, "linked", open, false, "/Groups/spaces/open/Documents");
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("linked"));
     Map<String, Long> copyOrigins = Map.of("personalCopy", 0L, "openCopy", 5L, "hrCopy", 3L, "salesCopy", 4L);
     List<SkippedAttachment> skipped = new ArrayList<>();
 
     List<Attachment> taken = processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                                 DRAFT_ID,
+                                                                                WORKFLOW_ID,
                                                                                 PROJECT_ID,
                                                                                 attachments("personalCopy",
                                                                                             "openCopy",
+                                                                                            "own",
+                                                                                            "linked",
                                                                                             "unrecorded",
                                                                                             "hrCopy"),
                                                                                 copyOrigins,
                                                                                 skipped);
 
-    assertEquals(Arrays.asList("personalCopy", "openCopy"), ids(taken));
-    assertEquals(Arrays.asList(new SkippedAttachment("unrecorded", 3L, "unrecorded"),
+    assertEquals(Collections.singletonList("own"), ids(taken));
+    assertEquals(Arrays.asList(new SkippedAttachment("personalCopy", 3L, "personalCopy"),
+                               new SkippedAttachment("openCopy", 3L, "openCopy"),
+                               new SkippedAttachment("linked", 3L, "linked"),
+                               new SkippedAttachment("unrecorded", 3L, "unrecorded"),
                                new SkippedAttachment("hrCopy", 3L, "hrCopy")),
                  skipped);
     verify(hrCopy).remove();
     verify(unrecorded, never()).remove();
-    verify(personalCopy, never()).remove();
-    verify(openCopy, never()).remove();
+    verify(personalCopy).remove();
+    verify(openCopy).remove();
+    verify(linked, never()).remove();
+    verify(openCopy.getParent(), never()).remove();
     // A document of another protected space placed by hand in the draft's folder of that space's drive
     String salesDraftFolder = "/Groups/spaces/sales/Documents/workdraft/" + DRAFT_ID;
     when(spaceService.getSpaceByGroupId("/spaces/sales")).thenReturn(sales);
@@ -2289,11 +2544,12 @@ public class ProcessesAttachmentServiceImplTest {
                                             "salesCopyMovedOut",
                                             4L);
     List<SkippedAttachment> leftOut = new ArrayList<>();
-    assertEquals(Collections.singletonList("personalCopy"),
+    assertEquals(Collections.singletonList("own"),
                  ids(processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                         DRAFT_ID,
+                                                                        WORKFLOW_ID,
                                                                         PROJECT_ID,
-                                                                        attachments("personalCopy", "hrCopyLeftOpen", "hrCopyMovedOut"),
+                                                                        attachments("own", "hrCopyLeftOpen", "hrCopyMovedOut"),
                                                                         movedOrigins,
                                                                         leftOut)));
     assertEquals(Arrays.asList(new SkippedAttachment("hrCopyLeftOpen", 3L, "hrCopyLeftOpen"),
@@ -2306,6 +2562,7 @@ public class ProcessesAttachmentServiceImplTest {
                    DocumentKeptInsideRefusedException.class,
                    () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                             DRAFT_ID,
+                                                                            WORKFLOW_ID,
                                                                             PROJECT_ID,
                                                                             attachments("personalCopy", leaving),
                                                                             movedOrigins,
@@ -2315,6 +2572,7 @@ public class ProcessesAttachmentServiceImplTest {
                                                assertThrows(DocumentKeptInsideRefusedException.class,
                                                             () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                                                                      DRAFT_ID,
+                                                                                                                     WORKFLOW_ID,
                                                                                                                      PROJECT_ID,
                                                                                                                      attachments("personalCopy",
                                                                                                                                  "salesCopy"),
@@ -2343,6 +2601,7 @@ public class ProcessesAttachmentServiceImplTest {
                                                assertThrows(DocumentKeptInsideRefusedException.class,
                                                             () -> processesAttachmentService.checkRequestAttachments(REQUESTER_ID,
                                                                                                                      DRAFT_ID,
+                                                                                                                     WORKFLOW_ID,
                                                                                                                      PROJECT_ID,
                                                                                                                      attachments("draftCopy",
                                                                                                                                  "salesDocument"),
@@ -2447,6 +2706,7 @@ public class ProcessesAttachmentServiceImplTest {
     copy.arrivalSession = mock(ExtendedSession.class);
     when(arrivalSessionProvider.getSession(eq(WORKSPACE), any())).thenReturn(copy.arrivalSession);
     copy.arrivalCopy = mock(ExtendedNode.class);
+    when(copy.arrivalCopy.isCheckedOut()).thenReturn(true);
     copy.arrivalFolder = mock(ExtendedNode.class);
     when(copy.arrivalCopy.getIdentifier()).thenReturn(COPY_ID);
     when(copy.arrivalCopy.getParent()).thenReturn(copy.arrivalFolder);
@@ -2458,6 +2718,55 @@ public class ProcessesAttachmentServiceImplTest {
     copy.space.setGroupId(SPACE_GROUP);
     when(documentArrival.getArrivalSpace(sourcePath, copy.arrivalFolder)).thenReturn(copy.space);
     return copy;
+  }
+
+  /**
+   * Sets a copy, into an entity's folder, of a document of the process's
+   * folder in the same drive, the copy holding a list of its own.
+   */
+  private CopyFixture copyInTheDrive(String entityType, long entityId) throws Exception {
+    CopyFixture copy = copyIntoTheEntityFolder(entityType,
+                                               entityId,
+                                               "form",
+                                               DRIVE_HOME + "/workflow/" + WORKFLOW_ID + "/form.docx");
+    when(copy.arrivalCopy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
+    AccessControlList folderList = new AccessControlList("__system", new ArrayList<>());
+    folderList.addPermissions("requester", PermissionType.ALL);
+    folderList.addPermissions("*:" + SPACE_GROUP, new String[] { PermissionType.READ });
+    when(copy.arrivalFolder.getACL()).thenReturn(folderList);
+    children(copy.arrivalCopy);
+    return copy;
+  }
+
+  private ExtendedNode contentWithItsOwnList(CopyFixture copy) throws Exception {
+    ExtendedNode content = mock(ExtendedNode.class);
+    when(content.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
+    when(content.getParent()).thenReturn(copy.arrivalCopy);
+    AccessControlList folderList = copy.arrivalFolder.getACL();
+    when(copy.arrivalCopy.getACL()).thenReturn(folderList);
+    children(content);
+    children(copy.arrivalCopy, content);
+    return content;
+  }
+
+  private void children(ExtendedNode node, ExtendedNode... children) throws Exception {
+    Iterator<ExtendedNode> iterator = Arrays.asList(children).iterator();
+    NodeIterator nodes = mock(NodeIterator.class);
+    when(nodes.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    if (children.length > 0) {
+      when(nodes.nextNode()).thenAnswer(invocation -> iterator.next());
+    }
+    when(node.getNodes()).thenReturn(nodes);
+  }
+
+  private void copyToTheDraft(List<Attachment> attachments) {
+    processesAttachmentService.copyAttachmentsToEntity(attachments,
+                                                       REQUESTER_ID,
+                                                       WORKFLOW_ID,
+                                                       "workflow",
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       PROJECT_ID);
   }
 
   /**
