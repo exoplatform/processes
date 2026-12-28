@@ -1401,18 +1401,19 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   /**
    * Moves a file that drops its own access list, and the ones below it, before
    * the move: whatever fails once it is moved, nobody they name reads it at its
-   * destination. When the move fails, the file, still in its folder, gets them
-   * back.
+   * destination. When a step fails and the file is still in its folder, it gets
+   * them back.
    */
   private void moveWithoutOwnAccess(Session session, ExtendedNode file, String destPath) throws RepositoryException {
     Map<String, Map<String, String[]>> ownLists = new LinkedHashMap<>();
     readOwnAccess(file, ownLists);
+    String path = file.getPath();
     try {
       removeOwnAccess(session, file, file);
-      session.getWorkspace().move(file.getPath(), destPath);
+      session.getWorkspace().move(path, destPath);
     } catch (Exception e) {
       discardChanges(session);
-      restoreOwnAccess(session, file.getIdentifier(), ownLists);
+      restoreOwnAccess(session, file.getIdentifier(), path, ownLists);
       throw e;
     }
   }
@@ -1428,8 +1429,15 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     }
   }
 
-  private void restoreOwnAccess(Session session, String fileId, Map<String, Map<String, String[]>> ownLists) {
+  private void restoreOwnAccess(Session session,
+                                String fileId,
+                                String path,
+                                Map<String, Map<String, String[]>> ownLists) {
     try {
+      if (!path.equals(((ExtendedSession) session).getNodeByIdentifier(fileId).getPath())) {
+        // The error came once the move was done, from a listener of it
+        return;
+      }
       for (Map.Entry<String, Map<String, String[]>> ownList : ownLists.entrySet()) {
         ExtendedNode node = (ExtendedNode) ((ExtendedSession) session).getNodeByIdentifier(ownList.getKey());
         if (!node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
@@ -1439,7 +1447,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       }
       session.save();
     } catch (Exception e) {
-      LOG.error("File {}, which could not be moved, could not get its own access list back: it keeps its folder's access",
+      LOG.error("File {}, which could not be moved, could not get its own access lists back: they are to be checked by hand",
                 fileId,
                 e);
       discardChanges(session);

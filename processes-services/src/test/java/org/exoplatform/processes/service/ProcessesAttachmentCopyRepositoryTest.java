@@ -49,6 +49,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.observation.Event;
+import javax.jcr.observation.EventListener;
+import javax.jcr.observation.ObservationManager;
 
 import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 
@@ -411,6 +414,54 @@ public class ProcessesAttachmentCopyRepositoryTest {
     assertTrue(holds(LEAVER, path, PermissionType.READ));
     assertFalse(holds(LEAVER, path + "/jcr:content", PermissionType.READ));
     assertTrue(holds(REQUESTER, path, PermissionType.REMOVE));
+  }
+
+  /**
+   * A file whose lists are only partly dropped when an error comes isn't moved
+   * and gets them back. Mutation: drop the lists outside of what is undone, and
+   * this test fails.
+   */
+  @Test
+  public void aFileWhoseListsArePartlyDroppedGetsThemBack() throws Exception {
+    Attachment own = attachment(fileOfTheRequester(true));
+    String path = pathOf(own.getId());
+    doAnswer(call -> {
+      if (call.<Node> getArgument(1).getPath().endsWith("/jcr:content")) {
+        throw new RepositoryException("content");
+      }
+      return call.callRealMethod();
+    }).when(processesAttachmentService).removeOwnAccess(any(), any(), any());
+
+    assertEquals(List.of(new SkippedAttachment(own.getId(), 3L, own.getId(), true)), moveToTheRequest(own));
+
+    assertEquals(path, pathOf(own.getId()));
+    assertTrue(holds(LEAVER, path, PermissionType.READ));
+  }
+
+  /**
+   * An error of a listener comes once the file is moved: the file doesn't get
+   * its list back in the space. Mutation: give it back wherever the file is,
+   * and this test fails.
+   */
+  @Test
+  public void anErrorOnceTheFileIsMovedDoesntGiveItsListBack() throws Exception {
+    Attachment own = attachment(fileOfTheRequester(true));
+    Session session = repository.getSystemSession(WORKSPACE);
+    EventListener failing = events -> {
+      throw new IllegalStateException("listener");
+    };
+    ObservationManager observation = session.getWorkspace().getObservationManager();
+    observation.addEventListener(failing, Event.NODE_ADDED, DRIVE_HOME + "/task/" + draftId, true, null, null, false);
+    try {
+      assertEquals(List.of(new SkippedAttachment(own.getId(), 3L, own.getId(), true)), moveToTheRequest(own));
+    } finally {
+      observation.removeEventListener(failing);
+      session.logout();
+    }
+
+    String path = pathOf(own.getId());
+    assertTrue(path.startsWith(DRIVE_HOME + "/task/" + draftId + "/"));
+    assertFalse(holds(LEAVER, path, PermissionType.READ));
   }
 
   /**
