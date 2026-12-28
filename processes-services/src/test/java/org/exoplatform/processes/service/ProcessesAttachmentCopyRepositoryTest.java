@@ -21,8 +21,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -43,14 +46,18 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.jcr.Node;
 import javax.jcr.Session;
 
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
@@ -80,7 +87,7 @@ import org.exoplatform.task.service.ProjectService;
 
 /**
  * Who reads a process's document once copied into a request draft of the same
- * space's drive, on a real repository with its access control: every right is
+ * space's drive, and an outside requester's own file once in their request, on a real repository with its access control: every right is
  * read through a session of the user's own. "Keep documents inside" plays no
  * part: a copy made inside the drive never asks for it. The project, the
  * space, its drive's resolution and the attachment links are mocked.
@@ -128,6 +135,8 @@ public class ProcessesAttachmentCopyRepositoryTest {
   private final AttachmentService     attachmentService = mock(AttachmentService.class);
 
   private final DocumentArrival       documentArrival   = mock(DocumentArrival.class);
+
+  private final DocumentSpaceGuard    guardOfTheDrives  = mock(DocumentSpaceGuard.class);
 
   private MockedStatic<ProcessesUtils> processesUtils;
 
@@ -184,9 +193,8 @@ public class ProcessesAttachmentCopyRepositoryTest {
     SessionProviderService sessionProviderService = mock(SessionProviderService.class);
     when(sessionProviderService.getSystemSessionProvider(any())).thenAnswer(call -> SessionProvider.createSystemProvider());
     when(attachmentService.getAttachmentById(anyString())).thenAnswer(call -> attachment(call.getArgument(0)));
-    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
-    when(guard.getDriveRootOf(anyString())).thenReturn(SPACE_DRIVE);
-    when(guard.getDocumentSpace(any())).thenReturn(space);
+    when(guardOfTheDrives.getDriveRootOf(anyString())).thenReturn(SPACE_DRIVE);
+    when(guardOfTheDrives.getDocumentSpace(any())).thenReturn(space);
 
     ProcessesAttachmentServiceImpl service = spy(new ProcessesAttachmentServiceImpl(attachmentService,
                                                                                     repositoryService,
@@ -198,12 +206,13 @@ public class ProcessesAttachmentCopyRepositoryTest {
                                                                                     mock(IdentityManager.class),
                                                                                     mock(UserACL.class),
                                                                                     mock(SpaceService.class)));
-    doReturn(guard).when(service).getDocumentSpaceGuard();
+    doReturn(guardOfTheDrives).when(service).getDocumentSpaceGuard();
     doReturn(documentArrival).when(service).getDocumentArrival();
     doReturn(mock(ArrivalFailureRecorder.class)).when(service).getArrivalFailureRecorder();
     processesAttachmentService = service;
     processesUtils = mockStatic(ProcessesUtils.class);
     processesUtils.when(() -> ProcessesUtils.getProjectParentSpace(PROJECT_ID)).thenReturn(space);
+    processesUtils.when(() -> ProcessesUtils.getProjectParentSpace(any(), any(), eq(PROJECT_ID))).thenReturn(space);
     ConversationState.setCurrent(new ConversationState(REQUESTER));
   }
 
@@ -250,6 +259,150 @@ public class ProcessesAttachmentCopyRepositoryTest {
   }
 
   /**
+   * An uploaded file of a requester outside a protected space is moved into
+   * their request: they read it and nothing more, the team reads it, a user
+   * their own drive let in no longer does, the request's folder doesn't name
+   * them, and it is linked as the creator's. Mutation: keep the file's own
+   * list, give the requester every right, name them on the folder or use the
+   * plain link, and this test fails.
+   */
+  @Test
+  public void anOutsideRequesterReadsTheirOwnFileAlone() throws Exception {
+    Attachment own = attachment(fileOfTheRequester(true));
+
+    assertEquals(List.of(), moveToTheRequest(own));
+
+    String path = pathOf(own.getId());
+    assertEquals(DRIVE_HOME + "/task/" + draftId + "/" + NAME, path);
+    assertTrue(holds(REQUESTER, path + "/jcr:content", PermissionType.READ));
+    assertFalse(holds(REQUESTER, path, PermissionType.SET_PROPERTY));
+    assertFalse(holds(REQUESTER, path, PermissionType.REMOVE));
+    assertTrue(holds(MANAGER, path, PermissionType.READ));
+    assertFalse(holds(LEAVER, path, PermissionType.READ));
+    assertFalse(holds(REQUESTER, DRIVE_HOME + "/task/" + draftId, PermissionType.READ));
+    verify(attachmentService).linkCreatorAttachmentToEntity(REQUESTER_ID, draftId, "task", own.getId());
+    verify(attachmentService, never()).linkAttachmentToEntity(anyLong(), anyLong(), any(), any());
+  }
+
+  /**
+   * A file the requester picked from a drive, whose access is its folder's
+   * there, is copied: the copy follows the same rule, and their original stays as it was. Mutation: read the copy
+   * for the requester before their read is given, or link the original, and
+   * this test fails.
+   */
+  @Test
+  public void anOutsideRequesterReadsTheCopyOfAFileTheyPicked() throws Exception {
+    String originalId = fileOfTheRequester(false);
+    String originalPath = pathOf(originalId);
+    when(guardOfTheDrives.getDriveRootOf(anyString())).thenReturn(null);
+    Attachment pick = attachment(originalId);
+    pick.setEXoDrive(true);
+
+    // The copy is read for the requester, as the attachment service does
+    when(attachmentService.getAttachmentById(anyString())).thenAnswer(call -> {
+      assertTrue(holds(REQUESTER, pathOf(call.getArgument(0)), PermissionType.READ));
+      return attachment(call.getArgument(0));
+    });
+
+    assertEquals(List.of(), moveToTheRequest(pick));
+
+    String path = DRIVE_HOME + "/task/" + draftId + "/" + NAME;
+    assertTrue(holds(REQUESTER, path, PermissionType.READ));
+    assertFalse(holds(REQUESTER, path, PermissionType.SET_PROPERTY));
+    assertFalse(holds(LEAVER, path, PermissionType.READ));
+    assertTrue(holds(LEAVER, originalPath, PermissionType.READ));
+    ArgumentCaptor<String> linkedId = ArgumentCaptor.forClass(String.class);
+    verify(attachmentService).linkCreatorAttachmentToEntity(eq(REQUESTER_ID), eq(draftId), eq("task"), linkedId.capture());
+    assertEquals(path, pathOf(linkedId.getValue()));
+  }
+
+  /**
+   * A file the space's setting refuses, one whose link fails and one that no
+   * longer exists are answered, the last two as failed, so that the requester
+   * is told; the request's folder is made even with no file, without naming
+   * them. Mutation: swallow the failure, answer it as a refusal, or name the
+   * requester on the folder, and this test fails.
+   */
+  @Test
+  public void anOutsideRequestersFileNotLinkedIsAnswered() throws Exception {
+    Attachment own = attachment(fileOfTheRequester(true));
+    ActivityAttachmentRefusedException refusal =
+                                               new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                                                      3L,
+                                                                                      own.getId(),
+                                                                                      ActivityAttachmentRefusedException.ATTACH_ACTION);
+    when(attachmentService.linkCreatorAttachmentToEntity(anyLong(), anyLong(), any(), any())).thenThrow(refusal);
+
+    assertEquals(List.of(new SkippedAttachment(own.getId(), 3L, own.getId()),
+                         new SkippedAttachment("gone", 3L, "gone", true)),
+                 moveToTheRequest(own, attachment("gone")));
+    verify(attachmentService, never()).linkCreatorAttachmentToEntity(anyLong(), anyLong(), any(), eq("gone"));
+
+    draftId = DRAFT_IDS.incrementAndGet();
+    Attachment other = attachment(fileOfTheRequester(true));
+    doThrow(new IllegalStateException("link")).when(attachmentService)
+                                              .linkCreatorAttachmentToEntity(anyLong(), anyLong(), any(), any());
+    assertEquals(List.of(new SkippedAttachment(other.getId(), 3L, other.getId(), true)), moveToTheRequest(other));
+
+    draftId = DRAFT_IDS.incrementAndGet();
+    assertEquals(List.of(), moveToTheRequest());
+    assertFalse(holds(REQUESTER, DRIVE_HOME + "/task/" + draftId, PermissionType.READ));
+    assertTrue(holds(MANAGER, DRIVE_HOME + "/task/" + draftId, PermissionType.READ));
+  }
+
+  /**
+   * Adds a file to the requester's own drive, which they shared with a user
+   * from outside the space; they own it, as whoever uploads a file does
+   *
+   * @param withItsOwnList whether the file holds the access list, or its folder
+   */
+  private String fileOfTheRequester(boolean withItsOwnList) throws Exception {
+    Session systemSession = repository.getSystemSession(WORKSPACE);
+    String folderPath;
+    try {
+      Node folder = systemSession.getRootNode().addNode("drive" + draftId, "nt:folder");
+      setPermissions(folder,
+                     withItsOwnList ? Map.of("requester", PermissionType.ALL)
+                                    : Map.of("requester", PermissionType.ALL, "leaver", new String[] { PermissionType.READ }));
+      systemSession.save();
+      folderPath = folder.getPath();
+    } finally {
+      systemSession.logout();
+    }
+    Session session = UserSessions.of(repository, WORKSPACE, REQUESTER);
+    try {
+      Node file = addFile((Node) session.getItem(folderPath));
+      file.addMixin("exo:owneable");
+      if (withItsOwnList) {
+        setPermissions(file, Map.of("requester", PermissionType.ALL, "leaver", new String[] { PermissionType.READ }));
+      }
+      assertEquals("requester", ((ExtendedNode) file).getACL().getOwner());
+      session.save();
+      return ((ExtendedNode) file).getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private List<SkippedAttachment> moveToTheRequest(Attachment... attachments) {
+    return processesAttachmentService.moveOutsideRequesterAttachments(new ArrayList<>(List.of(attachments)),
+                                                                      REQUESTER_ID,
+                                                                      draftId,
+                                                                      draftId,
+                                                                      PROJECT_ID);
+  }
+
+  private static Node addFile(Node folder) throws Exception {
+    Node file = folder.addNode(NAME, "nt:file");
+    Node content = file.addNode("jcr:content", "nt:resource");
+    content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+    content.setProperty("jcr:mimeType", "text/plain");
+    content.setProperty("jcr:lastModified", Calendar.getInstance());
+    file.addMixin("mix:referenceable");
+    return file;
+  }
+
+  /**
    * Adds a document to the process's folder, its own list naming the manager
    * who left.
    *
@@ -259,16 +412,11 @@ public class ProcessesAttachmentCopyRepositoryTest {
     Session session = repository.getSystemSession(WORKSPACE);
     try {
       Node folder = ((Node) session.getItem(DRIVE_HOME + "/workflow")).addNode(String.valueOf(draftId), "nt:folder");
-      Node document = folder.addNode(NAME, "nt:file");
-      Node content = document.addNode("jcr:content", "nt:resource");
-      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
-      content.setProperty("jcr:mimeType", "text/plain");
-      content.setProperty("jcr:lastModified", Calendar.getInstance());
-      document.addMixin("mix:referenceable");
+      Node document = addFile(folder);
       Map<String, String[]> permissions = Map.of("leaver", PermissionType.ALL, "*:/platform/administrators", PermissionType.ALL);
       setPermissions(document, permissions);
       if (contentWithItsOwnList) {
-        setPermissions(content, permissions);
+        setPermissions(document.getNode("jcr:content"), permissions);
       }
       session.save();
       return ((ExtendedNode) document).getIdentifier();

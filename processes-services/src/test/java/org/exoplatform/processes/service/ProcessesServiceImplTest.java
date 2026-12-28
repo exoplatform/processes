@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -29,6 +30,7 @@ import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -1387,6 +1389,44 @@ public class ProcessesServiceImplTest {
     refusedWork.setDraftId(DRAFT_ID);
     assertThrows(DocumentKeptInsideRefusedException.class, () -> processesService.createWork(refusedWork, CREATOR_ID));
     verify(processesStorage, times(1)).saveWork(any(), anyLong());
+  }
+
+  /**
+   * A request knows, before its documents are decided, that its requester is
+   * outside a space keeping its documents inside, and answers with the files
+   * of theirs that could not be linked, after the documents left out.
+   * Mutation: ask it after the decision, drop the flag or the storage's
+   * answer, and this test fails.
+   */
+  @Test
+  public void createWorkOfAnOutsideRequesterReportsTheirFilesNotLinked() throws Exception {
+    when(processesStorage.getWorkFlowById(WORKFLOW_ID, CREATOR_ID)).thenReturn(requestableWorkFlow(true, true));
+    when(processesStorage.getWorkDraftyId(DRAFT_ID)).thenReturn(storedDraft(CREATOR_ID));
+    when(processesAttachmentService.isOutsideRequester(CREATOR_ID, PROCESS_PROJECT_ID)).thenReturn(true);
+    SkippedAttachment leftOut = new SkippedAttachment("copy", 3L, "kept");
+    SkippedAttachment notLinked = new SkippedAttachment("own", 3L, "own", true);
+    when(processesAttachmentService.checkRequestAttachments(anyLong(), anyLong(), anyLong(), anyLong(), any(), any(), any()))
+        .thenAnswer(invocation -> {
+          invocation.<List<SkippedAttachment>> getArgument(6).add(leftOut);
+          return new ArrayList<Attachment>();
+        });
+    when(processesStorage.saveWork(any(), eq(CREATOR_ID))).thenAnswer(invocation -> {
+      assertTrue(invocation.<Work> getArgument(0).isOfOutsideRequester());
+      Work saved = new Work();
+      saved.setSkippedAttachments(Collections.singletonList(notLinked));
+      return saved;
+    });
+    Work work = new Work();
+    work.setProjectId(PROCESS_PROJECT_ID);
+    work.setDraftId(DRAFT_ID);
+
+    Work request = processesService.createWork(work, CREATOR_ID);
+
+    assertEquals(Arrays.asList(leftOut, notLinked), request.getSkippedAttachments());
+    InOrder order = inOrder(processesAttachmentService);
+    order.verify(processesAttachmentService).isOutsideRequester(CREATOR_ID, PROCESS_PROJECT_ID);
+    order.verify(processesAttachmentService)
+         .checkRequestAttachments(anyLong(), anyLong(), anyLong(), anyLong(), any(), any(), any());
   }
 
   @Test

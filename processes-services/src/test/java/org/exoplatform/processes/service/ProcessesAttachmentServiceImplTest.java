@@ -1897,6 +1897,38 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
+   * A requester is outside when the process's space keeps its documents inside
+   * and they are not its member: neither alone is enough, nor a process of no
+   * space. Mutation: drop either condition and this test fails.
+   */
+  @Test
+  public void aRequesterIsOutsideAProtectedSpaceTheyAreNoMemberOf() throws Exception {
+    Space space = new Space();
+    space.setId("3");
+    space.setGroupId(SPACE_GROUP);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(any(), any(), eq(PROJECT_ID))).thenReturn(space);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(PROJECT_ID)).thenReturn(space);
+    org.exoplatform.social.core.identity.model.Identity requester =
+                                                                  mock(org.exoplatform.social.core.identity.model.Identity.class);
+    when(requester.getRemoteId()).thenReturn("test");
+    when(identityManager.getIdentity("5")).thenReturn(requester);
+    Identity aclIdentity = mock(Identity.class);
+    when(aclIdentity.getUserId()).thenReturn("test");
+    when(userACL.getUserIdentity("test")).thenReturn(aclIdentity);
+
+    when(documentSpaceGuard.isDocumentsKeptInside(space)).thenReturn(true);
+    assertTrue(processesAttachmentService.isOutsideRequester(REQUESTER_ID, PROJECT_ID));
+    when(spaceService.isMember(space, "test")).thenReturn(true);
+    assertFalse(processesAttachmentService.isOutsideRequester(REQUESTER_ID, PROJECT_ID));
+    when(spaceService.isMember(space, "test")).thenReturn(false);
+    when(documentSpaceGuard.isDocumentsKeptInside(space)).thenReturn(false);
+    assertFalse(processesAttachmentService.isOutsideRequester(REQUESTER_ID, PROJECT_ID));
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(any(), any(), eq(PROJECT_ID))).thenReturn(null);
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(PROJECT_ID)).thenReturn(null);
+    assertFalse(processesAttachmentService.isOutsideRequester(REQUESTER_ID, PROJECT_ID));
+  }
+
+  /**
    * A copy made from a drive whose name extends the destination drive's, from
    * space hr2 into space hr, comes from another drive and takes the arrival:
    * the drive is compared by path segment. Mutation: compare the source path

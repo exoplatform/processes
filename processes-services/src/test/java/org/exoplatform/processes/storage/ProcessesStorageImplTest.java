@@ -69,6 +69,7 @@ import org.exoplatform.processes.model.IdentityEntity;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessesFilter;
 import org.exoplatform.processes.model.ProfileEntity;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -549,6 +550,16 @@ public class ProcessesStorageImplTest {
     processesStorage.saveWork(work, 1L);
     verify(processesAttachmentService, times(1)).moveAttachmentsToEntity(new ArrayList<Attachment>(), 1L, 1L, "workdraft", 1L, "task", 1L);
     verify(workDraftDAO, times(1)).delete(WorkEntity);
+
+    // the own files of a requester outside a protected space take their own way, and those not linked are answered
+    work.setId(0);
+    work.setOfOutsideRequester(true);
+    List<SkippedAttachment> notLinked = List.of(new SkippedAttachment("own", 3L, "own", true));
+    when(processesAttachmentService.moveOutsideRequesterAttachments(work.getAttachments(), 1L, 1L, 1L, 1L)).thenReturn(notLinked);
+    assertEquals(notLinked, processesStorage.saveWork(work, 1L).getSkippedAttachments());
+    verify(processesAttachmentService, times(1)).moveAttachmentsToEntity(any(), any(), any(), any(), any(), any(), any());
+    work.setOfOutsideRequester(false);
+
     when(projectService.getProject(work.getProjectId())).thenThrow(EntityNotFoundException.class);
 
     work.setId(1L);
