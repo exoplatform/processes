@@ -86,7 +86,7 @@
           },
           "description": {
             "type": "string",
-            "description": "Optional free-text description / details of the request for the approver."
+            "description": "Optional free-text description / details of the request for the people who handle it."
           },
           "form_values": {
             "type": "object",
@@ -139,8 +139,8 @@
     },
     {
       "name": "get_pending_approvals",
-      "title": "List pending requests I can decide",
-      "description": "Lists the requests still pending a decision in the task projects the current user manages, or, for a processes administrator, in every project. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most the 100 most recent requests. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when no request is pending there.",
+      "title": "List the requests I can handle",
+      "description": "Lists the requests still to handle in the task projects the current user manages, or, for a processes administrator, in every project. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most the 100 most recent requests. Some need a decision, others are work to do: never say that one waits for an approval. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when no request is pending there.",
       "input_schema": {
         "type": "object",
         "properties": {

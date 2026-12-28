@@ -254,7 +254,7 @@ public class ProcessesMcpTool implements McpToolPlugin {
    *
    * @param processId a process id from list_processes
    * @param title the agent's optional title, added after the fixed rule
-   * @param description the optional details for the approver
+   * @param description the optional details for the people who handle it
    * @param formValues the optional form values, form id → field key → array of
    *          values, as the agent sent them, nulls kept
    * @return the created request

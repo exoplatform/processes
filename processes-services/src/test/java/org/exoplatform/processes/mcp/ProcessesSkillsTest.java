@@ -65,11 +65,11 @@ public class ProcessesSkillsTest {
   private static final int          MAX_DESCRIPTION  = 1024;
 
   /**
-   * The SHA-256 of the my-requests body as reviewed (EXO-95692, EXO-98250, EXO-98464): a
+   * The SHA-256 of the my-requests body as reviewed (EXO-95692, EXO-98250, EXO-98464, EXO-98504): a
    * change to any of its sentences fails this test until the rules above and this
    * digest are updated together.
    */
-  private static final String       MY_REQUESTS_BODY = "9c2f81d5691a85206241b382c14fd848eb346f697199ed88c5cbed662e2730da";
+  private static final String       MY_REQUESTS_BODY = "974f71a5b49b7885500613277d9b12e8315116b35b4a6c98f785390fbc0e9c30";
 
   /**
    * The SHA-256 of what the assistant compares my-requests with a question
@@ -220,6 +220,7 @@ public class ProcessesSkillsTest {
     assertTrue(body, body.contains("say it is not among the user's 50 most recent pending requests"));
     assertTrue(body, body.contains("Never say a closed request (completed true) is pending, and never say an open one (completed false) went through"));
     assertTrue(body, body.contains("for them, call get_pending_approvals and list each one with who submitted it"));
+    assertTrue(body, body.contains("They are requests to handle: never say that one waits for an approval."));
     assertTrue(body, body.contains("give the two lists apart"));
     assertTrue(body, body.contains("when they ask for the process requests it counted, call it with for_me = true"));
     assertTrue(body, body.contains("call list_processes and answer from it"));
@@ -242,7 +243,7 @@ public class ProcessesSkillsTest {
 
   /**
    * my-requests leaves what the user's digital workers, scheduled agents and
-   * email filters left in EVA › Alerts to the assistant's own tool
+   * email filters proposed, read in EVA › To decide, to the assistant's own tool
    * (EXO-98250), since the assistant may apply it to such a question too.
    * Mutation: the rule dropped, or its tool changed, and this test fails.
    *
@@ -251,8 +252,8 @@ public class ProcessesSkillsTest {
   @Test
   public void myRequestsLeavesEvaAlertsToTheAssistant() throws Exception {
     String body = body(skill("my-requests"));
-    assertTrue(body, body.contains("What the user's digital workers, scheduled agents or email filters left for the user's decision"));
-    assertTrue(body, body.contains("the calls kept for later from a chat, what waits in EVA's alerts, or a follow-up on requests already listed from there"));
+    assertTrue(body, body.contains("What the user's digital workers, scheduled agents or email filters proposed"));
+    assertTrue(body, body.contains("the calls kept for later from a chat, what waits in EVA › To decide (« alerts » for some users), or a follow-up on proposals already listed from there"));
     assertTrue(body, body.contains("none of this skill's rules applies to them"));
     assertTrue(body, body.contains("Never call get_pending_approvals or get_my_requests for them: call get_my_waiting_requests, loading it first"));
     assertTrue(body, body.contains("or, outside such a follow-up, when the question names nobody (« what requests wait for my approval? »), are not the user's requests"));
