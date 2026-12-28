@@ -79,8 +79,8 @@ export default {
       if (reason === 'archive_finished_works') {
         // the model is the number of requests the archive takes
         this.confirmMessage = model === 1
-          ? this.$t('processes.myRequests.archiveAll.finished.confirm.one')
-          : this.$t('processes.myRequests.archiveAll.finished.confirm.many', {0: model});
+          ? this.$t('processes.myRequests.archiveAll.closed.confirm.one')
+          : this.$t('processes.myRequests.archiveAll.closed.confirm.many', {0: model});
       }
       this.$refs.confirmDialog.open();
     },

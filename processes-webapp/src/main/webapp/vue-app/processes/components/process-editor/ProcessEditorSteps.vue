@@ -102,7 +102,7 @@ export default {
         id: 'processEditorManagementSection',
         fullClass: 'processEditorFullManagement',
         label: this.$t('processes.works.form.label.manage'),
-        info: this.$t('processes.works.form.label.associate.process'),
+        info: this.$t('processes.works.form.label.associate.space'),
         labelClass: 'primary--text width-full d-flex',
       }, {
         name: 'requesters',
