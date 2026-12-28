@@ -201,9 +201,9 @@ public interface ProcessesAttachmentService {
      * deleted rather than moved into the request, any other node is left where
      * it is. A document the requester adds is decided by the drive it lies in.
      * Whether a space keeps its documents inside is read once per space.
-     * The draft's folder goes with the last copy deleted from it. Nothing is
-     * written but those deletions, made only once every attachment is decided
-     * and none is refused. The request's save then moves or copies
+     * The draft's folder is deleted too when those deletions leave it empty.
+     * Nothing is written but those deletions, made only once every attachment
+     * is decided and none is refused. The request's save then moves or copies
      * each attachment taken, read again by its id, without deciding it again:
      * a node moved into a space keeping its documents inside, or whose space
      * turns that setting on, or whose requester leaves that space, between

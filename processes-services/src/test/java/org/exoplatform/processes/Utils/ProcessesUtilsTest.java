@@ -76,9 +76,13 @@ class ProcessesUtilsTest {
 
   /**
    * A project belongs to a space when its managers name one; a participant or
-   * a manager named by id, whatever its place among them, names no space.
+   * a manager named by id, whatever its place among them, names no space. Of
+   * several spaces, the one both name is taken, whatever its place, else the
+   * first by group id, one that no longer exists being passed over.
    * Mutation: read the first participant only, take a user name for a group,
-   * or drop the managers' space, and this test fails.
+   * drop the managers' space, take the first space whoever names it, the first
+   * or the last in the order given, or stop at a space that is gone, and this
+   * test fails.
    */
   @Test
   void getProjectParentSpaceSkipsTheUsersNamedById() throws Exception {
@@ -88,6 +92,8 @@ class ProcessesUtilsTest {
     Space sales = new Space();
     when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(hr);
     when(spaceService.getSpaceByGroupId("/spaces/sales")).thenReturn(sales);
+    when(spaceService.getSpaceByGroupId("/spaces/alpha")).thenReturn(new Space());
+    when(spaceService.getSpaceByGroupId("/spaces/zeta")).thenReturn(new Space());
     ProjectDto project = new ProjectDto();
     when(projectService.getProject(1L)).thenReturn(project);
 
@@ -98,7 +104,22 @@ class ProcessesUtilsTest {
     project.setParticipator(inOrder("john", "member:/spaces/sales"));
     assertSame(sales, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
 
+    project.setParticipator(inOrder("member:/spaces/sales", "member:/spaces/hr", "member:/spaces/alpha"));
+    assertSame(hr, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setParticipator(inOrder("member:/spaces/zeta", "member:/spaces/sales", "member:/spaces/team"));
+    assertSame(sales, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setParticipator(inOrder("member:/spaces/gone", "member:/spaces/sales"));
+    assertSame(sales, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setParticipator(inOrder("member:/spaces/gone"));
+    assertSame(hr, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
     project.setParticipator(inOrder("john"));
+    assertSame(hr, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
+
+    project.setManager(inOrder("manager:/spaces/zeta", "manager:/spaces/hr", "manager:/spaces/sales"));
     assertSame(hr, ProcessesUtils.getProjectParentSpace(projectService, spaceService, 1L));
 
     project.setManager(inOrder("john"));

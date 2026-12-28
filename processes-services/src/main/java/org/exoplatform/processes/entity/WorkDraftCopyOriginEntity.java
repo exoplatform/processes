@@ -31,9 +31,10 @@ import lombok.NoArgsConstructor;
 
 /**
  * The space a request draft's copy of a process document was copied from,
- * recorded at the draft's first save: the request created from the draft
- * decides the copy as that document under "Keep documents inside the space",
- * never by the drive the copy lies in.
+ * recorded at the draft's first save: under "Keep documents inside the space",
+ * the request created from the draft is refused the copy as it would be that
+ * document, and a requester who takes none of the process's documents takes no
+ * recorded copy, whatever its origin.
  */
 @Entity(name = "ProcessesDraftCopyOrigin")
 @Table(name = "PROCESSES_DRAFT_COPY_ORIGINS")
