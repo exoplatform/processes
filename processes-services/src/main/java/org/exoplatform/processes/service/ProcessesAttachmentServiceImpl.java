@@ -317,13 +317,17 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         if (!copy && !attachment.isEXoDrive()) {
           Node sourceEntityIdNode = attachmentNode.getParent();
           session.save();
+          if (outsideRequester) {
+            // Before the move: whatever fails next, nobody its own list names reads it in the space
+            removeOwnAccess(session, (ExtendedNode) attachmentNode, (ExtendedNode) attachmentNode);
+          }
           Workspace workspace = session.getWorkspace();
           workspace.move(attachmentNode.getPath(), destPath);
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           copyNode.save();
           if (outsideRequester) {
-            giveReadOnly(session, (ExtendedNode) copyNode, currentUser);
+            giveRead(session, (ExtendedNode) copyNode, currentUser);
           }
           placed.add(index);
           if (sourceEntityFolder.get() == null
@@ -345,11 +349,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           processDocument(copyNode, currentUser);
-          if (outsideRequester) {
-            // Before the copy is read for the requester, whom its folder doesn't name
-            giveReadOnly(session, (ExtendedNode) copyNode, currentUser);
-          }
           String copyId = ((ExtendedNode) copyNode).getIdentifier();
+          // Before the copy is read for the requester, whom its folder doesn't name
+          if (outsideRequester && !giveReadOnlyOrDeleteCopy(session, (ExtendedNode) copyNode, currentUser)) {
+            return;
+          }
           Attachment copyAttachment = attachmentService.getAttachmentById(copyId);
           updatedAttachments.put(index, copyAttachment);
           placed.add(index);
@@ -359,6 +363,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         }
       } catch (Exception e) {
         LOG.error("Error while moving or copying attachments", e);
+        if (outsideRequester) {
+          discardChanges(session);
+        }
       }
     });
     removeEmptySourceEntityFolder(sourceEntityFolder.get());
@@ -436,6 +443,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       createWorkflowTaskFolder(userId, projectId, TASK_ENTITY_TYPE, taskId, true);
       return Collections.emptyList();
     }
+    // Before the files move: the requester, who then only reads them, could no longer detach them from the draft
+    try {
+      attachmentService.deleteAllEntityAttachments(userId, draftId, WORK_DRAFT_ENTITY_TYPE);
+    } catch (Exception e) {
+      LOG.error("Error while removing the attachments of the request draft {}", draftId, e);
+    }
     List<Attachment> requestAttachments = new ArrayList<>(attachments);
     List<Attachment> placed = moveOrCopyAttachmentsJcrNodes(requestAttachments,
                                                             draftId,
@@ -464,11 +477,6 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         LOG.error("The requester's own file {} isn't linked to their request {}", attachmentId, taskId, e);
         notLinked.add(new SkippedAttachment(attachmentId, spaceId, attachmentId, true));
       }
-    }
-    try {
-      attachmentService.deleteAllEntityAttachments(userId, draftId, WORK_DRAFT_ENTITY_TYPE);
-    } catch (Exception e) {
-      LOG.error("Error while removing the attachments of the request draft {}", draftId, e);
     }
     return notLinked;
   }
@@ -1375,7 +1383,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @param copy the copied document, checked out before the first write when
    *          it is kept checked in
    */
-  private void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
+  void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
     if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
       if (!copy.isCheckedOut()) {
         copy.checkout();
@@ -1396,12 +1404,35 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   /**
-   * Gives a file its folder's access, and one user the read of it alone: no
-   * entry the file or a node below it held is kept, so that nobody else its
-   * former drive let in reads it in the space.
+   * Gives a copy its folder's access and one user the read of it: no entry the
+   * copy or a node below it held is kept, so that nobody else its former drive
+   * let in reads it in the space. When a step fails, the copy is deleted.
+   *
+   * @return false when the copy was not given that access
    */
-  private void giveReadOnly(Session session, ExtendedNode file, String username) throws RepositoryException {
-    removeOwnAccess(session, file, file);
+  private boolean giveReadOnlyOrDeleteCopy(Session session, ExtendedNode copy, String username) throws RepositoryException {
+    String copyId = copy.getIdentifier();
+    String copyPath = copy.getPath();
+    try {
+      removeOwnAccess(session, copy, copy);
+      giveRead(session, copy, username);
+      return true;
+    } catch (Exception e) {
+      LOG.error("Copy {} at {} could not take its folder's access and its requester's read", copyId, copyPath, e);
+      discardChanges(session);
+      deleteCopy(session.getWorkspace().getName(),
+                 copyId,
+                 getDocumentSpaceGuard().getDriveRootOf(copyPath),
+                 null,
+                 null,
+                 "it could not take its folder's access and its requester's read",
+                 "the access lists it was copied with, or its folder's entries, and is to be deleted by hand");
+      return false;
+    }
+  }
+
+  /** Adds one user's read to a file that has its folder's access */
+  void giveRead(Session session, ExtendedNode file, String username) throws RepositoryException {
     if (!file.isCheckedOut()) {
       file.checkout();
     }
