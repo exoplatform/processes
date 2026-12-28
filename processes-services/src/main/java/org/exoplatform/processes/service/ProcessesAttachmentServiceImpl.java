@@ -318,11 +318,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node sourceEntityIdNode = attachmentNode.getParent();
           session.save();
           if (outsideRequester) {
-            // Before the move: whatever fails next, nobody its own list names reads it in the space
-            removeOwnAccess(session, (ExtendedNode) attachmentNode, (ExtendedNode) attachmentNode);
+            moveWithoutOwnAccess(session, (ExtendedNode) attachmentNode, destPath);
+          } else {
+            session.getWorkspace().move(attachmentNode.getPath(), destPath);
           }
-          Workspace workspace = session.getWorkspace();
-          workspace.move(attachmentNode.getPath(), destPath);
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           copyNode.save();
@@ -1388,11 +1387,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       if (!copy.isCheckedOut()) {
         copy.checkout();
       }
-      Map<String, String[]> parentPermissions = new HashMap<>();
-      for (AccessControlEntry entry : ((ExtendedNode) node.getParent()).getACL().getPermissionEntries()) {
-        parentPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
-      }
-      node.setPermissions(parentPermissions);
+      node.setPermissions(getPermissions((ExtendedNode) node.getParent()));
       session.save();
       node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
       session.save();
@@ -1401,6 +1396,62 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     while (children.hasNext()) {
       removeOwnAccess(session, (ExtendedNode) children.nextNode(), copy);
     }
+  }
+
+  /**
+   * Moves a file that drops its own access list, and the ones below it, before
+   * the move: whatever fails once it is moved, nobody they name reads it at its
+   * destination. When the move fails, the file, still in its folder, gets them
+   * back.
+   */
+  private void moveWithoutOwnAccess(Session session, ExtendedNode file, String destPath) throws RepositoryException {
+    Map<String, Map<String, String[]>> ownLists = new LinkedHashMap<>();
+    readOwnAccess(file, ownLists);
+    try {
+      removeOwnAccess(session, file, file);
+      session.getWorkspace().move(file.getPath(), destPath);
+    } catch (Exception e) {
+      discardChanges(session);
+      restoreOwnAccess(session, file.getIdentifier(), ownLists);
+      throw e;
+    }
+  }
+
+  /** Reads the access list of a node and of each one below it that has its own, by node id, a parent first */
+  private void readOwnAccess(ExtendedNode node, Map<String, Map<String, String[]>> ownLists) throws RepositoryException {
+    if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      ownLists.put(node.getIdentifier(), getPermissions(node));
+    }
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      readOwnAccess((ExtendedNode) children.nextNode(), ownLists);
+    }
+  }
+
+  private void restoreOwnAccess(Session session, String fileId, Map<String, Map<String, String[]>> ownLists) {
+    try {
+      for (Map.Entry<String, Map<String, String[]>> ownList : ownLists.entrySet()) {
+        ExtendedNode node = (ExtendedNode) ((ExtendedSession) session).getNodeByIdentifier(ownList.getKey());
+        if (!node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+          node.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+        }
+        node.setPermissions(ownList.getValue());
+      }
+      session.save();
+    } catch (Exception e) {
+      LOG.error("File {}, which could not be moved, could not get its own access list back: it keeps its folder's access",
+                fileId,
+                e);
+      discardChanges(session);
+    }
+  }
+
+  private static Map<String, String[]> getPermissions(ExtendedNode node) throws RepositoryException {
+    Map<String, String[]> permissions = new HashMap<>();
+    for (AccessControlEntry entry : node.getACL().getPermissionEntries()) {
+      permissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
+    }
+    return permissions;
   }
 
   /**

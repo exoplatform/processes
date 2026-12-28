@@ -386,6 +386,34 @@ public class ProcessesAttachmentCopyRepositoryTest {
   }
 
   /**
+   * A file whose move is refused, the request holding one of the same name,
+   * stays in its folder with the access list it had, its content's too, and is
+   * answered as failed. Mutation: leave it without the one or the other, and
+   * this test fails.
+   */
+  @Test
+  public void aFileThatCantMoveKeepsItsOwnAccess() throws Exception {
+    Attachment first = attachment(fileOfTheRequester(true));
+    draftId = DRAFT_IDS.incrementAndGet();
+    Attachment second = attachment(fileOfTheRequester(true));
+    String path = pathOf(second.getId());
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      setPermissions((Node) session.getItem(path + "/jcr:content"), Map.of("requester", PermissionType.ALL));
+      session.save();
+    } finally {
+      session.logout();
+    }
+
+    assertEquals(List.of(new SkippedAttachment(second.getId(), 3L, second.getId(), true)), moveToTheRequest(first, second));
+
+    assertEquals(path, pathOf(second.getId()));
+    assertTrue(holds(LEAVER, path, PermissionType.READ));
+    assertFalse(holds(LEAVER, path + "/jcr:content", PermissionType.READ));
+    assertTrue(holds(REQUESTER, path, PermissionType.REMOVE));
+  }
+
+  /**
    * A file the space's setting refuses, one whose link fails and one that no
    * longer exists are answered, the last two as failed, so that the requester
    * is told; the request's folder is made even with no file, without naming
