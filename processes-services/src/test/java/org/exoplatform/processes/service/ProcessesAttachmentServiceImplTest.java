@@ -73,6 +73,7 @@ import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -1735,24 +1736,149 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A copy made from the same space's drive, a process's own attachment for
-   * instance, and a copy outside every space drive, made for a process with no
-   * space, take no arrival: neither opens a session for it. Mutation: drop
-   * either test of the paths and this test fails.
+   * A copy outside every space drive, made for a process with no space, takes
+   * no arrival and no folder's access: no session is opened for it. Mutation:
+   * drop the test of the drive and this test fails.
    */
   @Test
-  public void aCopyFromTheSameSpaceDriveOrOutsideEverySpaceDriveTakesNoArrival() throws Exception {
-    CopyFixture copy = copyIntoTheRequestFolder("form", DRIVE_HOME + "/workflow/" + WORKFLOW_ID + "/form.docx");
-
-    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
-
-    when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(null);
-    copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/form.docx");
+  public void aCopyOutsideEverySpaceDriveKeepsItsAccess() throws Exception {
+    CopyFixture copy = copyIntoTheRequestFolder("pick", PERSONAL_DOCUMENTS + "/form.docx");
     when(documentSpaceGuard.getDriveRootOf(copy.copyPath)).thenReturn(null);
 
     assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("pick")));
     verify(arrivalSessionProvider, never()).getSession(nullable(String.class), any());
     verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class), nullable(ArrivalOrigin.class));
+  }
+
+  /**
+   * A process's document that names a manager who left the space, copied into
+   * a request's draft inside the space's drive, takes the draft folder's
+   * access whoever the requester is, one from outside the space included: the
+   * folder's entries are saved on the copy, then its own list is removed and
+   * saved, before the platform's session reads the copy and before its link,
+   * and the process's own document is not written. Mutation: return before
+   * that for a source in the drive, drop the entries' write or either save,
+   * swap the two steps, or read the source as the requester, and this test
+   * fails.
+   */
+  @Test
+  public void aProcessDocumentCopiedInItsDriveTakesTheRequestFoldersAccess() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    List<Attachment> decided = attachments("form");
+
+    copyToTheDraft(decided);
+
+    ArgumentCaptor<Map<String, String[]>> written = ArgumentCaptor.captor();
+    InOrder order = inOrder(copy.workspace, copy.arrivalCopy, copy.arrivalSession, systemSession, attachmentService);
+    order.verify(copy.workspace).copy(copy.sourcePath, copy.copyPath);
+    order.verify(copy.arrivalCopy).setPermissions(written.capture());
+    order.verify(copy.arrivalSession).save();
+    order.verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    order.verify(copy.arrivalSession).save();
+    order.verify(systemSession).getItem(copy.copyPath);
+    order.verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, DRAFT_ID, "workdraft", COPY_ID);
+    assertEquals(Set.of("requester", "*:" + SPACE_GROUP), written.getValue().keySet());
+    assertArrayEquals(PermissionType.ALL, written.getValue().get("requester"));
+    assertArrayEquals(new String[] { PermissionType.READ }, written.getValue().get("*:" + SPACE_GROUP));
+    assertEquals(Collections.singletonList(COPY_ID), ids(decided));
+    verify(copy.source, never()).setPermissions(any());
+    verify(copy.source, never()).removeMixin(any());
+    verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class), nullable(ArrivalOrigin.class));
+    verify(documentArrival, never()).readsWithoutAdministrators(any(), any());
+    verify(arrivalSessionProvider).close();
+  }
+
+  /**
+   * A copy in the drive that holds no list of its own already reads its
+   * folder's and is not written. Mutation: write it anyway and this test
+   * fails.
+   */
+  @Test
+  public void aCopyInItsDriveWithNoListOfItsOwnIsNotWritten() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalCopy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(false);
+    List<Attachment> decided = attachments("form");
+
+    copyToTheDraft(decided);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(decided));
+    verify(copy.arrivalCopy, never()).setPermissions(any());
+    verify(copy.arrivalSession, never()).save();
+  }
+
+  /**
+   * A document picked in the drive, no process's own, takes the request
+   * folder's access only when the user it is copied for can read it, the
+   * platform administrators' entry not counted: a copy of one they can't read
+   * keeps its source's list, which the folder's would open to them and to the
+   * space. Mutation: drop that read, or read the copy in place of the source,
+   * and this test fails.
+   */
+  @Test
+  public void aPickCopiedInItsDriveTakesTheFoldersAccessOnlyWhenItsUserReadsIt() throws Exception {
+    CopyFixture copy = copyInTheDrive("task", TASK_ID);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
+    verify(copy.arrivalCopy, never()).setPermissions(any());
+    verify(copy.arrivalCopy, never()).removeMixin(any());
+
+    when(documentArrival.readsWithoutAdministrators(copy.source, requesterAclIdentity)).thenReturn(true);
+
+    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
+    verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+  }
+
+  /**
+   * A copy kept checked in is checked out before it is written. Mutation:
+   * drop the checkout and this test fails.
+   */
+  @Test
+  public void aCheckedInCopyIsCheckedOutBeforeItTakesTheFoldersAccess() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalCopy.isCheckedOut()).thenReturn(false);
+
+    copyToTheDraft(attachments("form"));
+
+    InOrder order = inOrder(copy.arrivalCopy);
+    order.verify(copy.arrivalCopy).checkout();
+    order.verify(copy.arrivalCopy).setPermissions(any());
+  }
+
+  /**
+   * A copy that can't take its folder's access, at either step, is deleted
+   * and never linked, the attachment staying its source document; one whose
+   * deletion fails too is recorded for the retry, and one that can't be read
+   * is left, its id unknown. Mutation: keep the copy when a step fails, or
+   * drop the record, and this test fails.
+   */
+  @Test
+  public void aCopyThatCantTakeItsFoldersAccessIsDeletedAndNotLinked() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    doThrow(new RepositoryException("mixin")).when(copy.arrivalCopy).removeMixin(any());
+    List<Attachment> decided = attachments("form");
+    copyToTheDraft(decided);
+    assertEquals(Collections.singletonList("form"), ids(decided));
+    verify(copy.arrivalCopy).remove();
+    verify(arrivalFailureRecorder, never()).record(any());
+
+    copy = copyInTheDrive("workdraft", DRAFT_ID);
+    doThrow(new RepositoryException("locked")).when(copy.arrivalSession).save();
+    copyToTheDraft(attachments("form"));
+    verify(copy.arrivalCopy).remove();
+    verify(arrivalFailureRecorder).record(ArrivalFailureRecord.arrival(COPY_ID,
+                                                                       WORKSPACE,
+                                                                       SPACE_DRIVE,
+                                                                       TASK_FOLDER_ID,
+                                                                       null,
+                                                                       ArrivalOrigin.linked(requesterAclIdentity,
+                                                                                            WORKSPACE,
+                                                                                            copy.sourcePath)));
+
+    copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalSession.getItem(copy.copyPath)).thenThrow(new RepositoryException("read"));
+    copyToTheDraft(attachments("form"));
+    verify(copy.arrivalCopy, never()).remove();
+    verify(attachmentService, never()).linkAttachmentToEntity(anyLong(), anyLong(), nullable(String.class), eq(COPY_ID));
   }
 
   /**
@@ -2565,6 +2691,8 @@ public class ProcessesAttachmentServiceImplTest {
     copy.arrivalSession = mock(ExtendedSession.class);
     when(arrivalSessionProvider.getSession(eq(WORKSPACE), any())).thenReturn(copy.arrivalSession);
     copy.arrivalCopy = mock(ExtendedNode.class);
+    when(copy.arrivalCopy.isCheckedOut()).thenReturn(true);
+    when(copy.arrivalSession.getItem(sourcePath)).thenReturn(source);
     copy.arrivalFolder = mock(ExtendedNode.class);
     when(copy.arrivalCopy.getIdentifier()).thenReturn(COPY_ID);
     when(copy.arrivalCopy.getParent()).thenReturn(copy.arrivalFolder);
@@ -2576,6 +2704,33 @@ public class ProcessesAttachmentServiceImplTest {
     copy.space.setGroupId(SPACE_GROUP);
     when(documentArrival.getArrivalSpace(sourcePath, copy.arrivalFolder)).thenReturn(copy.space);
     return copy;
+  }
+
+  /**
+   * Sets a copy, into an entity's folder, of a document of the process's
+   * folder in the same drive, the copy holding a list of its own.
+   */
+  private CopyFixture copyInTheDrive(String entityType, long entityId) throws Exception {
+    CopyFixture copy = copyIntoTheEntityFolder(entityType,
+                                               entityId,
+                                               "form",
+                                               DRIVE_HOME + "/workflow/" + WORKFLOW_ID + "/form.docx");
+    when(copy.arrivalCopy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
+    AccessControlList folderList = new AccessControlList("__system", new ArrayList<>());
+    folderList.addPermissions("requester", PermissionType.ALL);
+    folderList.addPermissions("*:" + SPACE_GROUP, new String[] { PermissionType.READ });
+    when(copy.arrivalFolder.getACL()).thenReturn(folderList);
+    return copy;
+  }
+
+  private void copyToTheDraft(List<Attachment> attachments) {
+    processesAttachmentService.copyAttachmentsToEntity(attachments,
+                                                       REQUESTER_ID,
+                                                       WORKFLOW_ID,
+                                                       "workflow",
+                                                       DRAFT_ID,
+                                                       "workdraft",
+                                                       PROJECT_ID);
   }
 
   /**

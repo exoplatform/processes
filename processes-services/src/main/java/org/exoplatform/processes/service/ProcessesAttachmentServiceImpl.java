@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
@@ -23,6 +24,7 @@ import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -1143,10 +1145,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * into a request merges whoever creates the request: the link to the process
    * checked that its user may edit the process and could read the document
    * (D-42), links stored before these checks being trusted alike
-   * ({@link ArrivalOrigin#linked}). A copy keeps the access lists it
-   * was copied with: its source's own list when the source holds one, its
-   * folder's when it holds none. It runs once the copy has committed, through
-   * system sessions of its own. When the arrival fails on any node, or whether
+   * ({@link ArrivalOrigin#linked}). A copy made inside the drive takes its
+   * folder's access instead ({@link #takeFolderAccess}). Any other copy keeps
+   * the access lists it was copied with: its source's own list when the
+   * source holds one, its folder's when it holds none. It runs once the copy
+   * has committed, through system sessions of its own. When the arrival fails on any node, or whether
    * the copy arrives in a space cannot be read, the copy is deleted by its id;
    * a copy whose deletion fails is recorded for the retry, with the acting
    * user and the source's path, keeping what the arrival left, or the lists
@@ -1171,12 +1174,15 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                      boolean linkedByEditor) {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     String drive = guard.getDriveRootOf(copyPath);
-    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+    if (drive == null) {
       return true;
     }
     DocumentArrival arrival = getDocumentArrival();
     ArrivalOrigin origin = linkedByEditor ? ArrivalOrigin.linked(actingIdentity, workspace, sourcePath)
                                           : ArrivalOrigin.of(actingIdentity, workspace, sourcePath);
+    if (sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return takeFolderAccess(workspace, sourcePath, copyPath, drive, actingIdentity, origin);
+    }
     String copyId = null;
     String folderId = null;
     Space space;
@@ -1223,6 +1229,78 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                    + outcome.getRemovals() + " creator entry removals",
                "what its arrival left");
     return false;
+  }
+
+  /**
+   * Gives a copy made inside a space's drive the access of the folder it lies
+   * in, in place of the list its source holds: the folder's entries are
+   * written on it and saved, then its own list is removed, in that order,
+   * since removing the mixin alone leaves the list in effect. A copy that
+   * holds no list of its own already reads its folder's. As for an arrival,
+   * the folder's access goes only to a copy whose source the acting user
+   * could read, the platform administrators' entry not counted, or whose read
+   * was checked when it was linked to the process
+   * ({@link ArrivalOrigin#linked}): any other copy keeps its source's list.
+   * The source is never written. When a step fails, the copy is deleted as
+   * after a failed arrival; a copy whose id cannot be read is left as it is,
+   * logged.
+   *
+   * @param drive the root of the drive both the source and the copy lie in
+   * @param origin the acting user and the source's path
+   * @return true when the copy is kept as the attachment
+   */
+  private boolean takeFolderAccess(String workspace,
+                                   String sourcePath,
+                                   String copyPath,
+                                   String drive,
+                                   Identity actingIdentity,
+                                   ArrivalOrigin origin) {
+    String copyId = null;
+    String folderId = null;
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      ExtendedNode copy = (ExtendedNode) systemSession.getItem(copyPath);
+      copyId = copy.getIdentifier();
+      ExtendedNode folder = (ExtendedNode) copy.getParent();
+      folderId = folder.getIdentifier();
+      if (!copy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+        return true;
+      }
+      if (!origin.readChecked()
+          && !getDocumentArrival().readsWithoutAdministrators((Node) systemSession.getItem(sourcePath), actingIdentity)) {
+        LOG.info("Copy {} keeps its source's access list: {} can't read {}", copyId, actingIdentity.getUserId(), sourcePath);
+        return true;
+      }
+      if (!copy.isCheckedOut()) {
+        copy.checkout();
+      }
+      Map<String, String[]> folderPermissions = new HashMap<>();
+      for (AccessControlEntry entry : folder.getACL().getPermissionEntries()) {
+        folderPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
+      }
+      copy.setPermissions(folderPermissions);
+      systemSession.save();
+      copy.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      systemSession.save();
+      return true;
+    } catch (Exception e) {
+      if (copyId == null) {
+        LOG.error("Copy at {} not identified: it keeps the access list it was copied with", copyPath, e);
+      } else {
+        LOG.error("Copy {} at {} could not take its folder's access", copyId, copyPath, e);
+        deleteCopy(workspace,
+                   copyId,
+                   drive,
+                   folderId,
+                   origin,
+                   "it could not take its folder's access",
+                   "the access list it was copied with, or its folder's entries");
+      }
+      return false;
+    } finally {
+      systemProvider.close();
+    }
   }
 
   /**
