@@ -1177,12 +1177,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     if (drive == null) {
       return true;
     }
+    if (sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return takeFolderAccess(workspace, copyPath, drive);
+    }
     DocumentArrival arrival = getDocumentArrival();
     ArrivalOrigin origin = linkedByEditor ? ArrivalOrigin.linked(actingIdentity, workspace, sourcePath)
                                           : ArrivalOrigin.of(actingIdentity, workspace, sourcePath);
-    if (sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
-      return takeFolderAccess(workspace, sourcePath, copyPath, drive, actingIdentity, origin);
-    }
     String copyId = null;
     String folderId = null;
     Space space;
@@ -1233,69 +1233,39 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   /**
    * Gives a copy made inside a space's drive the access of the folder it lies
-   * in, in place of the list its source holds: the folder's entries are
-   * written on it and saved, then its own list is removed, in that order,
-   * since removing the mixin alone leaves the list in effect. A copy that
-   * holds no list of its own already reads its folder's. As for an arrival,
-   * the folder's access goes only to a copy whose source the acting user
-   * could read, the platform administrators' entry not counted, or whose read
-   * was checked when it was linked to the process
-   * ({@link ArrivalOrigin#linked}): any other copy keeps its source's list.
-   * The source is never written. When a step fails, the copy is deleted as
-   * after a failed arrival; a copy whose id cannot be read is left as it is,
-   * logged.
+   * in, in place of the lists its source and the nodes below it hold: neither
+   * the copy nor a node below it keeps a list of its own. Whoever the copy is
+   * made for, no read is checked here: a process's own document was checked
+   * when it was linked to the process, and any other one when it was selected
+   * ({@link #selectAttachments}). The source is never written. When a step
+   * fails, the copy is deleted; one whose deletion fails too is not recorded,
+   * since the retry of an arrival would keep its source's list, and is left
+   * unlinked, logged; one whose id cannot be read is left as it is, logged.
    *
    * @param drive the root of the drive both the source and the copy lie in
-   * @param origin the acting user and the source's path
    * @return true when the copy is kept as the attachment
    */
-  private boolean takeFolderAccess(String workspace,
-                                   String sourcePath,
-                                   String copyPath,
-                                   String drive,
-                                   Identity actingIdentity,
-                                   ArrivalOrigin origin) {
+  private boolean takeFolderAccess(String workspace, String copyPath, String drive) {
     String copyId = null;
-    String folderId = null;
     SessionProvider systemProvider = createSystemProvider();
     try {
       Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
       ExtendedNode copy = (ExtendedNode) systemSession.getItem(copyPath);
       copyId = copy.getIdentifier();
-      ExtendedNode folder = (ExtendedNode) copy.getParent();
-      folderId = folder.getIdentifier();
-      if (!copy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
-        return true;
-      }
-      if (!origin.readChecked()
-          && !getDocumentArrival().readsWithoutAdministrators((Node) systemSession.getItem(sourcePath), actingIdentity)) {
-        LOG.info("Copy {} keeps its source's access list: {} can't read {}", copyId, actingIdentity.getUserId(), sourcePath);
-        return true;
-      }
-      if (!copy.isCheckedOut()) {
-        copy.checkout();
-      }
-      Map<String, String[]> folderPermissions = new HashMap<>();
-      for (AccessControlEntry entry : folder.getACL().getPermissionEntries()) {
-        folderPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
-      }
-      copy.setPermissions(folderPermissions);
-      systemSession.save();
-      copy.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
-      systemSession.save();
+      removeOwnAccess(systemSession, copy, copy);
       return true;
     } catch (Exception e) {
       if (copyId == null) {
-        LOG.error("Copy at {} not identified: it keeps the access list it was copied with", copyPath, e);
+        LOG.error("Copy at {} not identified: it keeps the access lists it was copied with", copyPath, e);
       } else {
         LOG.error("Copy {} at {} could not take its folder's access", copyId, copyPath, e);
         deleteCopy(workspace,
                    copyId,
                    drive,
-                   folderId,
-                   origin,
+                   null,
+                   null,
                    "it could not take its folder's access",
-                   "the access list it was copied with, or its folder's entries");
+                   "the access lists it was copied with, or its folder's entries, and is to be deleted by hand");
       }
       return false;
     } finally {
@@ -1304,11 +1274,40 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   /**
+   * Makes a node, then each node below it, read its parent's access list: the
+   * parent's entries are written on the node and saved before its own list is
+   * removed, since removing the mixin alone leaves the list in effect.
+   *
+   * @param copy the copied document, checked out before the first write when
+   *          it is kept checked in
+   */
+  private void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
+    if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      if (!copy.isCheckedOut()) {
+        copy.checkout();
+      }
+      Map<String, String[]> parentPermissions = new HashMap<>();
+      for (AccessControlEntry entry : ((ExtendedNode) node.getParent()).getACL().getPermissionEntries()) {
+        parentPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
+      }
+      node.setPermissions(parentPermissions);
+      session.save();
+      node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      session.save();
+    }
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      removeOwnAccess(session, (ExtendedNode) children.nextNode(), copy);
+    }
+  }
+
+  /**
    * Deletes a copy by its id through a system session of its own; a copy
-   * whose deletion fails is recorded for the retry, with its origin.
+   * whose deletion fails is recorded for the retry, with its origin, when it
+   * has one.
    *
    * @param origin the acting user and the source's path, which the retry
-   *          decides from again
+   *          decides from again; null when no retry of an arrival applies
    * @param reason why the copy is deleted, for the log
    * @param kept the access lists the copy keeps when its deletion fails, for
    *          the log
@@ -1328,7 +1327,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       LOG.error("Copy {} deleted, the attachment staying its source document: {}", copyId, reason);
     } catch (Exception e) {
       LOG.error("Copy {} could not be deleted ({}): it keeps {}", copyId, reason, kept, e);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
+      if (origin != null) {
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, workspace, drive, folderId, null, origin));
+      }
     } finally {
       systemProvider.close();
     }

@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +36,7 @@ import java.util.stream.Collectors;
 import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
+import javax.jcr.NodeIterator;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -1758,8 +1760,7 @@ public class ProcessesAttachmentServiceImplTest {
    * saved, before the platform's session reads the copy and before its link,
    * and the process's own document is not written. Mutation: return before
    * that for a source in the drive, drop the entries' write or either save,
-   * swap the two steps, or read the source as the requester, and this test
-   * fails.
+   * or swap the two steps, and this test fails.
    */
   @Test
   public void aProcessDocumentCopiedInItsDriveTakesTheRequestFoldersAccess() throws Exception {
@@ -1784,7 +1785,6 @@ public class ProcessesAttachmentServiceImplTest {
     verify(copy.source, never()).setPermissions(any());
     verify(copy.source, never()).removeMixin(any());
     verify(documentArrival, never()).arrive(nullable(String.class), nullable(String.class), nullable(Space.class), nullable(ArrivalOrigin.class));
-    verify(documentArrival, never()).readsWithoutAdministrators(any(), any());
     verify(arrivalSessionProvider).close();
   }
 
@@ -1807,25 +1807,47 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A document picked in the drive, no process's own, takes the request
-   * folder's access only when the user it is copied for can read it, the
-   * platform administrators' entry not counted: a copy of one they can't read
-   * keeps its source's list, which the folder's would open to them and to the
-   * space. Mutation: drop that read, or read the copy in place of the source,
-   * and this test fails.
+   * Every copy made in the drive takes its folder's access, whoever it is made
+   * for: a process's document the draft still holds, which its requester can't
+   * read, gives them the request's copy. Mutation: ask that the requester
+   * reads the source, and this test fails.
    */
   @Test
-  public void aPickCopiedInItsDriveTakesTheFoldersAccessOnlyWhenItsUserReadsIt() throws Exception {
+  public void aCopyInItsDriveIsGivenToARequesterWhoCantReadItsSource() throws Exception {
     CopyFixture copy = copyInTheDrive("task", TASK_ID);
-
-    assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
-    verify(copy.arrivalCopy, never()).setPermissions(any());
-    verify(copy.arrivalCopy, never()).removeMixin(any());
-
-    when(documentArrival.readsWithoutAdministrators(copy.source, requesterAclIdentity)).thenReturn(true);
+    when(requesterSession.getNodeByIdentifier("form")).thenThrow(new AccessDeniedException("no read"));
 
     assertEquals(Collections.singletonList(COPY_ID), ids(copyToTheRequest("form")));
     verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    verify(attachmentService).linkAttachmentToEntity(REQUESTER_ID, TASK_ID, "task", COPY_ID);
+  }
+
+  /**
+   * A node below the copy that holds a list of its own takes its parent's
+   * access too, after the copy, and also when the copy holds no list itself.
+   * Mutation: handle the copy alone, or return for a copy with no list, and
+   * this test fails.
+   */
+  @Test
+  public void aNodeBelowACopyInItsDriveKeepsNoListOfItsOwn() throws Exception {
+    CopyFixture copy = copyInTheDrive("workdraft", DRAFT_ID);
+    ExtendedNode content = contentWithItsOwnList(copy);
+
+    copyToTheDraft(attachments("form"));
+
+    InOrder order = inOrder(copy.arrivalCopy, content);
+    order.verify(copy.arrivalCopy).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    order.verify(content).setPermissions(any());
+    order.verify(content).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+
+    copy = copyInTheDrive("workdraft", DRAFT_ID);
+    when(copy.arrivalCopy.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(false);
+    content = contentWithItsOwnList(copy);
+
+    copyToTheDraft(attachments("form"));
+
+    verify(copy.arrivalCopy, never()).removeMixin(any());
+    verify(content).removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
   }
 
   /**
@@ -1847,9 +1869,9 @@ public class ProcessesAttachmentServiceImplTest {
   /**
    * A copy that can't take its folder's access, at either step, is deleted
    * and never linked, the attachment staying its source document; one whose
-   * deletion fails too is recorded for the retry, and one that can't be read
-   * is left, its id unknown. Mutation: keep the copy when a step fails, or
-   * drop the record, and this test fails.
+   * deletion fails too is left, not recorded, since the retry of an arrival
+   * keeps its source's list; one that can't be read is left, its id unknown.
+   * Mutation: keep the copy when a step fails and this test fails.
    */
   @Test
   public void aCopyThatCantTakeItsFoldersAccessIsDeletedAndNotLinked() throws Exception {
@@ -1865,14 +1887,7 @@ public class ProcessesAttachmentServiceImplTest {
     doThrow(new RepositoryException("locked")).when(copy.arrivalSession).save();
     copyToTheDraft(attachments("form"));
     verify(copy.arrivalCopy).remove();
-    verify(arrivalFailureRecorder).record(ArrivalFailureRecord.arrival(COPY_ID,
-                                                                       WORKSPACE,
-                                                                       SPACE_DRIVE,
-                                                                       TASK_FOLDER_ID,
-                                                                       null,
-                                                                       ArrivalOrigin.linked(requesterAclIdentity,
-                                                                                            WORKSPACE,
-                                                                                            copy.sourcePath)));
+    verify(arrivalFailureRecorder, never()).record(any());
 
     copy = copyInTheDrive("workdraft", DRAFT_ID);
     when(copy.arrivalSession.getItem(copy.copyPath)).thenThrow(new RepositoryException("read"));
@@ -2692,7 +2707,6 @@ public class ProcessesAttachmentServiceImplTest {
     when(arrivalSessionProvider.getSession(eq(WORKSPACE), any())).thenReturn(copy.arrivalSession);
     copy.arrivalCopy = mock(ExtendedNode.class);
     when(copy.arrivalCopy.isCheckedOut()).thenReturn(true);
-    when(copy.arrivalSession.getItem(sourcePath)).thenReturn(source);
     copy.arrivalFolder = mock(ExtendedNode.class);
     when(copy.arrivalCopy.getIdentifier()).thenReturn(COPY_ID);
     when(copy.arrivalCopy.getParent()).thenReturn(copy.arrivalFolder);
@@ -2720,7 +2734,29 @@ public class ProcessesAttachmentServiceImplTest {
     folderList.addPermissions("requester", PermissionType.ALL);
     folderList.addPermissions("*:" + SPACE_GROUP, new String[] { PermissionType.READ });
     when(copy.arrivalFolder.getACL()).thenReturn(folderList);
+    children(copy.arrivalCopy);
     return copy;
+  }
+
+  private ExtendedNode contentWithItsOwnList(CopyFixture copy) throws Exception {
+    ExtendedNode content = mock(ExtendedNode.class);
+    when(content.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
+    when(content.getParent()).thenReturn(copy.arrivalCopy);
+    AccessControlList folderList = copy.arrivalFolder.getACL();
+    when(copy.arrivalCopy.getACL()).thenReturn(folderList);
+    children(content);
+    children(copy.arrivalCopy, content);
+    return content;
+  }
+
+  private void children(ExtendedNode node, ExtendedNode... children) throws Exception {
+    Iterator<ExtendedNode> iterator = Arrays.asList(children).iterator();
+    NodeIterator nodes = mock(NodeIterator.class);
+    when(nodes.hasNext()).thenAnswer(invocation -> iterator.hasNext());
+    if (children.length > 0) {
+      when(nodes.nextNode()).thenAnswer(invocation -> iterator.next());
+    }
+    when(node.getNodes()).thenReturn(nodes);
   }
 
   private void copyToTheDraft(List<Attachment> attachments) {
