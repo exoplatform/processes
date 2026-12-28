@@ -1236,7 +1236,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * in, in place of the lists its source and the nodes below it hold: neither
    * the copy nor a node below it keeps a list of its own. Whoever the copy is
    * made for, no read is checked here: a process's own document was checked
-   * when it was linked to the process, and any other one when it was selected
+   * when it was linked to the process, links stored before that check being
+   * trusted alike, and any other one when it was selected
    * ({@link #selectAttachments}). The source is never written. When a step
    * fails, the copy is deleted; one whose deletion fails too is not recorded,
    * since the retry of an arrival would keep its source's list, and is left
