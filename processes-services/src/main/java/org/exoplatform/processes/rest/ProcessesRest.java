@@ -87,6 +87,8 @@ public class ProcessesRest implements ResourceContainer {
   /** The action a refusal to attach a document to a process is logged with */
   private static final String              ATTACH_TO_PROCESS_ACTION   = "attachToProcess";
 
+  private static final String ATTACHMENT_NOT_ADDED = "processes.work.attachment.notAdded";
+
   static {
     ILLUSTRATION_CACHE_CONTROL.setMaxAge(CACHE_DURATION_SECONDS);
     // The illustration is served only to the users who see the process
@@ -1008,20 +1010,27 @@ public class ProcessesRest implements ResourceContainer {
   /**
    * Logs each attachment a draft or a request left out under "Keep documents
    * inside the space" as a refused action of the current user, and answers
-   * with the message code of the label the client shows.
+   * with the message code of the label the client shows: that setting's when
+   * it left one out, else the one of the requester's files an error kept from
+   * their request, which is no refused action.
    */
   private void reportSkippedAttachments(Work work, WorkEntity workEntity) {
     if (work == null || workEntity == null || work.getSkippedAttachments() == null || work.getSkippedAttachments().isEmpty()) {
       return;
     }
     String currentUser = RestUtils.getCurrentUser();
+    String messageCode = ATTACHMENT_NOT_ADDED;
     for (SkippedAttachment skippedAttachment : work.getSkippedAttachments()) {
+      if (skippedAttachment.isFailed()) {
+        continue;
+      }
+      messageCode = DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT;
       SpaceSecurityAudit.actionRefused(skippedAttachment.getSpaceId(),
                                        skippedAttachment.getDocumentId(),
                                        ATTACH_TO_PROCESS_ACTION,
                                        currentUser,
                                        REST_CHANNEL);
     }
-    workEntity.setAttachmentRefusalCode(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT);
+    workEntity.setAttachmentRefusalCode(messageCode);
   }
 }

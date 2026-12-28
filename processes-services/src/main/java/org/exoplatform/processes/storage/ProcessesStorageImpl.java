@@ -38,6 +38,7 @@ import org.exoplatform.processes.entity.WorkEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.SkippedAttachment;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -419,18 +420,28 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     if (work.getId() == 0) {
       TaskDto taskDto = createWorkTask(work, identity);
       ProjectDto projectDto = taskDto.getStatus().getProject();
+      List<SkippedAttachment> skippedAttachments = null;
       if (work.getDraftId() != null) {
-        processesAttachmentService.moveAttachmentsToEntity(work.getAttachments(),
-                                                           userId,
-                                                           work.getDraftId(),
-                                                           WORK_DRAFT_ENTITY_TYPE,
-                                                           taskDto.getId(),
-                                                           TASK_ENTITY_TYPE,
-                                                           projectDto.getId());
+        if (work.isOfOutsideRequester()) {
+          skippedAttachments = processesAttachmentService.moveOutsideRequesterAttachments(work.getAttachments(),
+                                                                                          userId,
+                                                                                          work.getDraftId(),
+                                                                                          taskDto.getId(),
+                                                                                          projectDto.getId());
+        } else {
+          processesAttachmentService.moveAttachmentsToEntity(work.getAttachments(),
+                                                             userId,
+                                                             work.getDraftId(),
+                                                             WORK_DRAFT_ENTITY_TYPE,
+                                                             taskDto.getId(),
+                                                             TASK_ENTITY_TYPE,
+                                                             projectDto.getId());
+        }
         deleteWorkDraftById(work.getDraftId());
       }
       Work newWork = EntityMapper.taskToWork(taskDto);
       newWork.setCreatorId(userId);
+      newWork.setSkippedAttachments(skippedAttachments);
       ProcessesUtils.broadcast(listenerService, "exo.process.request.created", newWork, projectDto);
       return newWork;
     } else {

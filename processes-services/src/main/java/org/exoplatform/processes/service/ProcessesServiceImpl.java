@@ -243,6 +243,9 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                                                  workFlow.getProjectId(),
                                                                                                  work.getAttachments());
       List<SkippedAttachment> skippedAttachments = new ArrayList<>();
+      // Asked before the documents are decided: a setting turned on in between leaves the request the plain link, which
+      // refuses, never a document of the process taken as the requester's own
+      work.setOfOutsideRequester(processesAttachmentService.isOutsideRequester(userId, workFlow.getProjectId()));
       work.setAttachments(processesAttachmentService.checkRequestAttachments(userId,
                                                                              work.getDraftId(),
                                                                              workFlow.getId(),
@@ -252,6 +255,9 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                              skippedAttachments));
       Work request = processesStorage.saveWork(work, userId);
       if (request != null) {
+        if (request.getSkippedAttachments() != null) {
+          skippedAttachments.addAll(request.getSkippedAttachments());
+        }
         request.setSkippedAttachments(skippedAttachments);
       }
       return request;

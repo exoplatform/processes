@@ -72,6 +72,13 @@ public class Work {
   private List<SkippedAttachment> skippedAttachments;
 
   /**
+   * Whether the request being created takes only its requester's own files,
+   * who is no member of its process's space, which keeps its documents inside;
+   * set by the server only
+   */
+  private boolean ofOutsideRequester;
+
+  /**
    * constructor for Work task object
    *
    * @param id Work id

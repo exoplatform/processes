@@ -25,7 +25,8 @@ import lombok.NoArgsConstructor;
  * inside the space": its requester is not a member of the process's space,
  * which keeps its documents inside, and takes from it none of the process's
  * documents, whatever space or drive they come from, nor any other document it
- * keeps inside.
+ * keeps inside. Or one of the requester's own files that an error, not that
+ * setting, kept from their request.
  */
 @Data
 @AllArgsConstructor
@@ -40,4 +41,12 @@ public class SkippedAttachment {
 
   /** The id of the document decided, a shortcut's target's */
   private String documentId;
+
+  /** Whether an error left the attachment out, not the space's setting */
+  private boolean failed;
+
+  /** An attachment the space's setting left out */
+  public SkippedAttachment(String attachmentId, long spaceId, String documentId) {
+    this(attachmentId, spaceId, documentId, false);
+  }
 }

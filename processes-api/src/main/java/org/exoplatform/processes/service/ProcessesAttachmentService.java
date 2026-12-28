@@ -60,6 +60,42 @@ public interface ProcessesAttachmentService {
                                  Long projectId);
 
     /**
+     * Tells whether a user requests from outside a process's space that keeps
+     * its documents inside. Asked before the request's documents are decided
+     * ({@link #checkRequestAttachments}), which leaves out every document of
+     * the process for such a requester: what is left is their own.
+     *
+     * @param userId the requester's identity id, who must be the current user
+     * @param projectId the process's project id
+     * @return true when the process's space keeps its documents inside now and
+     *         the requester is not a member of it
+     * @throws IllegalAccessException when the requester isn't the current user
+     */
+    boolean isOutsideRequester(long userId, long projectId) throws IllegalAccessException;
+
+    /**
+     * Moves or copies the own files of a requester outside a space that keeps
+     * its documents inside ({@link #isOutsideRequester}) from their draft into
+     * their request, and links them. The request's folder doesn't name the
+     * requester: each file takes its folder's access, with the requester's
+     * read added on the file itself, and is linked as brought by the request's
+     * creator.
+     *
+     * @param attachments the attachments {@link #checkRequestAttachments} left
+     * @param userId the requester's identity id
+     * @param draftId the request draft's id
+     * @param taskId the id of the request's task
+     * @param projectId the process's project id
+     * @return the attachments that could not be placed or linked, which the
+     *         requester is told about
+     */
+    List<SkippedAttachment> moveOutsideRequesterAttachments(List<Attachment> attachments,
+                                                            long userId,
+                                                            long draftId,
+                                                            long taskId,
+                                                            long projectId);
+
+    /**
      * Copy attachments from source entity to a dest entity
      *
      * @param userId user identity id

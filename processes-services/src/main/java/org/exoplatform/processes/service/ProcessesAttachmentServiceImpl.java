@@ -100,6 +100,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   private static final String          WORK_DRAFT_ENTITY_TYPE = "workdraft";
 
+  private static final String          TASK_ENTITY_TYPE     = "task";
+
   private static final String          GROUP_ID_PARAMETER   = "${groupId}";
 
   private static final String          NOT_A_DOCUMENT       = "attachment_is_not_a_document";
@@ -185,11 +187,6 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   }
 
-  /**
-   * @param copyOrigins when not null, the map each copy's attachment id is put
-   *          in with the id of the space its source lies in, 0 for none; a
-   *          source whose space can't be read is not copied
-   */
   private void moveOrCopyAttachmentsJcrNodes(List<Attachment> attachments,
                                              Long sourceEntityId,
                                              String sourceEntityType,
@@ -198,13 +195,45 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                              boolean copy,
                                              Long projectId,
                                              Map<String, Long> copyOrigins) {
+    moveOrCopyAttachmentsJcrNodes(attachments,
+                                  sourceEntityId,
+                                  sourceEntityType,
+                                  destEntityId,
+                                  destEntityType,
+                                  copy,
+                                  projectId,
+                                  copyOrigins,
+                                  false);
+  }
+
+  /**
+   * @param copyOrigins when not null, the map each copy's attachment id is put
+   *          in with the id of the space its source lies in, 0 for none; a
+   *          source whose space can't be read is not copied
+   * @param outsideRequester whether the attachments are the own files of a
+   *          requester outside a space that keeps its documents inside: the
+   *          destination folder doesn't name them, each file does, with READ
+   * @return the attachments moved or copied, as they are once placed
+   */
+  private List<Attachment> moveOrCopyAttachmentsJcrNodes(List<Attachment> attachments,
+                                                         Long sourceEntityId,
+                                                         String sourceEntityType,
+                                                         Long destEntityId,
+                                                         String destEntityType,
+                                                         boolean copy,
+                                                         Long projectId,
+                                                         Map<String, Long> copyOrigins,
+                                                         boolean outsideRequester) {
     Map<String, String[]> permissions = new HashMap<>();
     Map<Integer, Attachment> updatedAttachments = new HashMap<>();
+    Set<Integer> placed = new TreeSet<>();
     Identity actingIdentity = ConversationState.getCurrent().getIdentity();
     String currentUser = actingIdentity.getUserId();
     permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
     permissions.put(GROUP_PROCESSES, PermissionType.ALL);
-    permissions.put(currentUser, PermissionType.ALL);
+    if (!outsideRequester) {
+      permissions.put(currentUser, PermissionType.ALL);
+    }
     ProjectDto projectDto;
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
@@ -221,14 +250,14 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       }
     } catch (EntityNotFoundException e) {
       LOG.error("Task project not found", e);
-      return;
+      return Collections.emptyList();
     }
     Session jcrSession;
     try {
       jcrSession = Utils.getSystemSession(this.sessionProviderService, this.repositoryService);
     } catch (RepositoryException e) {
       LOG.error("Error while getting jcr session", e);
-      return;
+      return Collections.emptyList();
     }
     final Session session = jcrSession;
     final ProjectDto project = projectDto;
@@ -288,11 +317,18 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
         if (!copy && !attachment.isEXoDrive()) {
           Node sourceEntityIdNode = attachmentNode.getParent();
           session.save();
-          Workspace workspace = session.getWorkspace();
-          workspace.move(attachmentNode.getPath(), destPath);
+          if (outsideRequester) {
+            moveWithoutOwnAccess(session, (ExtendedNode) attachmentNode, destPath);
+          } else {
+            session.getWorkspace().move(attachmentNode.getPath(), destPath);
+          }
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           copyNode.save();
+          if (outsideRequester) {
+            giveRead(session, (ExtendedNode) copyNode, currentUser);
+          }
+          placed.add(index);
           if (sourceEntityFolder.get() == null
               && isSourceEntityFolder(sourceEntityIdNode, rootNode, sourceEntityType, sourceEntityId)) {
             sourceEntityFolder.set(sourceEntityIdNode);
@@ -313,14 +349,22 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           processDocument(copyNode, currentUser);
           String copyId = ((ExtendedNode) copyNode).getIdentifier();
+          // Before the copy is read for the requester, whom its folder doesn't name
+          if (outsideRequester && !giveReadOnlyOrDeleteCopy(session, (ExtendedNode) copyNode, currentUser)) {
+            return;
+          }
           Attachment copyAttachment = attachmentService.getAttachmentById(copyId);
           updatedAttachments.put(index, copyAttachment);
+          placed.add(index);
           if (copyOrigins != null) {
             copyOrigins.put(copyId, originSpaceId);
           }
         }
       } catch (Exception e) {
         LOG.error("Error while moving or copying attachments", e);
+        if (outsideRequester) {
+          discardChanges(session);
+        }
       }
     });
     removeEmptySourceEntityFolder(sourceEntityFolder.get());
@@ -328,6 +372,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       session.logout();
     }
     updatedAttachments.forEach(attachments::set);
+    return placed.stream().map(attachments::get).toList();
   }
 
   @Override
@@ -378,6 +423,61 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     } else {
       createWorkflowTaskFolder(userId, projectId, destEntityType, destEntityId);
     }
+  }
+
+  @Override
+  public boolean isOutsideRequester(long userId, long projectId) throws IllegalAccessException {
+    Space space = getProcessSpace(projectId, null);
+    return space != null && getDocumentSpaceGuard().isDocumentsKeptInside(space)
+        && !spaceService.isMember(space, getActingAclIdentity(userId).getUserId());
+  }
+
+  @Override
+  public List<SkippedAttachment> moveOutsideRequesterAttachments(List<Attachment> attachments,
+                                                                 long userId,
+                                                                 long draftId,
+                                                                 long taskId,
+                                                                 long projectId) {
+    if (attachments == null || attachments.isEmpty()) {
+      createWorkflowTaskFolder(userId, projectId, TASK_ENTITY_TYPE, taskId, true);
+      return Collections.emptyList();
+    }
+    // Before the files move: the requester, who then only reads them, could no longer detach them from the draft
+    try {
+      attachmentService.deleteAllEntityAttachments(userId, draftId, WORK_DRAFT_ENTITY_TYPE);
+    } catch (Exception e) {
+      LOG.error("Error while removing the attachments of the request draft {}", draftId, e);
+    }
+    List<Attachment> requestAttachments = new ArrayList<>(attachments);
+    List<Attachment> placed = moveOrCopyAttachmentsJcrNodes(requestAttachments,
+                                                            draftId,
+                                                            WORK_DRAFT_ENTITY_TYPE,
+                                                            taskId,
+                                                            TASK_ENTITY_TYPE,
+                                                            false,
+                                                            projectId,
+                                                            null,
+                                                            true);
+    Space space = getProcessSpace(projectId, null);
+    List<SkippedAttachment> notLinked = new ArrayList<>();
+    for (Attachment attachment : requestAttachments) {
+      String attachmentId = attachment.getId();
+      long spaceId = space == null ? 0 : space.getSpaceId();
+      if (!placed.contains(attachment)) {
+        notLinked.add(new SkippedAttachment(attachmentId, spaceId, attachmentId, true));
+        continue;
+      }
+      try {
+        attachmentService.linkCreatorAttachmentToEntity(userId, taskId, TASK_ENTITY_TYPE, attachmentId);
+      } catch (ActivityAttachmentRefusedException e) {
+        LOG.warn("The requester's own file {} is refused on their request {}", attachmentId, taskId, e);
+        notLinked.add(new SkippedAttachment(attachmentId, spaceId, attachmentId));
+      } catch (Exception e) {
+        LOG.error("The requester's own file {} isn't linked to their request {}", attachmentId, taskId, e);
+        notLinked.add(new SkippedAttachment(attachmentId, spaceId, attachmentId, true));
+      }
+    }
+    return notLinked;
   }
 
   /**
@@ -1282,16 +1382,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * @param copy the copied document, checked out before the first write when
    *          it is kept checked in
    */
-  private void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
+  void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
     if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
       if (!copy.isCheckedOut()) {
         copy.checkout();
       }
-      Map<String, String[]> parentPermissions = new HashMap<>();
-      for (AccessControlEntry entry : ((ExtendedNode) node.getParent()).getACL().getPermissionEntries()) {
-        parentPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
-      }
-      node.setPermissions(parentPermissions);
+      node.setPermissions(getPermissions((ExtendedNode) node.getParent()));
       session.save();
       node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
       session.save();
@@ -1300,6 +1396,109 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     while (children.hasNext()) {
       removeOwnAccess(session, (ExtendedNode) children.nextNode(), copy);
     }
+  }
+
+  /**
+   * Moves a file that drops its own access list, and the ones below it, before
+   * the move: whatever fails once it is moved, nobody they name reads it at its
+   * destination. When a step fails and the file is still in its folder, it gets
+   * them back.
+   */
+  private void moveWithoutOwnAccess(Session session, ExtendedNode file, String destPath) throws RepositoryException {
+    Map<String, Map<String, String[]>> ownLists = new LinkedHashMap<>();
+    readOwnAccess(file, ownLists);
+    String path = file.getPath();
+    try {
+      removeOwnAccess(session, file, file);
+      session.getWorkspace().move(path, destPath);
+    } catch (Exception e) {
+      discardChanges(session);
+      restoreOwnAccess(session, file.getIdentifier(), path, ownLists);
+      throw e;
+    }
+  }
+
+  /** Reads the access list of a node and of each one below it that has its own, by node id, a parent first */
+  private void readOwnAccess(ExtendedNode node, Map<String, Map<String, String[]>> ownLists) throws RepositoryException {
+    if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      ownLists.put(node.getIdentifier(), getPermissions(node));
+    }
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      readOwnAccess((ExtendedNode) children.nextNode(), ownLists);
+    }
+  }
+
+  private void restoreOwnAccess(Session session,
+                                String fileId,
+                                String path,
+                                Map<String, Map<String, String[]>> ownLists) {
+    try {
+      if (!path.equals(((ExtendedSession) session).getNodeByIdentifier(fileId).getPath())) {
+        // The error came once the move was done, from a listener of it
+        return;
+      }
+      for (Map.Entry<String, Map<String, String[]>> ownList : ownLists.entrySet()) {
+        ExtendedNode node = (ExtendedNode) ((ExtendedSession) session).getNodeByIdentifier(ownList.getKey());
+        if (!node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+          node.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+        }
+        node.setPermissions(ownList.getValue());
+      }
+      session.save();
+    } catch (Exception e) {
+      LOG.error("File {}, which could not be moved, could not get its own access lists back: they are to be checked by hand",
+                fileId,
+                e);
+      discardChanges(session);
+    }
+  }
+
+  private static Map<String, String[]> getPermissions(ExtendedNode node) throws RepositoryException {
+    Map<String, String[]> permissions = new HashMap<>();
+    for (AccessControlEntry entry : node.getACL().getPermissionEntries()) {
+      permissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
+    }
+    return permissions;
+  }
+
+  /**
+   * Gives a copy its folder's access and one user the read of it: no entry the
+   * copy or a node below it held is kept, so that nobody else its former drive
+   * let in reads it in the space. When a step fails, the copy is deleted.
+   *
+   * @return false when the copy was not given that access
+   */
+  private boolean giveReadOnlyOrDeleteCopy(Session session, ExtendedNode copy, String username) throws RepositoryException {
+    String copyId = copy.getIdentifier();
+    String copyPath = copy.getPath();
+    try {
+      removeOwnAccess(session, copy, copy);
+      giveRead(session, copy, username);
+      return true;
+    } catch (Exception e) {
+      LOG.error("Copy {} at {} could not take its folder's access and its requester's read", copyId, copyPath, e);
+      discardChanges(session);
+      deleteCopy(session.getWorkspace().getName(),
+                 copyId,
+                 getDocumentSpaceGuard().getDriveRootOf(copyPath),
+                 null,
+                 null,
+                 "it could not take its folder's access and its requester's read",
+                 "the access lists it was copied with, or its folder's entries, and is to be deleted by hand");
+      return false;
+    }
+  }
+
+  /** Adds one user's read to a file that has its folder's access */
+  void giveRead(Session session, ExtendedNode file, String username) throws RepositoryException {
+    if (!file.isCheckedOut()) {
+      file.checkout();
+    }
+    // The mixin gives the file its folder's entries as a list of its own
+    file.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    file.setPermission(username, new String[] { PermissionType.READ });
+    session.save();
   }
 
   /**
@@ -1453,11 +1652,25 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   private void createWorkflowTaskFolder(long userId, long projectId, String entityType, long entityId) {
+    createWorkflowTaskFolder(userId, projectId, entityType, entityId, false);
+  }
+
+  /**
+   * @param outsideRequester whether the user requests from outside a space
+   *          that keeps its documents inside: the folder doesn't name them
+   */
+  private void createWorkflowTaskFolder(long userId,
+                                        long projectId,
+                                        String entityType,
+                                        long entityId,
+                                        boolean outsideRequester) {
     org.exoplatform.social.core.identity.model.Identity userIdentity = identityManager.getIdentity(String.valueOf(userId));
     Map<String, String[]> permissions = new HashMap<>();
     permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
     permissions.put(GROUP_PROCESSES, PermissionType.ALL);
-    permissions.put(userIdentity.getRemoteId(), PermissionType.ALL);
+    if (!outsideRequester) {
+      permissions.put(userIdentity.getRemoteId(), PermissionType.ALL);
+    }
     ProjectDto projectDto;
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {

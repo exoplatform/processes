@@ -667,13 +667,23 @@ public class ProcessesRestTest {
       audit.verify(() -> SpaceSecurityAudit.actionRefused(3L, "kept", "attachToProcess", "john", "REST"), times(2));
       audit.verify(() -> SpaceSecurityAudit.actionRefused(3L, "original", "attachToProcess", "john", "REST"), times(2));
 
+      // a file an error kept from the request has its own label and is no refused action
+      SkippedAttachment failed = new SkippedAttachment("own", 3L, "own", true);
+      created.setSkippedAttachments(List.of(failed));
+      processesRest.createWork(workEntity);
+      assertEquals("processes.work.attachment.notAdded", requestEntity.getAttachmentRefusalCode());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(3L, "own", "attachToProcess", "john", "REST"), never());
+      created.setSkippedAttachments(List.of(new SkippedAttachment("copy", 3L, "kept"), failed));
+      processesRest.createWork(workEntity);
+      assertEquals(KEPT_INSIDE_COPY_MOVE_SHORTCUT, requestEntity.getAttachmentRefusalCode());
+
       created.setSkippedAttachments(new ArrayList<>());
       WorkEntity fullRequestEntity = new WorkEntity();
       ENTITY_BUILDER.when(() -> EntityBuilder.toWorkEntity(processesService, created, "workFlow")).thenReturn(fullRequestEntity);
       processesRest.createWork(workEntity);
       assertEquals(null, fullRequestEntity.getAttachmentRefusalCode());
       audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), anyString(), anyString(), anyString(), anyString()),
-                   times(4));
+                   times(5));
     }
   }
 
