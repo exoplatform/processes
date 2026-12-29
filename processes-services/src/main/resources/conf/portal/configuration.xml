@@ -161,6 +161,11 @@
             <type>org.exoplatform.processes.listener.RequestTaskProjectListener</type>
         </component-plugin>
         <component-plugin>
+            <name>exo.project.membersUpdated</name>
+            <set-method>addListener</set-method>
+            <type>org.exoplatform.processes.listener.ProjectMembersListener</type>
+        </component-plugin>
+        <component-plugin>
             <name>documents.recycleBin.restored</name>
             <set-method>addListener</set-method>
             <type>org.exoplatform.processes.listener.RestoredFolderListener</type>
@@ -174,6 +179,15 @@
             <name>exo.process.projectMoveStopped</name>
             <set-method>addListener</set-method>
             <type>org.exoplatform.processes.listener.ProjectMoveStoppedNotificationListener</type>
+        </component-plugin>
+    </external-component-plugins>
+
+    <external-component-plugins>
+        <target-component>org.exoplatform.social.core.space.spi.SpaceService</target-component>
+        <component-plugin>
+            <name>ProcessesSpaceMembershipListener</name>
+            <set-method>addSpaceListener</set-method>
+            <type>org.exoplatform.processes.listener.ProcessesSpaceMembershipListener</type>
         </component-plugin>
     </external-component-plugins>
 

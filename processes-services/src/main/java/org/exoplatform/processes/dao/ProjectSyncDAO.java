@@ -62,19 +62,6 @@ public class ProjectSyncDAO extends GenericDAOJPAImpl<ProjectSyncEntity, Long> {
   }
 
   /**
-   * Extends a claim, unless it was lost or has expired.
-   *
-   * @param id the work's id
-   * @param token the claimer's token
-   * @param now the current time, in epoch milliseconds
-   * @param until the new expiry, in epoch milliseconds
-   * @return true when the claim is extended
-   */
-  public boolean renew(long id, String token, long now, long until) {
-    return onRow("renew", id, token).setParameter("now", now).setParameter("until", until).executeUpdate() == 1;
-  }
-
-  /**
    * Gives a work back, to be taken again, without counting a failure.
    *
    * @param id the work's id
