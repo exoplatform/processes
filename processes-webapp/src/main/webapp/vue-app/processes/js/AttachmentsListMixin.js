@@ -17,13 +17,15 @@
 
 /**
  * The documents of an entity, a process, a draft or a request, read from the server and following what the
- * Documents drawers attach and detach. The list gives its `entityIdVal`, `entityTypeVal`, `preview` and
+ * Documents drawers attach and detach. It keeps the ids of the files uploaded or created since it was last reset,
+ * the only ones a request's submission may move from where they lie. The list gives its `entityIdVal`, `entityTypeVal`, `preview` and
  * `attachments`, and AttachmentSubscriptionsMixin.
  */
 export default {
   data: () => ({
     listRequest: 0,
     isLoading: false,
+    uploadedAttachmentIds: [],
   }),
   created() {
     this.initEntityAttachmentsList();
@@ -51,6 +53,7 @@ export default {
      * @returns {void}
      */
     onAttachmentAdded(event) {
+      this.recordOrigin(event.detail.attachment);
       this.attachments.push(event.detail.attachment);
       this.subscribeDocument(event.detail.attachment.id);
       this.$root.$emit('attachments-updated',this.attachments);
@@ -64,9 +67,24 @@ export default {
     onFormDocumentCreated(doc) {
       doc.acl.canEdit = true;
       doc.acl.canView = true;
+      this.uploadedAttachmentIds.push(doc.id);
       this.attachments.push(doc);
       this.subscribeDocument(doc.id);
       this.$root.$emit('attachments-updated', this.attachments);
+    },
+    /**
+     * Keeps the id of a file that was uploaded or created, and forgets the one of a file picked from a drive. An
+     * upload that met a file of its name, whose user chose what to do of it, may be a new version of that file,
+     * which was there before: it is not kept.
+     *
+     * @param {Object} attachment the attached document
+     * @returns {void}
+     */
+    recordOrigin(attachment) {
+      this.uploadedAttachmentIds = this.uploadedAttachmentIds.filter(id => id !== attachment.id);
+      if (['device', 'created'].includes(attachment.source) && attachment.waitAction !== false) {
+        this.uploadedAttachmentIds.push(attachment.id);
+      }
     },
     /**
      * Removes a detached document from the list.
@@ -88,6 +106,7 @@ export default {
       this.listRequest++;
       this.isLoading = false;
       this.attachments = [];
+      this.uploadedAttachmentIds = [];
       // The list stays mounted between the host's openings, which subscribe their own documents
       [...this.subscribedDocuments.keys()].forEach(docId => this.unsubscribeDocument(docId));
     },

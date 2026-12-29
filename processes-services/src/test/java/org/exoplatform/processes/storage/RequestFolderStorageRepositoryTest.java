@@ -19,8 +19,13 @@ package org.exoplatform.processes.storage;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -33,9 +38,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.jcr.Node;
+import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
 import org.junit.Before;
@@ -170,6 +177,71 @@ public class RequestFolderStorageRepositoryTest {
     String folder = requestFolder(projectFolder, taskId);
     assertEquals(folder, requestFolder(projectFolder, taskId));
     assertTrue(holds(REQUESTER, folder, PermissionType.REMOVE));
+  }
+
+  /**
+   * A database may refuse the second of two writers by a conflict between their
+   * transactions, not as a folder that exists already, which the repository
+   * gives as an error with no type of its own: the first one's folder is taken,
+   * for each folder several writers may make. Mutation: let that refusal escape
+   * for any of them and this test fails.
+   */
+  @Test
+  public void aFolderRefusedByAConflictIsTheOneOfTheOtherWriter() throws Exception {
+    assertConflictTakesTheOther(writer -> writer.getOrCreateProjectFolder(drive, projectId, null, granting("*:/spaces/hr")));
+    assertConflictTakesTheOther(writer -> writer.getOrCreateProjectFolder(drive, projectId + 1000, null, granting("*:/spaces/hr")));
+    assertConflictTakesTheOther(writer -> writer.getOrCreateDraftFolder(drive.rootPath(), taskId));
+    assertConflictTakesTheOther(writer -> writer.getOrCreateDraftFolder(drive.rootPath(), taskId + 1000));
+  }
+
+  /**
+   * A refusal with no other writer isn't hidden: the work is run again. Mutation:
+   * throw nothing, or another error, and this test fails.
+   */
+  @Test
+  public void aRefusalWithNoOtherWriterIsThrown() throws Exception {
+    RepositoryException refusal = new RepositoryException("Error of item add");
+    RequestFolderStorage refused = refusedOnce(new AtomicBoolean(), refusal, unused -> null);
+
+    assertSame(refusal, assertThrows(RepositoryException.class, () -> refused.getOrCreateDraftFolder(drive.rootPath(), taskId)));
+  }
+
+  private void assertConflictTakesTheOther(FolderWriter writer) throws Exception {
+    AtomicBoolean conflicted = new AtomicBoolean();
+    RequestFolderStorage refused = refusedOnce(conflicted, new RepositoryException("Error of item add"), writer);
+
+    String folderId = writer.write(refused);
+
+    assertTrue(conflicted.get());
+    assertEquals(writer.write(storage), folderId);
+  }
+
+  /**
+   * @return a storage whose first save is refused, once the other writer has made
+   *         its folder
+   */
+  private RequestFolderStorage refusedOnce(AtomicBoolean conflicted,
+                                           RepositoryException refusal,
+                                           FolderWriter writer) throws Exception {
+    ManageableRepository conflicting = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(opening -> {
+      Session session = repository.getSystemSession(WORKSPACE);
+      ExtendedSession refused = mock(ExtendedSession.class, delegatesTo(session));
+      doAnswer(save -> {
+        if (conflicted.compareAndSet(false, true)) {
+          session.refresh(false);
+          writer.write(storage);
+          throw refusal;
+        }
+        session.save();
+        return null;
+      }).when(refused).save();
+      return refused;
+    }).when(conflicting).getSystemSession(WORKSPACE);
+    RepositoryService conflictingService = mock(RepositoryService.class, delegatesTo(repositoryService));
+    doReturn(conflicting).when(conflictingService).getCurrentRepository();
+
+    return new RequestFolderStorage(conflictingService, mock(Authenticator.class));
   }
 
   /**

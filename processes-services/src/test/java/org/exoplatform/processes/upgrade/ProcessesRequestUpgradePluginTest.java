@@ -51,8 +51,11 @@ import org.exoplatform.commons.persistence.impl.EntityManagerService;
 
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
+import org.exoplatform.processes.constant.ProjectSyncKind;
+import org.exoplatform.processes.dao.ProjectSyncDAO;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
+import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.services.security.ConversationState;
@@ -83,6 +86,9 @@ class ProcessesRequestUpgradePluginTest {
   private ProjectService                projectService;
 
   @Mock
+  private ProjectSyncDAO                projectSyncDAO;
+
+  @Mock
   private IdentityManager               identityManager;
 
   @Mock
@@ -106,6 +112,7 @@ class ProcessesRequestUpgradePluginTest {
     plugin = new ProcessesRequestUpgradePlugin(params,
                                                workFlowDAO,
                                                requestDAO,
+                                               projectSyncDAO,
                                                taskService,
                                                projectService,
                                                identityManager,
@@ -156,7 +163,12 @@ class ProcessesRequestUpgradePluginTest {
     assertFalse(recordedTasks.contains(502L), "an existing record is not rewritten");
     assertFalse(recordedTasks.contains(1L), "a creator with no identity is skipped");
     verify(entityManager, times(2)).clear();
+    ArgumentCaptor<ProjectSyncEntity> works = ArgumentCaptor.forClass(ProjectSyncEntity.class);
+    verify(projectSyncDAO).create(works.capture());
+    assertEquals(ProjectSyncKind.RESTRUCTURE, works.getValue().getKind());
+    assertEquals(10L, works.getValue().getProjectId());
     created.forEach(request -> {
+      assertEquals("LEGACY:10", request.getFolderId());
       assertEquals(Long.valueOf(1L), request.getWorkFlowId());
       assertEquals(Long.valueOf(31L), request.getCreatorId());
     });
@@ -218,7 +230,7 @@ class ProcessesRequestUpgradePluginTest {
 
     plugin.processUpgrade("7.2.0", "7.3.0");
 
-    verify(requestDAO).createAll(List.of(new RequestEntity(7L, 2L, 31L)));
+    verify(requestDAO).createAll(List.of(legacyRequest(7L, 20L, 2L, 31L)));
   }
 
   /**
@@ -237,7 +249,7 @@ class ProcessesRequestUpgradePluginTest {
 
     plugin.processUpgrade("7.2.0", "7.3.0");
 
-    verify(requestDAO).createAll(List.of(new RequestEntity(7L, 1L, 31L)));
+    verify(requestDAO).createAll(List.of(legacyRequest(7L, 10L, 1L, 31L)));
   }
 
   /**
@@ -375,4 +387,11 @@ class ProcessesRequestUpgradePluginTest {
     identity.setId(id);
     return identity;
   }
+
+  private static RequestEntity legacyRequest(long taskId, long projectId, long workFlowId, long creatorId) {
+    RequestEntity request = new RequestEntity(taskId, workFlowId, creatorId);
+    request.setFolderId(RequestEntity.getLegacyFolder(projectId));
+    return request;
+  }
+
 }

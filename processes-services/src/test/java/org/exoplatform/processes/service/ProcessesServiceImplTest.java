@@ -1277,6 +1277,7 @@ public class ProcessesServiceImplTest {
     work.setWorkFlowId(WORKFLOW_ID);
     work.setDraftId(DRAFT_ID);
     work.setAttachments(sentAttachments);
+    work.setUploadedAttachmentIds(List.of("uploaded"));
     work.setTitle("A title from the draft");
     WorkFlow workFlow = requestableWorkFlow(true, true);
     workFlow.setTitle("Leave request");
@@ -1287,7 +1288,7 @@ public class ProcessesServiceImplTest {
                                                              DRAFT_ID,
                                                              WORKFLOW_ID,
                                                              PROCESS_PROJECT_ID,
-                                                             sentAttachments)).thenReturn(draftAttachments);
+                                                             List.of("uploaded"))).thenReturn(draftAttachments);
 
     processesService.createWork(work, CREATOR_ID);
 

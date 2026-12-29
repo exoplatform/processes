@@ -263,6 +263,29 @@ public class ProcessesAttachmentCopyRepositoryTest {
   }
 
   /**
+   * The owner of a document, who holds every right on it, isn't the owner of
+   * its copy. The workspace cache still answers the former owner until EXO-97882
+   * is delivered, so the mixin is read. Mutation: keep the copy's owner and this
+   * test fails.
+   */
+  @Test
+  public void aCopyDoesNotKeepItsSourcesOwner() throws Exception {
+    String sourceId = documentOfTheProcess(false);
+    takeOwnership(pathOf(sourceId));
+
+    String copyPath = copyToTheDraft(sourceId);
+
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      assertFalse(((Node) session.getItem(copyPath)).isNodeType("exo:owneable"));
+    } finally {
+      session.logout();
+    }
+    assertTrue(holds(REQUESTER, copyPath, PermissionType.READ));
+    assertTrue(holds(LEAVER, pathOf(sourceId), PermissionType.REMOVE));
+  }
+
+  /**
    * A copy that can't take its folder's access is deleted, and the attachment
    * stays its source document. Mutation: keep the copy, or make it the
    * attachment, and this test fails.
@@ -314,6 +337,54 @@ public class ProcessesAttachmentCopyRepositoryTest {
       return ((ExtendedNode) document).getIdentifier();
     } finally {
       session.logout();
+    }
+  }
+
+  /**
+   * Whoever made the draft's folder, or the one that holds it, before the
+   * processes doesn't own them any more. Mutation: leave either owner and this
+   * test fails.
+   */
+  @Test
+  public void aMemberDoesNotOwnTheFoldersOfTheDrafts() throws Exception {
+    String drafts = DRIVE_HOME + "/workdraft";
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node home = (Node) session.getItem(DRIVE_HOME);
+      Node folder = home.hasNode("workdraft") ? home.getNode("workdraft") : home.addNode("workdraft", "nt:folder");
+      setPermissions(folder, Map.of("leaver", PermissionType.ALL));
+      setPermissions(folder.addNode(String.valueOf(draftId), "nt:folder"), Map.of("leaver", PermissionType.ALL));
+      session.save();
+    } finally {
+      session.logout();
+    }
+    takeOwnership(drafts);
+    takeOwnership(drafts + "/" + draftId);
+
+    copyToTheDraft(documentOfTheProcess(false));
+
+    session = repository.getSystemSession(WORKSPACE);
+    try {
+      assertFalse(((Node) session.getItem(drafts)).isNodeType("exo:owneable"));
+      assertFalse(((Node) session.getItem(drafts + "/" + draftId)).isNodeType("exo:owneable"));
+    } finally {
+      // The workspace's cache keeps the former owner of this folder, which the other tests would share
+      session.getItem(drafts).remove();
+      session.save();
+      session.logout();
+    }
+  }
+
+  private void takeOwnership(String path) throws Exception {
+    ConversationState callerState = ConversationState.getCurrent();
+    ConversationState.setCurrent(new ConversationState(LEAVER));
+    Session session = repository.login(WORKSPACE);
+    try {
+      ((Node) session.getItem(path)).addMixin("exo:owneable");
+      session.save();
+    } finally {
+      session.logout();
+      ConversationState.setCurrent(callerState);
     }
   }
 

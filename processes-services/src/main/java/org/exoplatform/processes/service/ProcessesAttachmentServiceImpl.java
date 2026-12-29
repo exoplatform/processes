@@ -30,6 +30,7 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.identity.model.Profile;
@@ -47,6 +48,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -130,7 +132,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     this.spaceService = spaceService;
     this.documentService = documentService;
     this.linkManager = linkManager;
-    this.projectAccess = new ProjectAccess(authenticator);
+    this.projectAccess = new ProjectAccess(authenticator, false);
     this.driveRoots = new DriveRoots(manageDriveService, spaceService);
   }
 
@@ -258,6 +260,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                   this.nodeFinder,
                                                   driveData.getName(),
                                                   newPath);
+        if (PROCESSES_ONLY_ENTITY_TYPES.contains(destEntityType)) {
+          removeMembersOwnership(session, destEntityNode);
+          removeMembersOwnership(session, destNode);
+        }
         if (destNode.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)) {
           destNode.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
         }
@@ -377,13 +383,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                                    long draftId,
                                                    long workflowId,
                                                    long projectId,
-                                                   List<Attachment> sentAttachments) throws IllegalAccessException {
+                                                   List<String> uploadedAttachmentIds) throws IllegalAccessException {
     List<Attachment> draftAttachments = attachmentService.getAttachmentsByEntity(userId, draftId, WORK_DRAFT_ENTITY_TYPE);
-    Set<String> drivePickIds = sentAttachments == null ? Collections.emptySet() : getDrivePickIds(sentAttachments.stream());
+    Set<String> uploadedIds = uploadedAttachmentIds == null ? Collections.emptySet() : new HashSet<>(uploadedAttachmentIds);
     Set<String> processIds = draftAttachments.isEmpty() ? Collections.emptySet() : getLinkedIds(userId, workflowId);
     return selectAttachments(userId,
                              draftAttachments,
-                             drivePickIds,
+                             uploadedIds::contains,
                              processIds,
                              WORK_DRAFT_ENTITY_TYPE,
                              draftId,
@@ -404,9 +410,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     List<Attachment> attachmentsToLink = Arrays.stream(sentAttachments)
                                                .filter(attachment -> attachment != null && !linkedIds.contains(attachment.getId()))
                                                .collect(Collectors.toList());
+    Set<String> drivePickIds = getDrivePickIds(Arrays.stream(sentAttachments));
     return selectAttachments(userId,
                              attachmentsToLink,
-                             getDrivePickIds(Arrays.stream(sentAttachments)),
+                             attachmentId -> !drivePickIds.contains(attachmentId),
                              Collections.emptySet(),
                              WORKFLOW_ENTITY_TYPE,
                              workflowId,
@@ -450,17 +457,19 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * then one in the entity's folder in the process space's drive, or for a
    * draft in its folder at the root of the drive of any existing space, marked
    * to be moved, and any other one only when the user's own session reads it:
-   * one the user may remove is marked to be moved, unless picked from a drive,
-   * and every other one to be copied. The platform's session moves or copies
-   * them afterwards, so the user's rights are checked here, before anything is
-   * written.
+   * one that {@code movable} accepts and the user may remove is marked to be
+   * moved, and every other one to be copied. The platform's session moves or
+   * copies them afterwards, so the user's rights are checked here, before
+   * anything is written.
    *
+   * @param movable tells whether an attachment, by its id, may be moved from
+   *          where it lies
    * @param copiedIds ids kept without the user's read check, and marked to be
    *          copied
    */
   private List<Attachment> selectAttachments(long userId,
                                              List<Attachment> attachments,
-                                             Set<String> drivePickIds,
+                                             Predicate<String> movable,
                                              Set<String> copiedIds,
                                              String entityType,
                                              long entityId,
@@ -491,7 +500,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           if (node == null) {
             throw new IllegalAccessException("User " + userId + " can't read the attachment " + attachmentId);
           }
-          attachment.setEXoDrive(drivePickIds.contains(attachmentId) || !PermissionUtil.canRemoveNode(node));
+          attachment.setEXoDrive(!movable.test(attachmentId) || !PermissionUtil.canRemoveNode(node));
           selected.add(attachment);
         }
       }
@@ -763,6 +772,20 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   /**
+   * Removes the owner of a folder a member made before the processes: they
+   * would hold every right on the files placed in it, which have no owner of
+   * their own.
+   */
+  private void removeMembersOwnership(Session session, Node folder) throws RepositoryException {
+    if (folder.isNodeType(NodetypeConstant.EXO_OWNEABLE)
+        && !IdentityConstants.SYSTEM.equals(((ExtendedNode) folder).getACL().getOwner())) {
+      session.save();
+      folder.removeMixin(NodetypeConstant.EXO_OWNEABLE);
+      session.save();
+    }
+  }
+
+  /**
    * Gives a copy the access of the folder it lies in, in place of the lists
    * its source and the nodes below it hold: neither the copy nor a node below
    * it keeps a list of its own. No read is checked here, whoever the copy is
@@ -795,7 +818,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   /**
    * Makes a node, then each node below it, read its parent's access list: the
    * parent's entries are written on the node and saved before its own list is
-   * removed, since removing the mixin alone leaves the list in effect.
+   * removed, since removing the mixin alone leaves the list in effect. The owner
+   * a copy keeps from its source, who holds every right on it, goes too.
    *
    * @param copy the copied document, checked out before the first write when
    *          it is kept checked in
@@ -812,6 +836,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       node.setPermissions(parentPermissions);
       session.save();
       node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      session.save();
+    }
+    if (node.isNodeType(NodetypeConstant.EXO_OWNEABLE)) {
+      if (!copy.isCheckedOut()) {
+        copy.checkout();
+      }
+      node.removeMixin(NodetypeConstant.EXO_OWNEABLE);
       session.save();
     }
     NodeIterator children = node.getNodes();

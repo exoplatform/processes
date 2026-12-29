@@ -53,8 +53,10 @@ import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
+import org.exoplatform.processes.dao.ProjectSyncDAO;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
+import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.processes.storage.ProcessesStorageImpl;
@@ -115,6 +117,7 @@ class ProcessesRequestUpgradeDatabaseTest {
     connection = DriverManager.getConnection(url, "SA", "");
     HibernatePersistenceConfiguration configuration = new HibernatePersistenceConfiguration("processes-upgrade-test");
     List.of(RequestEntity.class,
+            ProjectSyncEntity.class,
             WorkFlowEntity.class,
             Label.class,
             UserSetting.class,
@@ -357,6 +360,7 @@ class ProcessesRequestUpgradeDatabaseTest {
     return new ProcessesRequestUpgradePlugin(initParams(),
                                              new WorkFlowDAO(),
                                              new RequestDAO(),
+                                             new ProjectSyncDAO(),
                                              taskService,
                                              mock(ProjectService.class),
                                              identityManager,

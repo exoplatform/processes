@@ -22,16 +22,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mockStatic;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-import org.hibernate.jpa.HibernatePersistenceConfiguration;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -47,24 +46,13 @@ import org.exoplatform.processes.entity.RequestEntity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceException;
-import liquibase.Contexts;
-import liquibase.LabelExpression;
-import liquibase.Liquibase;
-import liquibase.database.DatabaseFactory;
-import liquibase.database.jvm.JdbcConnection;
-import liquibase.resource.ClassLoaderResourceAccessor;
 
 /**
  * Runs the claims of the recorded works, the project lock and the folder
- * records through Hibernate over the schema the changelog creates, on HSQLDB.
+ * records through Hibernate over the schema the changelog creates, on HSQLDB or
+ * the engine {@link TestDatabase} names.
  */
 public class ProjectFolderDAOsTest {
-
-  private static final String               CHANGELOG        = "db/changelog/processes-rdbms.db.changelog-master.xml";
-
-  private static final String               USER             = "SA";
-
-  private static final String               PASSWORD         = "";
 
   private final ProjectSyncDAO              projectSyncDAO   = new ProjectSyncDAO();
 
@@ -74,7 +62,7 @@ public class ProjectFolderDAOsTest {
 
   private final RequestDAO                  requestDAO       = new RequestDAO();
 
-  private String                            url;
+  private TestDatabase                      database;
 
   private Connection                        connection;
 
@@ -86,23 +74,13 @@ public class ProjectFolderDAOsTest {
 
   @Before
   public void openDatabase() throws Exception {
-    url = "jdbc:hsqldb:mem:project-folders-" + System.nanoTime();
-    connection = DriverManager.getConnection(url, USER, PASSWORD);
-    new Liquibase(CHANGELOG,
-                  new ClassLoaderResourceAccessor(),
-                  DatabaseFactory.getInstance()
-                                 .findCorrectDatabaseImplementation(new JdbcConnection(connection))).update(new Contexts(),
-                                                                                                            new LabelExpression());
-    entityManagerFactory = new HibernatePersistenceConfiguration("project-folders-test").managedClass(ProjectSyncEntity.class)
-                                                                                        .managedClass(ProjectLockEntity.class)
-                                                                                        .managedClass(ProjectFolderEntity.class)
-                                                                                        .managedClass(RequestEntity.class)
-                                                                                        .property("jakarta.persistence.jdbc.url", url)
-                                                                                        .property("jakarta.persistence.jdbc.user", USER)
-                                                                                        .property("jakarta.persistence.jdbc.password",
-                                                                                                  PASSWORD)
-                                                                                        .property("hibernate.hbm2ddl.auto", "none")
-                                                                                        .createEntityManagerFactory();
+    database = new TestDatabase("jdbc:hsqldb:mem:project-folders-" + System.nanoTime());
+    connection = database.getConnection();
+    entityManagerFactory = database.createEntityManagerFactory("project-folders-test",
+                                                               ProjectSyncEntity.class,
+                                                               ProjectLockEntity.class,
+                                                               ProjectFolderEntity.class,
+                                                               RequestEntity.class);
     entityManager = entityManagerFactory.createEntityManager();
     entityManagerHolder = mockStatic(EntityManagerHolder.class);
     entityManagerHolder.when(EntityManagerHolder::get).thenReturn(entityManager);
@@ -116,7 +94,7 @@ public class ProjectFolderDAOsTest {
     }
     entityManager.close();
     entityManagerFactory.close();
-    connection.close();
+    database.close();
   }
 
   /**
@@ -183,9 +161,7 @@ public class ProjectFolderDAOsTest {
 
   /**
    * A second writer of a project waits for the first one's transaction.
-   * HSQLDB locks the whole table: that another project's writer doesn't wait
-   * is not covered here. Mutation: read the row without its lock and this test
-   * fails.
+   * Mutation: read the row without its lock and this test fails.
    */
   @Test
   public void aProjectIsLockedUntilTheEndOfTheTransaction() throws Exception {
@@ -200,6 +176,24 @@ public class ProjectFolderDAOsTest {
     assertThrows(TimeoutException.class, () -> second.get(1, TimeUnit.SECONDS));
     commit();
     assertTrue(second.get(5, TimeUnit.SECONDS));
+  }
+
+  /**
+   * The writer of another project doesn't wait: a row is locked, not the table,
+   * which HSQLDB does. Mutation: lock every project and this test fails.
+   */
+  @Test
+  public void anotherProjectIsNotLocked() throws Exception {
+    assumeTrue("needs an engine that locks rows", TestDatabase.isReal());
+    begin();
+    projectLockDAO.create(new ProjectLockEntity(10L));
+    projectLockDAO.create(new ProjectLockEntity(11L));
+    commit();
+
+    begin();
+    assertTrue(projectLockDAO.lock(10));
+    assertTrue(lockElsewhere(11).get(5, TimeUnit.SECONDS));
+    commit();
   }
 
   /**

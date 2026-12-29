@@ -58,6 +58,7 @@ import org.mockito.MockedStatic;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.PersistenceException;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
 import liquibase.Liquibase;
@@ -572,6 +573,52 @@ class ProcessesProjectMoveTest {
     ArgumentCaptor<TaskDto> updated = ArgumentCaptor.forClass(TaskDto.class);
     verify(taskService, times(4)).updateTask(updated.capture());
     assertEquals(2002L, updated.getValue().getStatus().getId());
+  }
+
+  /**
+   * A request whose task already is in the stored project moves no task, and has
+   * its folder looked after, by the pass and by a decision alike; one whose task
+   * moves is left to Task's event. Mutation: drop the call, or make it for a
+   * moved task, and this test fails.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aTaskAlreadyInTheProjectHasItsFolderFollow() throws Exception {
+    request(101L, "Request", false);
+    request(102L, "Request", false);
+    saveInTarget(tasks.get(102L));
+
+    moveService.runMove(1L);
+
+    verify(taskService, times(1)).updateTask(any(TaskDto.class));
+    verify(requestFolderService).followTaskInProject(102L, TARGET_ID);
+    verify(requestFolderService, never()).followTaskInProject(eq(101L), anyLong());
+
+    storage.applyPendingMove(102L);
+    verify(requestFolderService, times(2)).followTaskInProject(102L, TARGET_ID);
+  }
+
+  /**
+   * A request whose folder can't be looked after leaves the others moved, and its
+   * decision goes on, whether the documents or the database failed. Mutation: let
+   * a failure stop the pass, or escape the decision, and this test fails.
+   *
+   * @throws Exception on a read failure
+   */
+  @Test
+  void aFolderThatCantBeReadFailsItsRequestAlone() throws Exception {
+    request(101L, "Request", false);
+    saveInTarget(tasks.get(101L));
+    request(102L, "Request", false);
+    doThrow(new IllegalStateException("down")).when(requestFolderService).followTaskInProject(101L, TARGET_ID);
+
+    moveService.runMove(1L);
+
+    assertEquals(TARGET_ID, tasks.get(102L).getStatus().getProject().getId());
+    storage.applyPendingMove(101L);
+    doThrow(new PersistenceException("down")).when(requestFolderService).followTaskInProject(101L, TARGET_ID);
+    storage.applyPendingMove(101L);
   }
 
   /**

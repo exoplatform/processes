@@ -807,7 +807,8 @@ public interface ProcessesStorage {
   /**
    * Moves a request's task to a project, unless it is already there or no
    * longer exists: first its labels of its former project are removed, so
-   * that a task found in the target has nothing left to do; then it takes the
+   * that a task found in the target has only its folder left to move, when it
+   * lies elsewhere; then it takes the
    * target's column of the same name, read as a label only, else the one
    * whose name equals it trimmed, case aside, of lowest id, else the target's
    * first column, never creating one; then the task is saved. A target with

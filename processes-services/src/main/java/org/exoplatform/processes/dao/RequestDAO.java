@@ -183,6 +183,26 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
   }
 
   /**
+   * Reads a page, by task id, of the requests whose folders are to be brought
+   * under their projects: those of a project's processes, and those the upgrade
+   * found in it, whose process may have left it since.
+   *
+   * @param workFlowIds the ids of the project's processes, may be empty
+   * @param projectId the project's id
+   * @param afterTaskId the last task id of the previous page, 0 for the first
+   * @param limit the page's size
+   * @return their task ids
+   */
+  public List<Long> findTaskIdsToRestructure(List<Long> workFlowIds, long projectId, long afterTaskId, int limit) {
+    return getEntityManager().createNamedQuery("ProcessesRequest.findTaskIdsToRestructure", Long.class)
+                             .setParameter("workFlowIds", workFlowIds.isEmpty() ? List.of(-1L) : workFlowIds)
+                             .setParameter("legacyFolder", RequestEntity.getLegacyFolder(projectId))
+                             .setParameter("afterTaskId", afterTaskId)
+                             .setMaxResults(limit)
+                             .getResultList();
+  }
+
+  /**
    * Finds the requests whose folder is one of those given.
    *
    * @param folderIds identifiers of repository nodes, not empty
@@ -198,7 +218,7 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
    * Reads the identifier of a request's folder, as it is committed.
    *
    * @param taskId the task id
-   * @return the identifier, {@link RequestEntity#LEGACY_FOLDER} or
+   * @return the identifier, {@link RequestEntity#getLegacyFolder} or
    *         {@link RequestEntity#NO_FOLDER}; null when not recorded yet, or
    *         when the task has no request record
    */

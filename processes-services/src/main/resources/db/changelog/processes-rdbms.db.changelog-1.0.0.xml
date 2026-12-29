@@ -336,8 +336,8 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.-->
         </modifySql>
     </changeSet>
 
-    <!-- The node of a request's folder: LEGACY for a request made before the
-         project folders, NONE for one that has no folder, null until its creation
+    <!-- The node of a request's folder: LEGACY:<project id> for a request made before
+         the project folders, with the project it was in, NONE for one that has no folder, null until its creation
          records it -->
     <changeSet author="processes" id="1.0.0-exo-91987-06">
         <addColumn tableName="PROCESSES_REQUEST">

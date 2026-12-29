@@ -56,8 +56,10 @@ import org.exoplatform.commons.persistence.impl.EntityManagerService;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
+import org.exoplatform.processes.dao.ProjectSyncDAO;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
+import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.social.core.identity.model.Identity;
@@ -110,6 +112,7 @@ class ProcessesRequestUpgradeSizingTest {
       EntityManagerFactory entityManagerFactory = new HibernatePersistenceConfiguration("processes-upgrade-sizing")
                                                                                                                   .managedClass(WorkFlowEntity.class)
                                                                                                                   .managedClass(RequestEntity.class)
+                                                                                                                  .managedClass(ProjectSyncEntity.class)
                                                                                                                   .property("jakarta.persistence.jdbc.url",
                                                                                                                             url)
                                                                                                                   .property("jakarta.persistence.jdbc.user",
@@ -141,6 +144,7 @@ class ProcessesRequestUpgradeSizingTest {
         ProcessesRequestUpgradePlugin plugin = new ProcessesRequestUpgradePlugin(initParams(),
                                                                                  new WorkFlowDAO(),
                                                                                  new RequestDAO(),
+                                                                                 new ProjectSyncDAO(),
                                                                                  taskService,
                                                                                  mock(ProjectService.class),
                                                                                  identityManager,

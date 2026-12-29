@@ -41,8 +41,16 @@ class ProjectAccess {
 
   private final Authenticator authenticator;
 
-  ProjectAccess(Authenticator authenticator) {
+  private final boolean       failing;
+
+  /**
+   * @param authenticator reads the memberships of the users
+   * @param failing true to fail when they can't be read, for a caller that
+   *          tries again; false to give such a user no right
+   */
+  ProjectAccess(Authenticator authenticator, boolean failing) {
     this.authenticator = authenticator;
+    this.failing = failing;
   }
 
   /**
@@ -96,13 +104,16 @@ class ProjectAccess {
   /**
    * @return the user's identity read from the directory, never from the
    *         identities kept for the connected users, which may still hold a
-   *         membership the user has lost; null when it can't be read, so that
-   *         a right that can't be checked isn't given
+   *         membership the user has lost; null when it can't be read, unless
+   *         that fails
    */
   private Identity getDirectoryIdentity(String username) {
     try {
       return authenticator.createIdentity(username);
     } catch (Exception e) {
+      if (failing) {
+        throw new IllegalStateException("The memberships of the user " + username + " can't be read", e);
+      }
       LOG.warn("Can't read the memberships of the user {}", username, e);
       return null;
     }

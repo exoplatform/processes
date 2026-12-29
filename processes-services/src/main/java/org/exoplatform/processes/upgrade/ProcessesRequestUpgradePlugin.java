@@ -31,8 +31,11 @@ import org.exoplatform.commons.persistence.impl.EntityManagerService;
 import org.exoplatform.commons.upgrade.UpgradeProductPlugin;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.constant.ProjectSyncKind;
+import org.exoplatform.processes.dao.ProjectSyncDAO;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
+import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 import org.exoplatform.processes.service.ProcessesServiceImpl;
@@ -78,6 +81,8 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
 
   private final RequestDAO      requestDAO;
 
+  private final ProjectSyncDAO  projectSyncDAO;
+
   private final TaskService     taskService;
 
   private final ProjectService  projectService;
@@ -92,6 +97,7 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
    * @param initParams the plugin's parameters
    * @param workFlowDAO the processes' storage
    * @param requestDAO the request records' storage
+   * @param projectSyncDAO the works on the request folders
    * @param taskService the Task add-on's tasks
    * @param projectService the Task add-on's projects
    * @param identityManager the social identities
@@ -103,6 +109,7 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
   public ProcessesRequestUpgradePlugin(InitParams initParams,
                                        WorkFlowDAO workFlowDAO,
                                        RequestDAO requestDAO,
+                                       ProjectSyncDAO projectSyncDAO,
                                        TaskService taskService,
                                        ProjectService projectService,
                                        IdentityManager identityManager,
@@ -111,6 +118,7 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
     super(initParams);
     this.workFlowDAO = workFlowDAO;
     this.requestDAO = requestDAO;
+    this.projectSyncDAO = projectSyncDAO;
     this.taskService = taskService;
     this.projectService = projectService;
     this.identityManager = identityManager;
@@ -170,6 +178,7 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
                  e);
         clearEntityManager();
       }
+      requestRestructuring(projectId);
       LOG.info("Processes requests upgrade, project {}: {} requests recorded, {} already recorded, {} skipped for a creator with no identity, {} failed",
                projectId,
                count.recorded,
@@ -189,6 +198,23 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
              sharedProjects,
              unreadProjects,
              System.currentTimeMillis() - start);
+  }
+
+  /**
+   * Records the work that brings the folders of a project's requests under the
+   * project's own folder, done in the background once the platform runs.
+   */
+  private void requestRestructuring(long projectId) {
+    try {
+      ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.RESTRUCTURE);
+      work.setProjectId(projectId);
+      projectSyncDAO.create(work);
+    } catch (RuntimeException e) {
+      LOG.error("The files of the existing requests of the project {} keep the access they have: their move is not recorded",
+                projectId,
+                e);
+      clearEntityManager();
+    }
   }
 
   /**
@@ -298,7 +324,7 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
           count.alreadyRecorded++;
           continue;
         }
-        RequestEntity request = buildRequest(task, workFlowId, count);
+        RequestEntity request = buildRequest(task, projectId, workFlowId, count);
         if (request != null) {
           records.add(request);
         }
@@ -332,16 +358,19 @@ public class ProcessesRequestUpgradePlugin extends UpgradeProductPlugin {
    * Builds the request record of a task, made by the task's creator.
    *
    * @param task the task
+   * @param projectId the project it is in
    * @param workFlowId the process
    * @param count the counts of the upgrade, incremented
    * @return the record, or null when the creator's identity can't be found
    */
-  private RequestEntity buildRequest(TaskDto task, long workFlowId, BackfillCount count) {
+  private RequestEntity buildRequest(TaskDto task, long projectId, long workFlowId, BackfillCount count) {
     try {
       Identity creator = StringUtils.isBlank(task.getCreatedBy()) ? null
                                                                   : identityManager.getOrCreateUserIdentity(task.getCreatedBy());
       if (creator != null) {
-        return new RequestEntity(task.getId(), workFlowId, Long.parseLong(creator.getId()));
+        RequestEntity request = new RequestEntity(task.getId(), workFlowId, Long.parseLong(creator.getId()));
+        request.setFolderId(RequestEntity.getLegacyFolder(projectId));
+        return request;
       }
     } catch (RuntimeException e) {
       logFailure(task.getId(), workFlowId, count, e);
