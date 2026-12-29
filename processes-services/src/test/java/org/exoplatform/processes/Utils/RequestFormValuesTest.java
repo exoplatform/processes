@@ -129,6 +129,21 @@ public class RequestFormValuesTest {
                  assertThrows(IllegalArgumentException.class, () -> EntityBuilder.toNewWork(null, malformed)).getMessage());
   }
 
+  /**
+   * The ids of the uploaded files arrive through the REST provider that binds
+   * the body, and are read on the creation path alone. Mutation: read them in
+   * toWork, or skip them in toNewWork, and this test fails.
+   *
+   * @throws Exception when the provider cannot bind the body
+   */
+  @Test
+  public void theUploadedIdsAreReadAtTheSubmissionOnly() throws Exception {
+    WorkEntity body = bind("{\"title\":\"t\",\"workFlow\":{\"id\":7},\"uploadedAttachmentIds\":[\"a1\",\"b2\"]}");
+
+    assertEquals(List.of("a1", "b2"), EntityBuilder.toNewWork(null, body).getUploadedAttachmentIds());
+    assertNull(EntityBuilder.toWork(null, body).getUploadedAttachmentIds());
+  }
+
   private static WorkEntity bind(String json) throws Exception {
     JsonParserImpl parser = new JsonParserImpl();
     JsonDefaultHandler handler = new JsonDefaultHandler();

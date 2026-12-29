@@ -590,10 +590,10 @@ public class ProcessesAttachmentServiceImplTest {
     assertEquals(ObjectNotFoundException.class, notFound.getClass());
   }
   /**
-   * A request takes its draft's stored attachments, and the list the client
-   * sends only tells which of them were picked from a drive. Mutation: select
-   * among the client's list and the foreign attachment is kept, or ignore the
-   * client's drive pick and the picked document is moved: this test fails.
+   * A request takes its draft's stored attachments, and the ids the client
+   * sends only tell which of them were uploaded: a picked file no id names, as
+   * when the draft was closed since, is copied. Mutation: select the ids the
+   * client sends, or move whatever the user may remove, and this test fails.
    */
   @Test
   public void selectRequestAttachmentsTakesTheDraftsStoredAttachmentsOnly() throws Exception {
@@ -601,15 +601,12 @@ public class ProcessesAttachmentServiceImplTest {
     readableNode("picked", "/Users/r___/requester/Private/Documents", true);
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("picked"));
     readableNode("foreign", "/Groups/spaces/secret/Documents", true);
-    Attachment pickedFromDrive = attachment("picked");
-    pickedFromDrive.setEXoDrive(true);
 
     List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
                                                                                     DRAFT_ID,
                                                                                     WORKFLOW_ID,
                                                                                     PROJECT_ID,
-                                                                                    Arrays.asList(attachment("foreign"),
-                                                                                                  pickedFromDrive));
+                                                                                    List.of("foreign"));
 
     assertEquals(Collections.singletonList("picked"), ids(selected));
     assertTrue("a document picked from a drive is copied", selected.get(0).isEXoDrive());
@@ -695,9 +692,29 @@ public class ProcessesAttachmentServiceImplTest {
   }
 
   /**
-   * A readable attachment is moved only when the user may remove it and
-   * didn't pick it from a drive; otherwise it is copied and stays where it
-   * is. Mutation: ignore the remove permission, or the drive pick, and this
+   * A client that names no uploaded file has every file outside the draft's
+   * folder copied. Mutation: read a missing list as every file and this test
+   * fails.
+   */
+  @Test
+  public void selectRequestAttachmentsCopiesWhenNoUploadIsNamed() throws Exception {
+    mockRequesterSessions();
+    readableNode("unnamed", "/Users/r___/requester/Private/Documents", true);
+    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("unnamed"));
+
+    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
+                                                                                    DRAFT_ID,
+                                                                                    WORKFLOW_ID,
+                                                                                    PROJECT_ID,
+                                                                                    null);
+
+    assertTrue(selected.get(0).isEXoDrive());
+  }
+
+  /**
+   * A readable attachment is moved only when it is named among the uploaded
+   * ones and the user may remove it; otherwise it is copied and stays where it
+   * is. Mutation: ignore the remove permission, or the uploaded ids, and this
    * test fails.
    */
   @Test
@@ -709,14 +726,12 @@ public class ProcessesAttachmentServiceImplTest {
     when(attachmentService.getAttachmentsByEntity(REQUESTER_ID,
                                                   DRAFT_ID,
                                                   "workdraft")).thenReturn(attachments("uploaded", "picked", "readOnly"));
-    Attachment pickedFromDrive = attachment("picked");
-    pickedFromDrive.setEXoDrive(true);
 
     List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
                                                                                     DRAFT_ID,
                                                                                     WORKFLOW_ID,
                                                                                     PROJECT_ID,
-                                                                                    Collections.singletonList(pickedFromDrive));
+                                                                                    List.of("uploaded", "readOnly"));
 
     assertEquals(Arrays.asList("uploaded", "picked", "readOnly"), ids(selected));
     assertFalse("an upload the user may remove is moved", selected.get(0).isEXoDrive());

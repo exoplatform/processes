@@ -156,6 +156,10 @@ export default {
         this.$refs.requestEditor.initCKEditorData(data);
       }
     },
+    /** @returns {Array} the ids of the files uploaded or created since the request was opened, which its creation may move */
+    getUploadedAttachmentIds() {
+      return this.$refs.files?.documents()?.uploadedAttachmentIds || [];
+    },
     /**
      * @param {Object} attachment a document
      * @returns {Boolean} true when the editor may open it for writing

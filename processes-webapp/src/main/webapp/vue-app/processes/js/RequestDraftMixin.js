@@ -296,6 +296,7 @@ export default {
           }
           // Without a draft, the list shows the process's own documents, which are not the request's
           this.work.attachments = this.editDraft ? this.attachments : [];
+          this.work.uploadedAttachmentIds = this.$refs.messageRow?.getUploadedAttachmentIds() || [];
           this.work.formValues = Object.keys(values).length ? JSON.stringify(values) : null;
           this.$root.$emit('add-work', this.work);
         })

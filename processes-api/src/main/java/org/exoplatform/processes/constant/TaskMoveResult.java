@@ -22,7 +22,7 @@ package org.exoplatform.processes.constant;
 public enum TaskMoveResult {
   /** The task was moved to the project */
   MOVED,
-  /** The task already was in the project: nothing was written */
+  /** The task already was in the project: only the move of its folder, left elsewhere, was recorded */
   IN_PROJECT,
   /** The task no longer exists */
   NOT_FOUND

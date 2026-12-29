@@ -407,8 +407,9 @@ public class EntityBuilder {
 
   /**
    * Builds a new request from its REST body, as {@link #toWork} does, with the
-   * form values it sends. Only the creation path reads them; an update builds
-   * its request with {@link #toWork}, which leaves them out.
+   * form values and the ids of the uploaded files it sends. Only the creation
+   * path reads them; an update builds its request with {@link #toWork}, which
+   * leaves them out.
    *
    * @param processesService the processes service, unused
    * @param workEntity the REST body
@@ -420,6 +421,7 @@ public class EntityBuilder {
   public static Work toNewWork(ProcessesService processesService, WorkEntity workEntity) {
     Work work = toWork(processesService, workEntity);
     if (work != null) {
+      work.setUploadedAttachmentIds(workEntity.getUploadedAttachmentIds());
       work.setFormValues(RequestFormValues.parse(workEntity.getFormValues()));
     }
     return work;

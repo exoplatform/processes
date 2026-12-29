@@ -19,6 +19,7 @@ package org.exoplatform.processes.dao;
 import java.util.List;
 
 import org.exoplatform.commons.persistence.impl.GenericDAOJPAImpl;
+import org.exoplatform.processes.constant.ProjectSyncKind;
 import org.exoplatform.processes.entity.ProjectSyncEntity;
 
 import jakarta.persistence.Query;
@@ -123,6 +124,17 @@ public class ProjectSyncDAO extends GenericDAOJPAImpl<ProjectSyncEntity, Long> {
   public boolean hasCreation(long taskId) {
     return getEntityManager().createNamedQuery("ProcessesProjectSync.countCreations", Long.class)
                              .setParameter("taskId", taskId)
+                             .getSingleResult() > 0;
+  }
+
+  /**
+   * @param taskId a request's task id
+   * @return true while a move of its folder is recorded and not done yet
+   */
+  public boolean hasMove(long taskId) {
+    return getEntityManager().createNamedQuery("ProcessesProjectSync.countMoves", Long.class)
+                             .setParameter("taskId", taskId)
+                             .setParameter("kind", ProjectSyncKind.TASK)
                              .getSingleResult() > 0;
   }
 

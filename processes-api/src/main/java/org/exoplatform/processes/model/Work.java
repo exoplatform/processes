@@ -68,6 +68,16 @@ public class Work {
   private List<Attachment> attachments;
 
   /**
+   * The ids of the files a new request's sender uploaded, or created from the
+   * form, since the form was opened: the only ones its creation may move from
+   * where they lie. An upload that met a file of its name is not among them,
+   * since it may be a version of that file. Read at the submission only and never saved, left out of
+   * the comparison of two requests; null when none is sent.
+   */
+  @EqualsAndHashCode.Exclude
+  private List<String> uploadedAttachmentIds;
+
+  /**
    * The id of the process a new request is submitted to, which decides its task
    * project. A creation instruction, left out of the comparison of two
    * requests; 0 when not stated.

@@ -30,6 +30,7 @@ import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.query.Query;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -179,6 +180,26 @@ public class RequestFolderStorage {
   }
 
   /**
+   * Writes the access list of a draft's folder. The platform stays its owner:
+   * without one, the folder would take its nearest ancestor's.
+   *
+   * @param folderId the folder's identifier
+   * @param permissions the entries
+   */
+  public void writeDraftFolderPermissions(String folderId, Map<String, String[]> permissions) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode folder = getNode(session, folderId);
+      writeOwnList(session, folder, permissions);
+      if (!isOwnedByPlatform(folder)) {
+        removeMixin(session, folder, NodetypeConstant.EXO_OWNEABLE);
+      }
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
    * Finds or adds the folder of a request in its project's folder. A new one
    * grants its requester only, until {@link #finishRequestFolder}. A node that
    * can't be the request's folder is renamed, never deleted. The folder
@@ -204,7 +225,7 @@ public class RequestFolderStorage {
       String name = String.valueOf(taskId);
       if (projectFolder.hasNode(name)) {
         ExtendedNode found = (ExtendedNode) projectFolder.getNode(name);
-        if (knownFolderId == null && found.isNodeType(NodetypeConstant.NT_FOLDER)) {
+        if (knownFolderId == null && isFolderOf(found, requester)) {
           return found.getIdentifier();
         }
         renameAside(session, found, name);
@@ -411,6 +432,34 @@ public class RequestFolderStorage {
     }
   }
 
+  /**
+   * Removes the owners of the nodes below the request folders of a project: a
+   * node belongs to whoever added it, who holds every right on it. The request
+   * folders, one level up, keep their requesters.
+   *
+   * @param projectFolderId the identifier of the project's folder
+   */
+  public void removeOwnersBelowRequestFolders(String projectFolderId) throws RepositoryException {
+    String projectPath = getPath(projectFolderId);
+    if (projectPath == null) {
+      return;
+    }
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      String statement = "SELECT * FROM exo:owneable WHERE jcr:path LIKE '" + projectPath.replace("'", "''") + "/%/%'";
+      NodeIterator nodes = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
+      while (nodes.hasNext()) {
+        nodeIds.add(((ExtendedNode) nodes.nextNode()).getIdentifier());
+      }
+    } finally {
+      session.logout();
+    }
+    for (String nodeId : nodeIds) {
+      removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, projectPath + "/");
+    }
+  }
+
   private void putBackOnInheritance(String nodeId, String parentPath) throws RepositoryException {
     removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE, parentPath);
     removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, parentPath);
@@ -469,6 +518,10 @@ public class RequestFolderStorage {
     Session session = getSystemSession();
     try {
       ExtendedNode drafts = getOrAddHiddenFolder(session, rootPath, DRAFTS_FOLDER);
+      if (!isOwnedByPlatform(drafts)) {
+        // A node with no owner takes its nearest ancestor's
+        removeMixin(session, drafts, NodetypeConstant.EXO_OWNEABLE);
+      }
       return getOrAddHiddenFolder(session, drafts.getPath(), String.valueOf(draftId)).getIdentifier();
     } finally {
       session.logout();
@@ -539,9 +592,7 @@ public class RequestFolderStorage {
         return null;
       }
       ExtendedNode folder = (ExtendedNode) projectFolder.getNode(String.valueOf(taskId));
-      boolean isRequestFolder = folder.isNodeType(NodetypeConstant.NT_FOLDER)
-          && (isOwnedByPlatform(folder) || requester.equals(folder.getProperty(OWNER_PROPERTY).getString()));
-      return isRequestFolder ? folder.getIdentifier() : null;
+      return isFolderOf(folder, requester) ? folder.getIdentifier() : null;
     } catch (ItemNotFoundException e) {
       return null;
     } finally {
@@ -550,23 +601,59 @@ public class RequestFolderStorage {
   }
 
   /**
-   * Lists a node, those that hold it and the folders below it: the requests'
-   * and the projects' folders among them are those the node concerns.
+   * Finds the folder of a request made before the project folders. The folder
+   * that holds it is not Processes' only: one a member made is left out.
+   *
+   * @param legacyFolder the path such a folder has
+   * @return its identifier, or null
+   */
+  public String findLegacyFolder(String legacyFolder) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      if (!session.itemExists(legacyFolder)) {
+        return null;
+      }
+      ExtendedNode folder = (ExtendedNode) session.getItem(legacyFolder);
+      return folder.isNodeType(NodetypeConstant.NT_FOLDER) && isOwnedByPlatform(folder) ? folder.getIdentifier() : null;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Lists a node and the folders below it: the requests' and the projects'
+   * folders may be among them.
    *
    * @param nodeId the node's identifier
    * @return the identifiers, none when the node no longer exists
    */
-  public List<String> getFoldersAround(String nodeId) throws RepositoryException {
+  public List<String> getFoldersFrom(String nodeId) throws RepositoryException {
     List<String> nodeIds = new ArrayList<>();
     Session session = getSystemSession();
     try {
-      ExtendedNode node = getNode(session, nodeId);
-      Node ancestor = node;
+      addFolders(getNode(session, nodeId), nodeIds);
+      return nodeIds;
+    } catch (ItemNotFoundException e) {
+      return List.of();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * @param nodeId a node's identifier
+   * @return the identifiers of the nodes that hold it, none when it no longer
+   *         exists
+   */
+  public List<String> getAncestors(String nodeId) throws RepositoryException {
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      Node ancestor = getNode(session, nodeId);
       while (ancestor.getDepth() > 0) {
         ancestor = ancestor.getParent();
         nodeIds.add(((ExtendedNode) ancestor).getIdentifier());
       }
-      addFolders(node, nodeIds);
       return nodeIds;
     } catch (ItemNotFoundException e) {
       return List.of();
@@ -646,9 +733,9 @@ public class RequestFolderStorage {
       hide(folder);
       session.save();
       return folder;
-    } catch (ItemExistsException e) {
+    } catch (RepositoryException e) {
       session.refresh(false);
-      return waitForFolder(session, parentPath, name);
+      return waitForFolder(session, parentPath, name, e);
     }
   }
 
@@ -668,9 +755,9 @@ public class RequestFolderStorage {
     added.addMixin(NodetypeConstant.EXO_HIDDENABLE);
     try {
       session.save();
-    } catch (ItemExistsException e) {
+    } catch (RepositoryException e) {
       session.refresh(false);
-      waitForFolder(session, rootPath, REQUESTS_FOLDER);
+      waitForFolder(session, rootPath, REQUESTS_FOLDER, e);
       return;
     }
     // A drive's root allows two children of one name: the second one leaves
@@ -691,9 +778,9 @@ public class RequestFolderStorage {
       folder.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
       folder.setPermissions(getFixedPermissions());
       session.save();
-    } catch (ItemExistsException e) {
+    } catch (RepositoryException e) {
       session.refresh(false);
-      return waitForFolder(session, requestsPath, name).getIdentifier();
+      return waitForFolder(session, requestsPath, name, e).getIdentifier();
     }
     removeMixin(session, folder, NodetypeConstant.EXO_OWNEABLE);
     return folder.getIdentifier();
@@ -701,12 +788,19 @@ public class RequestFolderStorage {
 
   /**
    * Reads the folder another writer has just added: its save publishes it to
-   * the workspace's cache after its database commit only.
+   * the workspace's cache after its database commit only. How a database refuses
+   * the second writer varies, up to an error that doesn't tell why.
+   *
+   * @param refusal thrown when no other writer has added the folder
    */
-  private ExtendedNode waitForFolder(Session session, String parentPath, String name) throws RepositoryException {
+  private ExtendedNode waitForFolder(Session session,
+                                     String parentPath,
+                                     String name,
+                                     RepositoryException refusal) throws RepositoryException {
     for (int read = 1; read <= MAX_READS; read++) {
       ExtendedNode folder = getFolderAt(session, parentPath, name);
       if (folder != null) {
+        LOG.debug("The folder {}/{} was made by another writer", parentPath, name, refusal);
         return folder;
       }
       try {
@@ -717,7 +811,7 @@ public class RequestFolderStorage {
       }
       session.refresh(false);
     }
-    throw new ItemNotFoundException("The folder " + parentPath + "/" + name + " can't be read");
+    throw refusal;
   }
 
   /**
@@ -845,6 +939,14 @@ public class RequestFolderStorage {
       ancestor = ancestor.getParent();
     }
     return ancestor;
+  }
+
+  /**
+   * @return false for a folder another member made, who owns it
+   */
+  private boolean isFolderOf(ExtendedNode node, String requester) throws RepositoryException {
+    return node.isNodeType(NodetypeConstant.NT_FOLDER)
+        && (isOwnedByPlatform(node) || requester.equals(node.getProperty(OWNER_PROPERTY).getString()));
   }
 
   private boolean isOwnedByPlatform(ExtendedNode node) throws RepositoryException {

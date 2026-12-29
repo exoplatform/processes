@@ -48,6 +48,7 @@ import org.exoplatform.processes.dao.ProjectFolderDAO;
 import org.exoplatform.processes.dao.ProjectLockDAO;
 import org.exoplatform.processes.dao.ProjectSyncDAO;
 import org.exoplatform.processes.dao.RequestDAO;
+import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.ProjectFolderEntity;
 import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
@@ -90,10 +91,6 @@ public class RequestFolderService {
 
   private static final String        WORK_DRAFT_ENTITY_TYPE = "workdraft";
 
-  private static final String        PRIVATE_FOLDER         = "/Private";
-
-  private static final String        PUBLIC_FOLDER          = "/Public";
-
   private static final String        CREATION_TOKEN         = "creation-";
 
   private static final int           PAGE_SIZE              = 100;
@@ -110,6 +107,8 @@ public class RequestFolderService {
   private final RequestFolderStorage requestFolderStorage;
 
   private final RequestDAO           requestDAO;
+
+  private final WorkFlowDAO          workFlowDAO;
 
   private final ProjectSyncDAO       projectSyncDAO;
 
@@ -135,6 +134,9 @@ public class RequestFolderService {
 
   private final ProjectAccess        projectAccess;
 
+  /** The access to the files being sent, which no work writes again */
+  private final ProjectAccess        draftAccess;
+
   private final DriveRoots           driveRoots;
 
   private final long                 leaseMillis;
@@ -157,6 +159,7 @@ public class RequestFolderService {
   @SuppressWarnings("java:S107")
   public RequestFolderService(RequestFolderStorage requestFolderStorage,
                               RequestDAO requestDAO,
+                              WorkFlowDAO workFlowDAO,
                               ProjectSyncDAO projectSyncDAO,
                               ProjectLockDAO projectLockDAO,
                               ProjectFolderDAO projectFolderDAO,
@@ -172,6 +175,7 @@ public class RequestFolderService {
                               InitParams params) {
     this.requestFolderStorage = requestFolderStorage;
     this.requestDAO = requestDAO;
+    this.workFlowDAO = workFlowDAO;
     this.projectSyncDAO = projectSyncDAO;
     this.projectLockDAO = projectLockDAO;
     this.projectFolderDAO = projectFolderDAO;
@@ -183,7 +187,8 @@ public class RequestFolderService {
     this.spaceService = spaceService;
     this.identityManager = identityManager;
     this.trashService = trashService;
-    this.projectAccess = new ProjectAccess(authenticator);
+    this.projectAccess = new ProjectAccess(authenticator, true);
+    this.draftAccess = new ProjectAccess(authenticator, false);
     this.driveRoots = new DriveRoots(manageDriveService, spaceService);
     String lease = params == null || params.getValueParam("leaseSeconds") == null ? null
                                                                                  : params.getValueParam("leaseSeconds").getValue();
@@ -272,6 +277,40 @@ public class RequestFolderService {
     work.setProjectId(formerProjectId);
     work.setTaskId(taskId);
     submitAfterCommit(projectSyncDAO.create(work).getId());
+  }
+
+  /**
+   * Records the move of the folder of a request whose task already is in a
+   * project while its folder is under none of that project's: the event of the
+   * task's move was lost. A folder still to be made, or left by the upgrade, has
+   * a work of its own, and so has one whose move is recorded already. The move
+   * of one that can't be read is recorded too: its work tries again, and moves
+   * nothing when the folder is in its place.
+   *
+   * @param taskId the request's task id
+   * @param projectId the id of the project its task is in
+   */
+  public void followTaskInProject(long taskId, long projectId) {
+    String folderId = requestDAO.findFolderId(taskId);
+    if (folderId == null || RequestEntity.NO_FOLDER.equals(folderId) || RequestEntity.getLegacyProjectId(folderId) != null) {
+      return;
+    }
+    if (isElsewhere(folderId, projectId) && !projectSyncDAO.hasMove(taskId)) {
+      taskMoved(taskId, 0);
+    }
+  }
+
+  private boolean isElsewhere(String folderId, long projectId) {
+    try {
+      if (requestFolderStorage.getPath(folderId) == null) {
+        return false;
+      }
+      ProjectFolderEntity projectFolder = findProjectFolder(requestFolderStorage.getParentId(folderId));
+      return projectFolder == null || projectFolder.getProjectId() != projectId;
+    } catch (RepositoryException e) {
+      LOG.warn("The request folder {} can't be read: its move is tried again", folderId, e);
+      return true;
+    }
   }
 
   /**
@@ -441,6 +480,8 @@ public class RequestFolderService {
       done &= moveLinkedFiles(draftId, folderId, linkedIds, drive);
       done &= !requestFolderStorage.hasFixedPermissions(projectFolderId);
       done &= requestFolderStorage.getNodesAside(projectFolderId, taskId).isEmpty();
+      // The task's project is read from the database, not as this thread loaded it
+      RequestLifeCycle.restartTransaction();
       done &= getProjectId(getTask(taskId)) == projectId;
     } catch (Exception e) {
       LOG.error("The folder of the request {} is not finished: its work will finish it", taskId, e);
@@ -498,9 +539,13 @@ public class RequestFolderService {
       case TASK -> followTask(work);
       case RESTORE -> followRestore(work.getNodeId());
       case PROJECT -> followMembers(List.of(work.getProjectId()));
-      case JOIN, LEAVE -> followMembers(findProjects(work.getSpaceGroupId(), List.of(work.getUserId())));
+      case JOIN -> followMembers(findProjects(work.getSpaceGroupId(), List.of(work.getUserId())));
+      // Whoever leaves may own files in any project of the space
+      case LEAVE -> followMembers(findProjects(work.getSpaceGroupId(),
+                                               Stream.concat(Stream.of(work.getUserId()),
+                                                             getMemberships(work.getSpaceGroupId()).stream()).toList()));
       case REDACTOR, SPACE_REMOVED -> followMembers(findProjects(work.getSpaceGroupId(), getMemberships(work.getSpaceGroupId())));
-      case RESTRUCTURE -> false;
+      case RESTRUCTURE -> restructure(work.getProjectId());
       };
       if (ended) {
         delete(workId, token);
@@ -545,7 +590,7 @@ public class RequestFolderService {
     long projectId = work.getProjectId();
     RequestEntity request = requestDAO.find(taskId);
     String recordedId = requestDAO.findFolderId(taskId);
-    if (request == null || getTask(taskId) == null || RequestEntity.LEGACY_FOLDER.equals(recordedId)) {
+    if (request == null || getTask(taskId) == null || RequestEntity.getLegacyProjectId(recordedId) != null) {
       return true;
     }
     if (recordedId != null && isInBin(requestFolderStorage.getPath(recordedId))) {
@@ -553,7 +598,14 @@ public class RequestFolderService {
       return false;
     }
     long requesterId = request.getCreatorId();
-    ProjectDrive drive = getDrive(projectId, requesterId);
+    ProjectDrive drive = getSpace(projectId) == null ? getCurrentDrive(recordedId) : null;
+    if (drive == null) {
+      if (getSpace(projectId) == null && isDeletedWithItsDrive(work, recordedId, requesterId)) {
+        LOG.debug("The folder of the request {} was deleted with the space or the user that held it: it is not made again", taskId);
+        return true;
+      }
+      drive = getDrive(projectId, requesterId);
+    }
     String projectFolderId = getProjectFolder(projectId, drive);
     String folderId = getRequestFolder(taskId, projectFolderId, requesterId);
     // The reads made under the lock reach the database
@@ -574,9 +626,24 @@ public class RequestFolderService {
   private boolean followTask(ProjectSyncEntity work) throws Exception {
     long taskId = work.getTaskId();
     RequestEntity request = requestDAO.find(taskId);
-    String folderId = request == null ? null : findFolder(taskId, work.getProjectId(), request.getCreatorId());
+    if (request == null) {
+      return true;
+    }
+    String folderId = findFolder(taskId, work.getProjectId(), request.getCreatorId());
+    if (folderId == null) {
+      // While its creation runs, which may have read the project the task left, the move waits
+      return requestDAO.findFolderId(taskId) != null;
+    }
+    return moveToItsProject(request, folderId);
+  }
+
+  /**
+   * @return false when the folder is in the recycle bin
+   */
+  private boolean moveToItsProject(RequestEntity request, String folderId) throws Exception {
+    long taskId = request.getTaskId();
     for (int attempt = 0; attempt < MAX_MOVES; attempt++) {
-      String path = folderId == null ? null : requestFolderStorage.getPath(folderId);
+      String path = requestFolderStorage.getPath(folderId);
       RequestLifeCycle.restartTransaction();
       TaskDto task = path == null ? null : getTask(taskId);
       if (task == null) {
@@ -588,14 +655,20 @@ public class RequestFolderService {
       }
       long targetId = getProjectId(task);
       String sourceFolderId = requestFolderStorage.getParentId(folderId);
-      ProjectFolderEntity source = projectFolderDAO.findByFolderIds(List.of(sourceFolderId)).stream().findFirst().orElse(null);
+      ProjectFolderEntity source = findProjectFolder(sourceFolderId);
       // A project with no space keeps the folder in the drive it is in
-      ProjectDrive drive = source != null && getSpace(targetId) == null ? new ProjectDrive(source.getDrive(), getDriveRoot(path))
-                                                                        : getDrive(targetId, request.getCreatorId());
+      ProjectDrive drive = getSpace(targetId) == null ? getCurrentDrive(path, source) : null;
+      if (drive == null) {
+        drive = getDrive(targetId, request.getCreatorId());
+      }
       String targetFolderId = getProjectFolder(targetId, drive);
       Long sourceId = source == null ? null : source.getProjectId();
       if (sourceId != null) {
         projectLockDAO.createIfMissing(sourceId);
+      }
+      String recordedId = requestDAO.findFolderId(taskId);
+      if (RequestEntity.getLegacyProjectId(recordedId) != null) {
+        requestDAO.recordFolderId(taskId, folderId, recordedId);
       }
       // The reads made under the locks reach the database
       RequestLifeCycle.restartTransaction();
@@ -631,29 +704,153 @@ public class RequestFolderService {
       return false;
     }
     requestFolderStorage.moveRequestFolder(folderId, targetFolderId, taskId);
-    if (sourceId == null) {
-      // Restored out of a project's folder, it was given a list of its own
-      requestFolderStorage.finishRequestFolder(folderId, getUserName(request.getCreatorId()));
-      requestFolderStorage.putChildrenBackOnInheritance(folderId);
-    }
+    // Out of a project's folder it had a list of its own, which a move that stopped may have left
+    requestFolderStorage.finishRequestFolder(folderId, getUserName(request.getCreatorId()));
+    requestFolderStorage.putChildrenBackOnInheritance(folderId);
     requestFolderStorage.putNodesAsideBackOnInheritance(targetFolderId, taskId);
     writeFirstList(targetId, targetFolderId);
     return true;
   }
 
   /**
-   * Writes again the access list of each project's folders, that all their
-   * requests read.
+   * Brings the folders of the requests made before the project folders under
+   * them, one request at a time: one that fails leaves the others, and the work
+   * is run again on all of them, each step already made being skipped.
    */
-  private boolean followMembers(List<Long> projectIds) throws RepositoryException {
-    for (Long projectId : projectIds) {
-      if (projectFolderDAO.findByProjectId(projectId).isEmpty()) {
-        continue;
+  private boolean restructure(long projectId) {
+    List<Long> workFlowIds = workFlowDAO.findWorkFlowIdsByProjectId(projectId);
+    int failures = 0;
+    long afterTaskId = 0;
+    List<Long> taskIds = requestDAO.findTaskIdsToRestructure(workFlowIds, projectId, 0, PAGE_SIZE);
+    while (!taskIds.isEmpty()) {
+      for (Long taskId : taskIds) {
+        afterTaskId = taskId;
+        try {
+          restructureRequest(taskId, projectId);
+        } catch (Exception e) {
+          failures++;
+          LOG.warn("The folder of the request {} is not brought under its project's yet", taskId, e);
+        }
+        RequestLifeCycle.restartTransaction();
       }
-      projectLockDAO.createIfMissing(projectId);
-      // The members are read once the lock is taken, from the database
-      RequestLifeCycle.restartTransaction();
-      writeLists(projectId);
+      taskIds = requestDAO.findTaskIdsToRestructure(workFlowIds, projectId, afterTaskId, PAGE_SIZE);
+    }
+    if (failures > 0) {
+      throw new IllegalStateException(failures + " request folders of the project " + projectId + " are left to restructure");
+    }
+    return true;
+  }
+
+  private void restructureRequest(long taskId, long projectId) throws Exception {
+    RequestEntity request = requestDAO.find(taskId);
+    if (request == null || getTask(taskId) == null) {
+      return;
+    }
+    String folderId = findFolder(taskId, projectId, request.getCreatorId());
+    if (folderId != null) {
+      // One in the recycle bin has its own work once restored
+      moveToItsProject(request, folderId);
+    }
+  }
+
+  /**
+   * Finds the folder a request had before the project folders, in the drive of
+   * the project the upgrade found it in. It is recorded when it moves: until
+   * then, a run that fails still knows that project.
+   *
+   * @return the folder's identifier, or null when there is none, which is
+   *         recorded
+   */
+  private String findLegacyFolder(long taskId, String legacyFolder) throws Exception {
+    for (ProjectDrive drive : getLegacyDrives(Set.of(RequestEntity.getLegacyProjectId(legacyFolder)))) {
+      String folderId = requestFolderStorage.findLegacyFolder(getLegacyPath(drive, taskId));
+      if (folderId != null) {
+        return folderId;
+      }
+    }
+    Long legacyProjectId = RequestEntity.getLegacyProjectId(legacyFolder);
+    if (getProject(legacyProjectId) == null) {
+      LOG.warn("The folder of the request {} can't be found: its project {} no longer exists", taskId, legacyProjectId);
+    } else {
+      LOG.debug("The request {} has no folder", taskId);
+    }
+    requestDAO.recordFolderId(taskId, RequestEntity.NO_FOLDER, legacyFolder);
+    return null;
+  }
+
+  /**
+   * @return the drives where the folders of a project's requests were made: its
+   *         space's, or the public folder of one of its managers
+   */
+  private List<ProjectDrive> getLegacyDrives(Set<Long> projectIds) throws Exception {
+    List<ProjectDrive> drives = new ArrayList<>();
+    for (Long projectId : projectIds) {
+      ProjectDto project = getProject(projectId);
+      Space space = getSpace(projectId);
+      if (space != null) {
+        drives.add(getSpaceDrive(space));
+      } else if (project != null) {
+        for (String user : project.getManager().stream().filter(ProjectAccess::isUser).sorted().toList()) {
+          if (manageDriveService.getUserDrive(user) != null) {
+            drives.add(getPublicDrive(user));
+          }
+        }
+      }
+    }
+    return drives;
+  }
+
+  private static String getLegacyPath(ProjectDrive drive, long taskId) {
+    return drive.rootPath() + "/" + TASK_ENTITY_TYPE + "/" + taskId;
+  }
+
+  /**
+   * @param folderId the identifier recorded for a request's folder, may be null
+   * @return the drive it is in, or null when it is in none, or doesn't exist
+   */
+  private ProjectDrive getCurrentDrive(String folderId) throws Exception {
+    String path = folderId == null ? null : requestFolderStorage.getPath(folderId);
+    return path == null ? null : getCurrentDrive(path, findProjectFolder(requestFolderStorage.getParentId(folderId)));
+  }
+
+  /**
+   * @return the drive a request's folder is in or, once its space or its user is
+   *         deleted, that of its project's folder; null when it is in neither
+   */
+  private ProjectDrive getCurrentDrive(String path, ProjectFolderEntity source) throws Exception {
+    ProjectDrive drive = driveRoots.findDrive(path);
+    int requestsIndex = path.lastIndexOf("/" + RequestFolderStorage.REQUESTS_FOLDER + "/");
+    return drive != null || source == null || requestsIndex < 0 ? drive
+                                                                 : new ProjectDrive(source.getDrive(),
+                                                                                    path.substring(0, requestsIndex));
+  }
+
+  private ProjectFolderEntity findProjectFolder(String folderId) {
+    return projectFolderDAO.findByFolderIds(List.of(folderId)).stream().findFirst().orElse(null);
+  }
+
+  /**
+   * Writes again the access list of each project's folders, that all their
+   * requests read. A project that fails holds back no other one.
+   */
+  private boolean followMembers(List<Long> projectIds) {
+    int failures = 0;
+    for (Long projectId : projectIds) {
+      try {
+        if (!projectFolderDAO.findByProjectId(projectId).isEmpty()) {
+          projectLockDAO.createIfMissing(projectId);
+          // The members are read once the lock is taken, from the database
+          RequestLifeCycle.restartTransaction();
+          writeLists(projectId);
+        }
+      } catch (Exception e) {
+        failures++;
+        LOG.warn("The access to the folders of the project {} is not written yet", projectId, e);
+        RequestLifeCycle.restartTransaction();
+      }
+    }
+    if (failures > 0) {
+      throw new IllegalStateException("The access to the folders of " + failures + " projects is left to write");
     }
     return true;
   }
@@ -661,7 +858,8 @@ public class RequestFolderService {
   /**
    * Writes the access list of a project's folders whole, wherever they are,
    * from the members read under the project's lock: the last writer writes the
-   * latest.
+   * latest. A member owns the files they added, which they would keep once gone:
+   * these owners are removed too.
    *
    * @param projectId the project's id
    */
@@ -675,6 +873,7 @@ public class RequestFolderService {
     Map<String, String[]> permissions = projectAccess.getPermissions(project, getSpace(projectId));
     for (ProjectFolderEntity folder : projectFolderDAO.findByProjectId(projectId)) {
       requestFolderStorage.writeProjectFolderPermissions(folder.getFolderId(), permissions);
+      requestFolderStorage.removeOwnersBelowRequestFolders(folder.getFolderId());
     }
   }
 
@@ -710,10 +909,13 @@ public class RequestFolderService {
    * @return its identifier, or null when the request has none that follows its
    *         task
    */
-  private String findFolder(long taskId, long formerProjectId, long requesterId) throws RepositoryException {
+  private String findFolder(long taskId, long formerProjectId, long requesterId) throws Exception {
     String recordedId = requestDAO.findFolderId(taskId);
     if (recordedId != null) {
-      return RequestEntity.NO_FOLDER.equals(recordedId) || RequestEntity.LEGACY_FOLDER.equals(recordedId) ? null : recordedId;
+      if (RequestEntity.getLegacyProjectId(recordedId) != null) {
+        return findLegacyFolder(taskId, recordedId);
+      }
+      return RequestEntity.NO_FOLDER.equals(recordedId) ? null : recordedId;
     }
     for (ProjectFolderEntity projectFolder : projectFolderDAO.findByProjectId(formerProjectId)) {
       String folderId = requestFolderStorage.findRequestFolder(projectFolder.getFolderId(), taskId, getUserName(requesterId));
@@ -733,15 +935,24 @@ public class RequestFolderService {
    * node is, holds or lies in.
    */
   private boolean followRestore(String nodeId) throws RepositoryException {
-    List<String> folderIds = requestFolderStorage.getFoldersAround(nodeId);
+    createRestoredWorks(requestFolderStorage.getAncestors(nodeId), false).forEach(this::submit);
+    List<String> folderIds = requestFolderStorage.getFoldersFrom(nodeId);
     for (int from = 0; from < folderIds.size(); from += RESTORE_PAGE_SIZE) {
-      createRestoredWorks(folderIds.subList(from, Math.min(from + RESTORE_PAGE_SIZE, folderIds.size()))).forEach(this::submit);
+      createRestoredWorks(folderIds.subList(from, Math.min(from + RESTORE_PAGE_SIZE, folderIds.size())), true).forEach(this::submit);
     }
     return true;
   }
 
+  /**
+   * @param folderIds identifiers of nodes
+   * @param restored false for the nodes that only hold the restored one: their
+   *          projects' lists haven't changed
+   */
   @ContainerTransactional(atomic = true)
-  public List<Long> createRestoredWorks(List<String> folderIds) {
+  public List<Long> createRestoredWorks(List<String> folderIds, boolean restored) {
+    if (folderIds.isEmpty()) {
+      return List.of();
+    }
     List<ProjectSyncEntity> works = new ArrayList<>();
     for (Long taskId : requestDAO.findTaskIdsByFolderIds(folderIds)) {
       TaskDto task = getTask(taskId);
@@ -752,7 +963,7 @@ public class RequestFolderService {
         works.add(work);
       }
     }
-    for (ProjectFolderEntity folder : projectFolderDAO.findByFolderIds(folderIds)) {
+    for (ProjectFolderEntity folder : restored ? projectFolderDAO.findByFolderIds(folderIds) : List.<ProjectFolderEntity> of()) {
       ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.PROJECT);
       work.setProjectId(folder.getProjectId());
       works.add(work);
@@ -775,18 +986,6 @@ public class RequestFolderService {
   private boolean isInBin(String path) throws RepositoryException {
     Node bin = path == null ? null : trashService.getTrashHomeNode();
     return bin != null && path.startsWith(bin.getPath() + "/");
-  }
-
-  /**
-   * @return the root of the drive that holds a request's folder, three levels
-   *         above it
-   */
-  private static String getDriveRoot(String requestFolderPath) {
-    String root = requestFolderPath;
-    for (int level = 0; level < 3; level++) {
-      root = root.substring(0, root.lastIndexOf('/'));
-    }
-    return root;
   }
 
   /**
@@ -914,12 +1113,12 @@ public class RequestFolderService {
       root = root == null ? getDraftRoot(attachment.getId(), draftId) : root;
     }
     if (root == null) {
-      root = getDrive(projectId, requesterId).rootPath();
+      root = getDrive(projectId, requesterId, draftAccess).rootPath();
     }
     String folderId = requestFolderStorage.getOrCreateDraftFolder(root, draftId);
-    Map<String, String[]> permissions = projectAccess.getPermissions(getProject(projectId), getSpace(projectId));
+    Map<String, String[]> permissions = draftAccess.getPermissions(getProject(projectId), getSpace(projectId));
     permissions.put(getUserName(requesterId), PermissionType.ALL);
-    requestFolderStorage.writeProjectFolderPermissions(folderId, permissions);
+    requestFolderStorage.writeDraftFolderPermissions(folderId, permissions);
     return folderId;
   }
 
@@ -1057,36 +1256,95 @@ public class RequestFolderService {
 
   /**
    * @return the drive of the project's space or, when it has none, the Public
-   *         folder of the first of its managers named by id whom it grants, or
-   *         of the requester
+   *         folder of the first of its managers named by id whom it grants and
+   *         who has one, or of the requester
    */
   private ProjectDrive getDrive(long projectId, long requesterId) {
+    return getDrive(projectId, requesterId, projectAccess);
+  }
+
+  private ProjectDrive getDrive(long projectId, long requesterId, ProjectAccess access) {
     Space space = getSpace(projectId);
     try {
       if (space != null) {
-        DriveData drive = manageDriveService.getGroupDrive(space.getGroupId());
-        return new ProjectDrive(drive.getName(), drive.getHomePath());
+        return getSpaceDrive(space);
       }
       ProjectDto project = getProject(projectId);
-      String user = project == null ? null
-                                    : project.getManager()
-                                             .stream()
-                                             .filter(ProjectAccess::isUser)
-                                             .filter(manager -> !projectAccess.getWithdrawnUsers(project).contains(manager))
-                                             .sorted()
-                                             .findFirst()
-                                             .orElse(null);
-      String owner = user == null ? getUserName(requesterId) : user;
-      DriveData drive = manageDriveService.getUserDrive(owner);
-      // A personal drive has one name for every user
-      return new ProjectDrive(drive.getName() + "/" + owner, drive.getHomePath().replace(PRIVATE_FOLDER, PUBLIC_FOLDER));
+      if (project != null) {
+        Set<String> withdrawnUsers = access.getWithdrawnUsers(project);
+        for (String user : project.getManager().stream().filter(ProjectAccess::isUser).sorted().toList()) {
+          if (!withdrawnUsers.contains(user) && manageDriveService.getUserDrive(user) != null) {
+            return getPublicDrive(user);
+          }
+        }
+      }
+      return getPublicDrive(getUserName(requesterId));
     } catch (Exception e) {
       throw new IllegalStateException("The project " + projectId + " has no drive for its requests", e);
     }
   }
 
+  private ProjectDrive getSpaceDrive(Space space) throws Exception {
+    DriveData drive = manageDriveService.getGroupDrive(space.getGroupId());
+    return new ProjectDrive(drive.getName(), drive.getHomePath());
+  }
+
+  private ProjectDrive getPublicDrive(String user) throws Exception {
+    return DriveRoots.getPublicDrive(user, manageDriveService.getUserDrive(user));
+  }
+
   private Space getSpace(long projectId) {
     return projectId > 0 ? ProcessesUtils.getProjectParentSpace(projectService, spaceService, projectId) : null;
+  }
+
+  /**
+   * Tells whether the folder of a request no longer exists and was deleted with
+   * the space or the user that held it. Its record doesn't name its drive:
+   * a project that lost one of its drives is taken to have lost it there. A
+   * folder that was never recorded went with the files of its draft; one whose
+   * only files were deleted by hand is taken for such a folder.
+   */
+  private boolean isDeletedWithItsDrive(ProjectSyncEntity work, String recordedId, long requesterId) throws RepositoryException {
+    if (recordedId == null || RequestEntity.NO_FOLDER.equals(recordedId)) {
+      return work.getDraftId() != null && isDraftDeleted(work.getTaskId(), work.getDraftId(), requesterId);
+    }
+    // One moved out of every drive still exists, and is brought back
+    return requestFolderStorage.getPath(recordedId) == null && projectFolderDAO.findByProjectId(work.getProjectId())
+                                                                               .stream()
+                                                                               .anyMatch(projectFolder -> isDriveDeleted(projectFolder.getDrive()));
+  }
+
+  /**
+   * @return true when no file is left in the draft's folder, while some were
+   *         deleted or the requester was
+   */
+  private boolean isDraftDeleted(long taskId, long draftId, long requesterId) throws RepositoryException {
+    Set<String> fileIds = new LinkedHashSet<>(getLinkedIds(taskId, TASK_ENTITY_TYPE));
+    fileIds.addAll(getLinkedIds(draftId, WORK_DRAFT_ENTITY_TYPE));
+    boolean deleted = isDeleted(identityManager.getIdentity(String.valueOf(requesterId)));
+    for (String fileId : fileIds) {
+      if (requestFolderStorage.getPath(fileId) == null) {
+        deleted = true;
+      } else if (getDraftRoot(fileId, draftId) != null) {
+        return false;
+      }
+    }
+    return deleted;
+  }
+
+  /**
+   * @param drive the name a project folder's drive is recorded with: a space's
+   *          group with dots, or a personal drive's name and its user
+   * @return true when that space or that user no longer exists
+   */
+  private boolean isDriveDeleted(String drive) {
+    int userIndex = drive.lastIndexOf('/') + 1;
+    return userIndex > 0 ? isDeleted(identityManager.getOrCreateUserIdentity(drive.substring(userIndex)))
+                         : spaceService.getSpaceByGroupId(drive.replace('.', '/')) == null;
+  }
+
+  private static boolean isDeleted(Identity user) {
+    return user == null || user.isDeleted();
   }
 
   private ProjectDto getProject(long projectId) {

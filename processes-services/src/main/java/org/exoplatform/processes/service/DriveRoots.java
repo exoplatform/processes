@@ -16,6 +16,7 @@
  */
 package org.exoplatform.processes.service;
 
+import org.exoplatform.processes.storage.ProjectDrive;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.log.ExoLogger;
@@ -45,6 +46,37 @@ class DriveRoots {
   }
 
   /**
+   * Looks from the outermost folder: a member's folder inside a drive may have
+   * the look of a user's one.
+   *
+   * @param path the path of a node
+   * @return the drive of an existing space that holds it, or the Public folder of
+   *         the user whose Public or Private folder does, or null when none does
+   */
+  ProjectDrive findDrive(String path) throws Exception {
+    for (int end = path.indexOf('/', 1); end > 0; end = path.indexOf('/', end + 1)) {
+      String root = path.substring(0, end);
+      if (isSpaceDrive(root)) {
+        return new ProjectDrive(manageDriveService.getGroupDrive(getDriveGroupId(root)).getName(), root);
+      }
+      if (root.endsWith(PUBLIC_FOLDER) || root.endsWith(PRIVATE_FOLDER)) {
+        String user = getFolderUser(root);
+        DriveData drive = manageDriveService.getUserDrive(user);
+        ProjectDrive publicDrive = drive == null ? null : getPublicDrive(user, drive);
+        if (publicDrive != null && (publicDrive.rootPath().equals(root) || drive.getHomePath().equals(root))) {
+          return publicDrive;
+        }
+      }
+    }
+    return null;
+  }
+
+  static ProjectDrive getPublicDrive(String user, DriveData drive) {
+    // A personal drive has one name for every user
+    return new ProjectDrive(drive.getName() + "/" + user, drive.getHomePath().replace(PRIVATE_FOLDER, PUBLIC_FOLDER));
+  }
+
+  /**
    * @return true when the path is the root of the drive of an existing space
    */
   boolean isSpaceDrive(String path) {
@@ -59,15 +91,19 @@ class DriveRoots {
     if (!path.endsWith(PUBLIC_FOLDER)) {
       return false;
     }
-    String userPath = path.substring(0, path.length() - PUBLIC_FOLDER.length());
-    String user = userPath.substring(userPath.lastIndexOf('/') + 1);
+    String user = getFolderUser(path);
     try {
       DriveData drive = manageDriveService.getUserDrive(user);
-      return drive != null && drive.getHomePath().replace(PRIVATE_FOLDER, PUBLIC_FOLDER).equals(path);
+      return drive != null && getPublicDrive(user, drive).rootPath().equals(path);
     } catch (Exception e) {
       LOG.warn("Can't get the drive of the user {}", user, e);
       return false;
     }
+  }
+
+  private static String getFolderUser(String path) {
+    String userPath = path.substring(0, path.lastIndexOf('/'));
+    return userPath.substring(userPath.lastIndexOf('/') + 1);
   }
 
   /**

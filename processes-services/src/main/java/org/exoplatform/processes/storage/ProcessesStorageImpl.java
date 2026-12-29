@@ -83,6 +83,7 @@ import org.exoplatform.task.util.UserUtil;
 import java.util.Collection;
 import java.util.Collections;
 import jakarta.persistence.NoResultException;
+import jakarta.persistence.PersistenceException;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
@@ -2006,6 +2007,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     StatusDto formerStatus = task.getStatus();
     ProjectDto formerProject = formerStatus == null ? null : formerStatus.getProject();
     if (formerProject != null && formerProject.getId() == projectId) {
+      requestFolderService.followTaskInProject(taskId, projectId);
       return TaskMoveResult.IN_PROJECT;
     }
     try {
@@ -2058,8 +2060,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     }
     try {
       moveTaskToProject(workId, projectId);
-    } catch (IllegalStateException e) {
-      LOG.warn("The request {} stays in its project: its process's project {} was not found", workId, projectId);
+    } catch (IllegalStateException | PersistenceException e) {
+      LOG.warn("The request {}, or its folder, stays where it is: it can't be moved to its process's project {}", workId, projectId, e);
     }
   }
 

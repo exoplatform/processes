@@ -1350,7 +1350,7 @@ public class ProcessesServiceImpl implements ProcessesService {
                                                                               work.getDraftId(),
                                                                               workFlow.getId(),
                                                                               workFlow.getProjectId(),
-                                                                              work.getAttachments()));
+                                                                              work.getUploadedAttachmentIds()));
     }
     // The fixed rule names the request from its stored process, whatever title
     // the client sent; set once, never re-computed

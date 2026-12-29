@@ -80,16 +80,18 @@ public interface ProcessesAttachmentService {
      * space, where the processes place the draft's copies of the process
      * attachments, is kept and moved.
      * Any other one must be readable by the user, and is moved only when the
-     * user may remove it and didn't pick it from a drive, otherwise copied.
-     * Nothing is written.
+     * client names it among the uploaded ones and the user may remove it,
+     * otherwise copied: one picked from a drive stays there, whether or not the
+     * draft was closed since. Nothing is written.
      *
      * @param userId identity id of the user creating the request, the current
      *          user
      * @param draftId id of the request draft
      * @param workflowId id of the draft's process
      * @param projectId task project id of the draft's process
-     * @param sentAttachments attachments the client sent, read only to know
-     *          which ones were picked from a drive
+     * @param uploadedAttachmentIds ids of the files the client says were
+     *          uploaded, or created from the form, since the form was opened,
+     *          read only to choose between a move and a copy; may be null
      * @return the attachments to move or copy, a copy being marked by
      *         {@link Attachment#isEXoDrive()}
      * @throws IllegalAccessException when the user can't read one of the
@@ -100,7 +102,7 @@ public interface ProcessesAttachmentService {
                                               long draftId,
                                               long workflowId,
                                               long projectId,
-                                              List<Attachment> sentAttachments) throws IllegalAccessException;
+                                              List<String> uploadedAttachmentIds) throws IllegalAccessException;
 
     /**
      * Selects, among the attachments sent for a process, the ones to link to

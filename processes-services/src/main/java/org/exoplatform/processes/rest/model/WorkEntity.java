@@ -67,6 +67,13 @@ public class WorkEntity {
   private List<Attachment> attachments;
 
   /**
+   * The ids of the files uploaded, or created from the form, since the form
+   * was opened, but for an upload that met a file of its name; read only on the
+   * creation path.
+   */
+  private List<String>     uploadedAttachmentIds;
+
+  /**
    * The form values a new request or a draft's save sends, as a string holding
    * a JSON object: form id → field key → array of values. A string, since the
    * REST provider binds no map of maps; read only on the creation and the
