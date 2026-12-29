@@ -42,7 +42,6 @@ import lombok.NoArgsConstructor;
 @Entity(name = "ProcessesProjectSync")
 @NamedQuery(name = "ProcessesProjectSync.findClaimable", query = "SELECT s.id FROM ProcessesProjectSync s WHERE (s.leaseUntil IS NULL OR s.leaseUntil < :now) AND s.id > :afterId ORDER BY s.id")
 @NamedQuery(name = "ProcessesProjectSync.claim", query = "UPDATE ProcessesProjectSync s SET s.owner = :token, s.leaseUntil = :until WHERE s.id = :id AND (s.leaseUntil IS NULL OR s.leaseUntil < :now)")
-@NamedQuery(name = "ProcessesProjectSync.renew", query = "UPDATE ProcessesProjectSync s SET s.leaseUntil = :until WHERE s.id = :id AND s.owner = :token AND s.leaseUntil >= :now")
 @NamedQuery(name = "ProcessesProjectSync.release", query = "UPDATE ProcessesProjectSync s SET s.owner = NULL, s.leaseUntil = NULL WHERE s.id = :id AND s.owner = :token")
 @NamedQuery(name = "ProcessesProjectSync.releaseFailed", query = "UPDATE ProcessesProjectSync s SET s.owner = NULL, s.leaseUntil = NULL, s.attempts = s.attempts + 1 WHERE s.id = :id AND s.owner = :token")
 @NamedQuery(name = "ProcessesProjectSync.deleteClaimed", query = "DELETE FROM ProcessesProjectSync s WHERE s.id = :id AND s.owner = :token")

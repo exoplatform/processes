@@ -77,6 +77,13 @@ public class ProjectFolderDAO extends GenericDAOJPAImpl<ProjectFolderEntity, Pro
   }
 
   /**
+   * @return the ids of the projects that have a folder, the latest first
+   */
+  public List<Long> findProjectIds() {
+    return getEntityManager().createNamedQuery("ProcessesProjectFolder.findProjectIds", Long.class).getResultList();
+  }
+
+  /**
    * Finds the projects whose folder is one of those given.
    *
    * @param folderIds identifiers of repository nodes, not empty

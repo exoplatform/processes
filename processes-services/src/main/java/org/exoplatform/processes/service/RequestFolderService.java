@@ -68,6 +68,7 @@ import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dao.ProjectQuery;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
@@ -98,6 +99,9 @@ public class RequestFolderService {
   private static final int           PAGE_SIZE              = 100;
 
   private static final int           ATTEMPTS_BEFORE_ERROR  = 10;
+
+  /** The types a project's manager entry may give a space's group */
+  private static final List<String>  MEMBERSHIP_TYPES       = List.of("*", "manager", "member", "redactor", "publisher");
 
   private static final int           MAX_MOVES              = 5;
 
@@ -267,6 +271,34 @@ public class RequestFolderService {
     ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.TASK);
     work.setProjectId(formerProjectId);
     work.setTaskId(taskId);
+    submitAfterCommit(projectSyncDAO.create(work).getId());
+  }
+
+  /**
+   * Records, in the transaction of the change of a project's members, that the
+   * access list of its folders is to be written again.
+   *
+   * @param projectId the project's id
+   */
+  @ContainerTransactional(atomic = true)
+  public void projectMembersChanged(long projectId) {
+    ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.PROJECT);
+    work.setProjectId(projectId);
+    submitAfterCommit(projectSyncDAO.create(work).getId());
+  }
+
+  /**
+   * Records that a space changed who its projects grant.
+   *
+   * @param change JOIN, LEAVE, REDACTOR or SPACE_REMOVED
+   * @param groupId the space's group
+   * @param userId the user who joined or left, null for another change
+   */
+  @ContainerTransactional(atomic = true)
+  public void spaceChanged(ProjectSyncKind change, String groupId, String userId) {
+    ProjectSyncEntity work = new ProjectSyncEntity(change);
+    work.setSpaceGroupId(groupId);
+    work.setUserId(userId);
     submitAfterCommit(projectSyncDAO.create(work).getId());
   }
 
@@ -465,7 +497,10 @@ public class RequestFolderService {
       case REPAIR -> repair(work);
       case TASK -> followTask(work);
       case RESTORE -> followRestore(work.getNodeId());
-      default -> false;
+      case PROJECT -> followMembers(List.of(work.getProjectId()));
+      case JOIN, LEAVE -> followMembers(findProjects(work.getSpaceGroupId(), List.of(work.getUserId())));
+      case REDACTOR, SPACE_REMOVED -> followMembers(findProjects(work.getSpaceGroupId(), getMemberships(work.getSpaceGroupId())));
+      case RESTRUCTURE -> false;
       };
       if (ended) {
         delete(workId, token);
@@ -601,11 +636,71 @@ public class RequestFolderService {
       requestFolderStorage.finishRequestFolder(folderId, getUserName(request.getCreatorId()));
       requestFolderStorage.putChildrenBackOnInheritance(folderId);
     }
-    for (String nodeId : requestFolderStorage.getNodesAside(targetFolderId, taskId)) {
-      requestFolderStorage.putBackOnInheritance(nodeId);
-    }
+    requestFolderStorage.putNodesAsideBackOnInheritance(targetFolderId, taskId);
     writeFirstList(targetId, targetFolderId);
     return true;
+  }
+
+  /**
+   * Writes again the access list of each project's folders, that all their
+   * requests read.
+   */
+  private boolean followMembers(List<Long> projectIds) throws RepositoryException {
+    for (Long projectId : projectIds) {
+      if (projectFolderDAO.findByProjectId(projectId).isEmpty()) {
+        continue;
+      }
+      projectLockDAO.createIfMissing(projectId);
+      // The members are read once the lock is taken, from the database
+      RequestLifeCycle.restartTransaction();
+      writeLists(projectId);
+    }
+    return true;
+  }
+
+  /**
+   * Writes the access list of a project's folders whole, wherever they are,
+   * from the members read under the project's lock: the last writer writes the
+   * latest.
+   *
+   * @param projectId the project's id
+   */
+  @ContainerTransactional(atomic = true)
+  public void writeLists(long projectId) throws RepositoryException {
+    projectLockDAO.lock(projectId);
+    ProjectDto project = getProject(projectId);
+    if (project == null) {
+      return;
+    }
+    Map<String, String[]> permissions = projectAccess.getPermissions(project, getSpace(projectId));
+    for (ProjectFolderEntity folder : projectFolderDAO.findByProjectId(projectId)) {
+      requestFolderStorage.writeProjectFolderPermissions(folder.getFolderId(), permissions);
+    }
+  }
+
+  /**
+   * Finds the projects of a space that name one of the memberships given. Task
+   * answers no project when its query fails: a project known to exist is asked
+   * for with them, and its absence fails the work, which is run again.
+   *
+   * @param groupId the space's group
+   * @param memberships entries of the projects' managers and participants
+   * @return the projects' ids, none when no project has a folder
+   */
+  private List<Long> findProjects(String groupId, List<String> memberships) {
+    Long knownId = projectFolderDAO.findProjectIds().stream().filter(id -> getProject(id) != null).findFirst().orElse(null);
+    if (knownId == null) {
+      return List.of();
+    }
+    ProjectQuery query = new ProjectQuery().setMembershipOrProjects(memberships, List.of(knownId));
+    List<ProjectDto> projects = projectService.findProjects(query, 0, Integer.MAX_VALUE);
+    if (projects.stream().noneMatch(project -> project.getId() == knownId)) {
+      throw new IllegalStateException("The projects of the group " + groupId + " can't be read");
+    }
+    return projects.stream()
+                   .filter(project -> project.getManager().stream().anyMatch(manager -> manager.endsWith(":" + groupId)))
+                   .map(ProjectDto::getId)
+                   .toList();
   }
 
   /**
@@ -673,6 +768,10 @@ public class RequestFolderService {
     }
   }
 
+  private static List<String> getMemberships(String groupId) {
+    return MEMBERSHIP_TYPES.stream().map(type -> type + ":" + groupId).toList();
+  }
+
   private boolean isInBin(String path) throws RepositoryException {
     Node bin = path == null ? null : trashService.getTrashHomeNode();
     return bin != null && path.startsWith(bin.getPath() + "/");
@@ -714,9 +813,7 @@ public class RequestFolderService {
       moveDraftFiles(taskId, draftId, folderId, drive);
     }
     requestFolderStorage.putChildrenBackOnInheritance(folderId);
-    for (String nodeId : requestFolderStorage.getNodesAside(projectFolderId, taskId)) {
-      requestFolderStorage.putBackOnInheritance(nodeId);
-    }
+    requestFolderStorage.putNodesAsideBackOnInheritance(projectFolderId, taskId);
     if (getProjectId(task) == projectId && requestFolderStorage.getParentId(folderId).equals(projectFolderId)) {
       return null;
     }

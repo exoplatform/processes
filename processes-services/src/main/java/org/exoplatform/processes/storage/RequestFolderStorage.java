@@ -240,7 +240,7 @@ public class RequestFolderStorage {
     } finally {
       session.logout();
     }
-    removeMixin(folderId, NodetypeConstant.EXO_PRIVILEGEABLE);
+    removeMixin(folderId, NodetypeConstant.EXO_PRIVILEGEABLE, "/");
   }
 
   /**
@@ -370,14 +370,15 @@ public class RequestFolderStorage {
   /**
    * Removes the list and the owner that a node below a request folder, and each
    * node below it, holds of its own: the list first, so that what remains after
-   * a stop is never the share.
+   * a stop is never the share. A node moved out meanwhile keeps its own.
    *
    * @param nodeId the node's identifier
    */
   public void putBackOnInheritance(String nodeId) throws RepositoryException {
-    removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE);
-    removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE);
-    putChildrenBackOnInheritance(nodeId);
+    String path = getPath(nodeId);
+    if (path != null) {
+      putBackOnInheritance(nodeId, path.substring(0, path.lastIndexOf('/') + 1));
+    }
   }
 
   /**
@@ -387,6 +388,36 @@ public class RequestFolderStorage {
    * @param nodeId the folder's identifier
    */
   public void putChildrenBackOnInheritance(String nodeId) throws RepositoryException {
+    String path = getPath(nodeId);
+    if (path != null) {
+      putChildrenBackOnInheritance(nodeId, path + "/");
+    }
+  }
+
+  /**
+   * Puts back the nodes that were renamed to free the path of a request's
+   * folder. Their owner goes first: at that level, what remains after a stop is
+   * found again by its list only.
+   *
+   * @param projectFolderId the identifier of the project's folder
+   * @param taskId the request's task id
+   */
+  public void putNodesAsideBackOnInheritance(String projectFolderId, long taskId) throws RepositoryException {
+    String projectPath = getPath(projectFolderId) + "/";
+    for (String nodeId : getNodesAside(projectFolderId, taskId)) {
+      removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, projectPath);
+      removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE, projectPath);
+      putChildrenBackOnInheritance(nodeId, projectPath);
+    }
+  }
+
+  private void putBackOnInheritance(String nodeId, String parentPath) throws RepositoryException {
+    removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE, parentPath);
+    removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, parentPath);
+    putChildrenBackOnInheritance(nodeId, parentPath);
+  }
+
+  private void putChildrenBackOnInheritance(String nodeId, String parentPath) throws RepositoryException {
     Set<String> childIds = new HashSet<>();
     Session session = getSystemSession();
     try {
@@ -400,7 +431,7 @@ public class RequestFolderStorage {
       session.logout();
     }
     for (String childId : childIds) {
-      putBackOnInheritance(childId);
+      putBackOnInheritance(childId, parentPath);
     }
   }
 
@@ -771,10 +802,13 @@ public class RequestFolderStorage {
     session.save();
   }
 
-  private void removeMixin(String nodeId, String mixin) throws RepositoryException {
+  private void removeMixin(String nodeId, String mixin, String parentPath) throws RepositoryException {
     Session session = getSystemSession();
     try {
-      removeMixin(session, getNode(session, nodeId), mixin);
+      ExtendedNode node = getNode(session, nodeId);
+      if (node.getPath().startsWith(parentPath)) {
+        removeMixin(session, node, mixin);
+      }
     } catch (ItemNotFoundException e) {
       LOG.debug("The node {} no longer exists", nodeId);
     } finally {

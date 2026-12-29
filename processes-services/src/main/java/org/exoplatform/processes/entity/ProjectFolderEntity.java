@@ -36,6 +36,7 @@ import lombok.NoArgsConstructor;
 @Entity(name = "ProcessesProjectFolder")
 @IdClass(ProjectFolderId.class)
 @NamedQuery(name = "ProcessesProjectFolder.findByProjectId", query = "SELECT f FROM ProcessesProjectFolder f WHERE f.projectId = :projectId ORDER BY f.drive")
+@NamedQuery(name = "ProcessesProjectFolder.findProjectIds", query = "SELECT DISTINCT f.projectId FROM ProcessesProjectFolder f WHERE f.projectId > 0 ORDER BY f.projectId DESC")
 @NamedQuery(name = "ProcessesProjectFolder.findByFolderIds", query = "SELECT f FROM ProcessesProjectFolder f WHERE f.folderId IN (:folderIds) ORDER BY f.projectId")
 @NamedQuery(name = "ProcessesProjectFolder.replaceFolder", query = "UPDATE ProcessesProjectFolder f SET f.folderId = :folderId WHERE f.projectId = :projectId AND f.drive = :drive AND f.folderId = :formerFolderId")
 @Table(name = "PROCESSES_PROJECT_FOLDER")

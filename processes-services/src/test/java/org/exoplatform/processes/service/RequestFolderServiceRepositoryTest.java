@@ -22,6 +22,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -46,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
@@ -94,6 +96,11 @@ import org.exoplatform.social.core.identity.model.Profile;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dao.ProjectQuery;
+import org.exoplatform.task.dao.condition.AggregateCondition;
+import org.exoplatform.task.dao.condition.Condition;
+import org.exoplatform.task.dao.condition.Conditions;
+import org.exoplatform.task.dao.condition.SingleCondition;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.dto.StatusDto;
 import org.exoplatform.task.dto.TaskDto;
@@ -150,6 +157,12 @@ public class RequestFolderServiceRepositoryTest {
   private static ManageableRepository       repository;
 
   private final AttachmentService           attachmentService    = mock(AttachmentService.class);
+
+  private final ProjectService              projectService       = mock(ProjectService.class);
+
+  private final SpaceService                spaceService         = mock(SpaceService.class);
+
+  private final Authenticator               authenticator        = mock(Authenticator.class);
 
   private final TaskService                 taskService          = mock(TaskService.class);
 
@@ -226,7 +239,6 @@ public class RequestFolderServiceRepositoryTest {
     }
     openDatabase();
     mockLinks();
-    Authenticator authenticator = mock(Authenticator.class);
     when(authenticator.createIdentity(anyString())).thenAnswer(call -> new Identity(call.<String> getArgument(0)));
     storage = spy(new RequestFolderStorage(repositoryService, authenticator));
     service = new RequestFolderService(storage,
@@ -645,6 +657,160 @@ public class RequestFolderServiceRepositoryTest {
     assertEquals(RequestEntity.NO_FOLDER, requestDAO.findFolderId(taskId));
   }
 
+  /**
+   * A user a project names by id loses the files when they leave its space, and
+   * has them back when they join again; the projects of other spaces that name
+   * them are left alone. Mutation: write nothing, or read the members from the
+   * former list, and this test fails.
+   */
+  @Test
+  public void aNamedUserLosesTheFilesWithTheSpace() throws Exception {
+    Identity john = new Identity("john", List.of(new MembershipEntry("/spaces/hr", "member")));
+    when(authenticator.createIdentity("john")).thenReturn(john);
+    ProjectDto project = project(projectId);
+    project.setParticipator(Set.of("john"));
+    when(projectService.getProject(projectId)).thenReturn(project);
+    String file = createRequest();
+    recordLaterProject();
+    Identity left = new Identity("john");
+    assertTrue(holds(left, file, PermissionType.READ));
+
+    when(authenticator.createIdentity("john")).thenReturn(left);
+    service.spaceChanged(ProjectSyncKind.LEAVE, "/spaces/sales", "john");
+    runSubmitted();
+    assertTrue("another space changes nothing", holds(left, file, PermissionType.READ));
+    service.spaceChanged(ProjectSyncKind.LEAVE, "/spaces/hr", "john");
+    runSubmitted();
+    assertFalse(holds(left, file, PermissionType.READ));
+    assertTrue(holds(REQUESTER, file, PermissionType.REMOVE));
+
+    when(authenticator.createIdentity("john")).thenReturn(john);
+    service.spaceChanged(ProjectSyncKind.JOIN, "/spaces/hr", "john");
+    runSubmitted();
+    assertTrue(holds(left, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * The members of a project change: one write of its folder gives or takes the
+   * files of all its requests, one in the recycle bin included. Mutation: write
+   * the first folder only, or skip the write, and this test fails.
+   */
+  @Test
+  public void aProjectsFilesFollowItsMembers() throws Exception {
+    String file = createRequest();
+    String folderInBin = addProjectFolderInBin();
+    storage.writeProjectFolderPermissions(folderInBin, Map.of("mary", new String[] { PermissionType.READ }));
+    projectFolderDAO.record(new ProjectFolderEntity(projectId, "another", folderInBin, WORKSPACE), null);
+    ProjectDto project = project(projectId);
+    project.setManager(Set.of("*:/spaces/hr", "mary"));
+    project.setParticipator(Set.of("paul"));
+    when(authenticator.createIdentity("paul")).thenReturn(new Identity("paul",
+                                                                       List.of(new MembershipEntry("/spaces/hr", "member"))));
+    when(projectService.getProject(projectId)).thenReturn(project);
+
+    service.projectMembersChanged(projectId);
+    runSubmitted();
+
+    assertTrue(holds(new Identity("paul"), file, PermissionType.READ));
+    assertFalse("she is no member of the space", holds(new Identity("mary"), file, PermissionType.READ));
+    assertTrue(holds(new Identity("paul"), folderInBin, PermissionType.READ));
+    assertFalse(holds(new Identity("mary"), folderInBin, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * Once a space has redactors, its members keep the read only; once it is
+   * deleted, they have nothing left. Mutation: find no project of the space and
+   * this test fails.
+   */
+  @Test
+  public void aSpacesProjectsFollowItsRedactors() throws Exception {
+    String file = createRequest();
+    recordLaterProject();
+    assertTrue(holds(MEMBER, file, PermissionType.REMOVE));
+
+    spaceService.getSpaceByGroupId("/spaces/hr").setRedactors(new String[] { "editor" });
+    service.spaceChanged(ProjectSyncKind.REDACTOR, "/spaces/hr", null);
+    runSubmitted();
+    assertFalse(holds(MEMBER, file, PermissionType.REMOVE));
+    assertTrue(holds(MEMBER, file, PermissionType.READ));
+
+    ProjectDto project = project(projectId);
+    project.setParticipator(Set.of());
+    when(projectService.getProject(projectId)).thenReturn(project);
+    when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(null);
+    service.spaceChanged(ProjectSyncKind.SPACE_REMOVED, "/spaces/hr", null);
+    runSubmitted();
+    assertFalse(holds(MEMBER, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * Task answers no project when its query fails: the change waits for the next
+   * run instead of being taken as done. Mutation: trust an empty answer and this
+   * test fails.
+   */
+  @Test
+  public void aFailedLookupOfProjectsIsRetried() throws Exception {
+    String file = createRequest();
+    spaceService.getSpaceByGroupId("/spaces/hr").setRedactors(new String[] { "editor" });
+    List<ProjectDto> projects = List.of(readProject(projectId));
+    when(projectService.findProjects(any(ProjectQuery.class), anyInt(), anyInt())).thenReturn(List.of()).thenReturn(projects);
+
+    service.spaceChanged(ProjectSyncKind.REDACTOR, "/spaces/hr", null);
+    runSubmitted();
+    assertEquals(1, works().get(0).getAttempts());
+    assertTrue(holds(MEMBER, file, PermissionType.REMOVE));
+
+    sweep();
+    assertFalse(holds(MEMBER, file, PermissionType.REMOVE));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * Records the folder of a later project of another space, the one the lookups
+   * expect in Task's answer: the space's own project is found by its members.
+   */
+  private void recordLaterProject() {
+    projectFolderDAO.record(new ProjectFolderEntity(projectId + SALES, ".spaces.sales", "missing", WORKSPACE), null);
+  }
+
+  private String addProjectFolderInBin() throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ExtendedNode folder = (ExtendedNode) ((Node) session.getItem("/drive" + projectId + "/spaces/bin")).addNode("former", "nt:folder");
+      session.save();
+      return folder.getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private ProjectDto readProject(long id) {
+    try {
+      return projectService.getProject(id);
+    } catch (EntityNotFoundException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * Answers Task's query as its DAO does, on the entries of the managers and
+   * the participants.
+   */
+  private static boolean selects(Condition condition, ProjectDto project) {
+    if (condition instanceof AggregateCondition any) {
+      return any.getConditions().stream().anyMatch(one -> selects(one, project));
+    }
+    SingleCondition<?> single = (SingleCondition<?>) condition;
+    if (Conditions.ID.equals(single.getField())) {
+      return ((List<?>) single.getValue()).contains(project.getId());
+    }
+    Set<String> entries = Conditions.MANAGER.equals(single.getField()) ? project.getManager() : project.getParticipator();
+    return ((List<?>) single.getValue()).stream().anyMatch(entries::contains);
+  }
+
   private String createRequest() throws Exception {
     String file = draftFile("form.docx");
     record(draftId);
@@ -793,7 +959,10 @@ public class RequestFolderServiceRepositoryTest {
   }
 
   private ProjectService projects() throws Exception {
-    ProjectService projectService = mock(ProjectService.class);
+    when(projectService.findProjects(any(ProjectQuery.class), anyInt(), anyInt())).thenAnswer(call -> {
+      Condition condition = call.<ProjectQuery> getArgument(0).getCondition();
+      return Stream.of(projectId, projectId + SALES, projectId + PERSONAL).map(this::readProject).filter(project -> selects(condition, project)).toList();
+    });
     when(projectService.getProject(projectId)).thenReturn(project(projectId));
     ProjectDto sales = project(projectId + SALES);
     sales.setManager(Set.of("manager:/spaces/sales"));
@@ -830,7 +999,6 @@ public class RequestFolderServiceRepositoryTest {
     Space space = new Space();
     space.setId("3");
     space.setGroupId("/spaces/hr");
-    SpaceService spaceService = mock(SpaceService.class);
     when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(space);
     Space sales = new Space();
     sales.setId("4");

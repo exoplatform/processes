@@ -121,7 +121,7 @@ public class ProjectFolderDAOsTest {
 
   /**
    * A work is claimed by one token at a time, until its lease expires; only
-   * the token that holds it renews it, gives it back or deletes it, and a
+   * the token that holds it gives it back or deletes it, and a
    * failure alone is counted. Mutation: drop the lease or the token condition
    * of a query, or count a release, and this test fails.
    */
@@ -135,9 +135,6 @@ public class ProjectFolderDAOsTest {
     begin();
     assertTrue(projectSyncDAO.claim(id, "a", 1000, 2000));
     assertFalse("held until its lease expires", projectSyncDAO.claim(id, "b", 2000, 3000));
-    assertTrue(projectSyncDAO.renew(id, "a", 2000, 2500));
-    assertFalse("only its holder renews it", projectSyncDAO.renew(id, "b", 2000, 9000));
-    assertFalse("an expired claim isn't renewed", projectSyncDAO.renew(id, "a", 2501, 9000));
     assertTrue("another node takes an expired one", projectSyncDAO.claim(id, "b", 2501, 4000));
     assertFalse(projectSyncDAO.release(id, "a"));
     assertFalse(projectSyncDAO.releaseFailed(id, "a"));
