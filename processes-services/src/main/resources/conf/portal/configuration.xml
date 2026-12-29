@@ -153,6 +153,18 @@
             <set-method>addListener</set-method>
             <type>org.exoplatform.processes.listener.RequestTaskStateListener</type>
         </component-plugin>
+        <!-- Task announces it inside the update's transaction, which the
+             listener's failure rolls back -->
+        <component-plugin>
+            <name>exo.task.projectChanged</name>
+            <set-method>addListener</set-method>
+            <type>org.exoplatform.processes.listener.RequestTaskProjectListener</type>
+        </component-plugin>
+        <component-plugin>
+            <name>documents.recycleBin.restored</name>
+            <set-method>addListener</set-method>
+            <type>org.exoplatform.processes.listener.RestoredFolderListener</type>
+        </component-plugin>
         <component-plugin>
             <name>exo.task.taskCommentCreation</name>
             <set-method>addListener</set-method>

@@ -183,6 +183,18 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
   }
 
   /**
+   * Finds the requests whose folder is one of those given.
+   *
+   * @param folderIds identifiers of repository nodes, not empty
+   * @return their task ids
+   */
+  public List<Long> findTaskIdsByFolderIds(Collection<String> folderIds) {
+    return getEntityManager().createNamedQuery("ProcessesRequest.findTaskIdsByFolderIds", Long.class)
+                             .setParameter("folderIds", folderIds)
+                             .getResultList();
+  }
+
+  /**
    * Reads the identifier of a request's folder, as it is committed.
    *
    * @param taskId the task id

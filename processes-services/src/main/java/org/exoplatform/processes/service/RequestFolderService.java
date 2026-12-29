@@ -23,14 +23,20 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
+import javax.jcr.Node;
 import javax.jcr.RepositoryException;
+
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import io.meeds.common.ContainerTransactional;
 
@@ -50,6 +56,7 @@ import org.exoplatform.processes.storage.RequestFolderStorage;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.service.AttachmentService;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -92,6 +99,10 @@ public class RequestFolderService {
 
   private static final int           ATTEMPTS_BEFORE_ERROR  = 10;
 
+  private static final int           MAX_MOVES              = 5;
+
+  private static final int           RESTORE_PAGE_SIZE      = 200;
+
   private final RequestFolderStorage requestFolderStorage;
 
   private final RequestDAO           requestDAO;
@@ -116,6 +127,8 @@ public class RequestFolderService {
 
   private final IdentityManager      identityManager;
 
+  private final TrashService         trashService;
+
   private final ProjectAccess        projectAccess;
 
   private final DriveRoots           driveRoots;
@@ -126,6 +139,9 @@ public class RequestFolderService {
 
   /** Runs the works after a commit; until it is given, the job runs them */
   private volatile Executor          executor;
+
+  /** Records the works of the nodes restored */
+  private volatile Executor          insertExecutor;
 
   /** Tries again to record a work; until it is given, it is not recorded */
   private volatile RequestWorkRecorder recorder;
@@ -147,6 +163,7 @@ public class RequestFolderService {
                               TaskService taskService,
                               SpaceService spaceService,
                               IdentityManager identityManager,
+                              TrashService trashService,
                               Authenticator authenticator,
                               InitParams params) {
     this.requestFolderStorage = requestFolderStorage;
@@ -161,6 +178,7 @@ public class RequestFolderService {
     this.taskService = taskService;
     this.spaceService = spaceService;
     this.identityManager = identityManager;
+    this.trashService = trashService;
     this.projectAccess = new ProjectAccess(authenticator);
     this.driveRoots = new DriveRoots(manageDriveService, spaceService);
     String lease = params == null || params.getValueParam("leaseSeconds") == null ? null
@@ -173,6 +191,14 @@ public class RequestFolderService {
    */
   public void setExecutor(Executor executor) {
     this.executor = executor;
+  }
+
+  /**
+   * @param insertExecutor records the works that no transaction of the caller's
+   *          records
+   */
+  public void setInsertExecutor(Executor insertExecutor) {
+    this.insertExecutor = insertExecutor;
   }
 
   /**
@@ -224,6 +250,72 @@ public class RequestFolderService {
     work.setTaskId(taskId);
     work.setDraftId(draftId);
     return projectSyncDAO.create(work).getId();
+  }
+
+  /**
+   * Records, in the transaction of the task's update, the move of its request's
+   * folder, which starts once the update is committed.
+   *
+   * @param taskId a task's id
+   * @param formerProjectId the id of the project it left, 0 for none
+   */
+  @ContainerTransactional(atomic = true)
+  public void taskMoved(long taskId, long formerProjectId) {
+    if (requestDAO.find(taskId) == null) {
+      return;
+    }
+    ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.TASK);
+    work.setProjectId(formerProjectId);
+    work.setTaskId(taskId);
+    submitAfterCommit(projectSyncDAO.create(work).getId());
+  }
+
+  /**
+   * Records, on a thread of its own, that a node came back from the recycle
+   * bin.
+   *
+   * @param nodeId the restored node's identifier
+   */
+  public void nodeRestored(String nodeId) {
+    Executor executorOfInserts = insertExecutor;
+    try {
+      if (executorOfInserts == null) {
+        throw new RejectedExecutionException("The server is not started");
+      }
+      executorOfInserts.execute(() -> recordRestore(nodeId));
+    } catch (RejectedExecutionException e) {
+      LOG.error("The request folders of the restored node {} are not looked for", nodeId, e);
+    }
+  }
+
+  @ContainerTransactional(atomic = true)
+  public long createRestoreWork(String nodeId) {
+    ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.RESTORE);
+    work.setNodeId(nodeId);
+    return projectSyncDAO.create(work).getId();
+  }
+
+  private void recordRestore(String nodeId) {
+    try {
+      submit(createRestoreWork(nodeId));
+    } catch (RuntimeException e) {
+      LOG.error("The request folders of the restored node {} are not looked for", nodeId, e);
+    }
+  }
+
+  /**
+   * Submits a work once the transaction that records it is committed; when no
+   * hook can tell it, the job runs the work.
+   */
+  private void submitAfterCommit(long workId) {
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void afterCommit() {
+          submit(workId);
+        }
+      });
+    }
   }
 
   /**
@@ -369,12 +461,17 @@ public class RequestFolderService {
     try {
       RequestLifeCycle.restartTransaction();
       work = projectSyncDAO.find(workId);
-      if (work.getKind() != ProjectSyncKind.REPAIR) {
+      boolean ended = switch (work.getKind()) {
+      case REPAIR -> repair(work);
+      case TASK -> followTask(work);
+      case RESTORE -> followRestore(work.getNodeId());
+      default -> false;
+      };
+      if (ended) {
+        delete(workId, token);
+      } else {
         release(workId, token);
-        return;
       }
-      repair(work);
-      delete(workId, token);
     } catch (Exception e) {
       logFailure(workId, work, e);
       releaseFailed(workId, token);
@@ -405,13 +502,20 @@ public class RequestFolderService {
   /**
    * Finishes the folder of a request, made when missing, then the rest under
    * its project's lock.
+   *
+   * @return false when the folder is in the recycle bin: the work waits
    */
-  private void repair(ProjectSyncEntity work) throws Exception {
+  private boolean repair(ProjectSyncEntity work) throws Exception {
     long taskId = work.getTaskId();
     long projectId = work.getProjectId();
     RequestEntity request = requestDAO.find(taskId);
-    if (request == null || getTask(taskId) == null) {
-      return;
+    String recordedId = requestDAO.findFolderId(taskId);
+    if (request == null || getTask(taskId) == null || RequestEntity.LEGACY_FOLDER.equals(recordedId)) {
+      return true;
+    }
+    if (recordedId != null && isInBin(requestFolderStorage.getPath(recordedId))) {
+      LOG.debug("The folder of the request {} is in the recycle bin: its work waits", taskId);
+      return false;
     }
     long requesterId = request.getCreatorId();
     ProjectDrive drive = getDrive(projectId, requesterId);
@@ -423,14 +527,175 @@ public class RequestFolderService {
     if (movedTaskWork != null) {
       submit(movedTaskWork);
     }
+    return true;
+  }
+
+  /**
+   * Moves the folder of a request under its task's project. The project is read
+   * again under the locks: when it changed meanwhile, the move starts again.
+   *
+   * @return false when the folder is in the recycle bin: the work waits
+   */
+  private boolean followTask(ProjectSyncEntity work) throws Exception {
+    long taskId = work.getTaskId();
+    RequestEntity request = requestDAO.find(taskId);
+    String folderId = request == null ? null : findFolder(taskId, work.getProjectId(), request.getCreatorId());
+    for (int attempt = 0; attempt < MAX_MOVES; attempt++) {
+      String path = folderId == null ? null : requestFolderStorage.getPath(folderId);
+      RequestLifeCycle.restartTransaction();
+      TaskDto task = path == null ? null : getTask(taskId);
+      if (task == null) {
+        return true;
+      }
+      if (isInBin(path)) {
+        LOG.debug("The folder of the request {} is in the recycle bin: its move waits", taskId);
+        return false;
+      }
+      long targetId = getProjectId(task);
+      String sourceFolderId = requestFolderStorage.getParentId(folderId);
+      ProjectFolderEntity source = projectFolderDAO.findByFolderIds(List.of(sourceFolderId)).stream().findFirst().orElse(null);
+      // A project with no space keeps the folder in the drive it is in
+      ProjectDrive drive = source != null && getSpace(targetId) == null ? new ProjectDrive(source.getDrive(), getDriveRoot(path))
+                                                                        : getDrive(targetId, request.getCreatorId());
+      String targetFolderId = getProjectFolder(targetId, drive);
+      Long sourceId = source == null ? null : source.getProjectId();
+      if (sourceId != null) {
+        projectLockDAO.createIfMissing(sourceId);
+      }
+      // The reads made under the locks reach the database
+      RequestLifeCycle.restartTransaction();
+      if (moveFolder(request, folderId, sourceId, sourceFolderId, targetId, targetFolderId)) {
+        return true;
+      }
+    }
+    throw new IllegalStateException("The task " + taskId + " changes project faster than its folder moves");
+  }
+
+  /**
+   * Moves the folder of a request between two projects, both locked in the
+   * order of their ids. The target's list is written when its folder never had
+   * it.
+   *
+   * @return false, nothing being moved, when the task or the folder is no longer
+   *         where it was read
+   */
+  @ContainerTransactional(atomic = true)
+  public boolean moveFolder(RequestEntity request,
+                            String folderId,
+                            Long sourceId,
+                            String sourceFolderId,
+                            long targetId,
+                            String targetFolderId) throws RepositoryException {
+    long taskId = request.getTaskId();
+    Stream.of(sourceId, targetId).filter(Objects::nonNull).distinct().sorted().forEach(projectLockDAO::lock);
+    TaskDto task = getTask(taskId);
+    if (task == null || requestDAO.find(taskId) == null) {
+      return true;
+    }
+    if (getProjectId(task) != targetId || !requestFolderStorage.getParentId(folderId).equals(sourceFolderId)) {
+      return false;
+    }
+    requestFolderStorage.moveRequestFolder(folderId, targetFolderId, taskId);
+    if (sourceId == null) {
+      // Restored out of a project's folder, it was given a list of its own
+      requestFolderStorage.finishRequestFolder(folderId, getUserName(request.getCreatorId()));
+      requestFolderStorage.putChildrenBackOnInheritance(folderId);
+    }
+    for (String nodeId : requestFolderStorage.getNodesAside(targetFolderId, taskId)) {
+      requestFolderStorage.putBackOnInheritance(nodeId);
+    }
+    writeFirstList(targetId, targetFolderId);
+    return true;
+  }
+
+  /**
+   * Finds the folder of a request, looked up once under the project the task
+   * left when none is recorded.
+   *
+   * @return its identifier, or null when the request has none that follows its
+   *         task
+   */
+  private String findFolder(long taskId, long formerProjectId, long requesterId) throws RepositoryException {
+    String recordedId = requestDAO.findFolderId(taskId);
+    if (recordedId != null) {
+      return RequestEntity.NO_FOLDER.equals(recordedId) || RequestEntity.LEGACY_FOLDER.equals(recordedId) ? null : recordedId;
+    }
+    for (ProjectFolderEntity projectFolder : projectFolderDAO.findByProjectId(formerProjectId)) {
+      String folderId = requestFolderStorage.findRequestFolder(projectFolder.getFolderId(), taskId, getUserName(requesterId));
+      if (folderId != null) {
+        requestDAO.recordFolderId(taskId, folderId, null);
+        return folderId;
+      }
+    }
+    if (!projectSyncDAO.hasCreation(taskId)) {
+      requestDAO.recordFolderId(taskId, RequestEntity.NO_FOLDER, null);
+    }
+    return null;
+  }
+
+  /**
+   * Records a work for each request and each project whose folder a restored
+   * node is, holds or lies in.
+   */
+  private boolean followRestore(String nodeId) throws RepositoryException {
+    List<String> folderIds = requestFolderStorage.getFoldersAround(nodeId);
+    for (int from = 0; from < folderIds.size(); from += RESTORE_PAGE_SIZE) {
+      createRestoredWorks(folderIds.subList(from, Math.min(from + RESTORE_PAGE_SIZE, folderIds.size()))).forEach(this::submit);
+    }
+    return true;
+  }
+
+  @ContainerTransactional(atomic = true)
+  public List<Long> createRestoredWorks(List<String> folderIds) {
+    List<ProjectSyncEntity> works = new ArrayList<>();
+    for (Long taskId : requestDAO.findTaskIdsByFolderIds(folderIds)) {
+      TaskDto task = getTask(taskId);
+      if (task != null) {
+        ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.REPAIR);
+        work.setProjectId(getProjectId(task));
+        work.setTaskId(taskId);
+        works.add(work);
+      }
+    }
+    for (ProjectFolderEntity folder : projectFolderDAO.findByFolderIds(folderIds)) {
+      ProjectSyncEntity work = new ProjectSyncEntity(ProjectSyncKind.PROJECT);
+      work.setProjectId(folder.getProjectId());
+      works.add(work);
+    }
+    return works.stream().map(work -> projectSyncDAO.create(work).getId()).toList();
+  }
+
+  private void writeFirstList(long projectId, String projectFolderId) throws RepositoryException {
+    ProjectDto project = getProject(projectId);
+    if (project != null && requestFolderStorage.hasFixedPermissions(projectFolderId)) {
+      requestFolderStorage.writeProjectFolderPermissions(projectFolderId,
+                                                         projectAccess.getPermissions(project, getSpace(projectId)));
+    }
+  }
+
+  private boolean isInBin(String path) throws RepositoryException {
+    Node bin = path == null ? null : trashService.getTrashHomeNode();
+    return bin != null && path.startsWith(bin.getPath() + "/");
+  }
+
+  /**
+   * @return the root of the drive that holds a request's folder, three levels
+   *         above it
+   */
+  private static String getDriveRoot(String requestFolderPath) {
+    String root = requestFolderPath;
+    for (int level = 0; level < 3; level++) {
+      root = root.substring(0, root.lastIndexOf('/'));
+    }
+    return root;
   }
 
   /**
    * Writes the project's list if its folder never had it, moves the draft's
    * files into the request's folder and makes each node below it follow it.
    *
-   * @return the id of the work that moves the folder, when its task has left
-   *         the project meanwhile, or null
+   * @return the id of the work that moves the folder, when it isn't in its
+   *         task's project, or null
    */
   @ContainerTransactional(atomic = true)
   public Long finishFolder(long projectId,
@@ -444,11 +709,7 @@ public class RequestFolderService {
     if (task == null) {
       return null;
     }
-    ProjectDto project = getProject(projectId);
-    if (project != null && requestFolderStorage.hasFixedPermissions(projectFolderId)) {
-      requestFolderStorage.writeProjectFolderPermissions(projectFolderId,
-                                                         projectAccess.getPermissions(project, getSpace(projectId)));
-    }
+    writeFirstList(projectId, projectFolderId);
     if (draftId != null) {
       moveDraftFiles(taskId, draftId, folderId, drive);
     }
@@ -456,7 +717,7 @@ public class RequestFolderService {
     for (String nodeId : requestFolderStorage.getNodesAside(projectFolderId, taskId)) {
       requestFolderStorage.putBackOnInheritance(nodeId);
     }
-    if (getProjectId(task) == projectId) {
+    if (getProjectId(task) == projectId && requestFolderStorage.getParentId(folderId).equals(projectFolderId)) {
       return null;
     }
     ProjectSyncEntity move = new ProjectSyncEntity(ProjectSyncKind.TASK);

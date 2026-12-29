@@ -87,6 +87,7 @@ class ProcessesRepairInsertServiceTest {
       verify(folders).setExecutor(context.getBean("processesRequestFolderExecutor", ThreadPoolTaskExecutor.class));
       ThreadPoolTaskExecutor inserts = context.getBean("processesRepairInsertExecutor", ThreadPoolTaskExecutor.class);
       assertEquals(1, inserts.getMaxPoolSize());
+      verify(folders).setInsertExecutor(inserts);
       context.getBean(ProcessesRepairInsertService.class).record(1, 2, 3);
       verify(folders, timeout(2000)).recordWork(1, 2, 3);
       assertEquals(1, inserts.getThreadPoolExecutor().getTaskCount());

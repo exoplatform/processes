@@ -16,6 +16,7 @@
  */
 package org.exoplatform.processes.dao;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.exoplatform.commons.persistence.impl.GenericDAOJPAImpl;
@@ -73,6 +74,18 @@ public class ProjectFolderDAO extends GenericDAOJPAImpl<ProjectFolderEntity, Pro
       }
       return false;
     }
+  }
+
+  /**
+   * Finds the projects whose folder is one of those given.
+   *
+   * @param folderIds identifiers of repository nodes, not empty
+   * @return the records that name one of them
+   */
+  public List<ProjectFolderEntity> findByFolderIds(Collection<String> folderIds) {
+    return getEntityManager().createNamedQuery("ProcessesProjectFolder.findByFolderIds", ProjectFolderEntity.class)
+                             .setParameter("folderIds", folderIds)
+                             .getResultList();
   }
 
   /**

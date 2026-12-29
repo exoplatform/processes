@@ -128,6 +128,17 @@ public class ProjectSyncDAO extends GenericDAOJPAImpl<ProjectSyncEntity, Long> {
     getEntityManager().createNamedQuery("ProcessesProjectSync.deleteByTaskId").setParameter("taskId", taskId).executeUpdate();
   }
 
+  /**
+   * @param taskId a request's task id
+   * @return true while the creation of its folder is in flight, or stopped and
+   *         not finished yet
+   */
+  public boolean hasCreation(long taskId) {
+    return getEntityManager().createNamedQuery("ProcessesProjectSync.countCreations", Long.class)
+                             .setParameter("taskId", taskId)
+                             .getSingleResult() > 0;
+  }
+
   private Query onRow(String query, long id, String token) {
     return getEntityManager().createNamedQuery("ProcessesProjectSync." + query).setParameter("id", id).setParameter("token", token);
   }

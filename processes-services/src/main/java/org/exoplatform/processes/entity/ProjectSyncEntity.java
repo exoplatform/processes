@@ -48,6 +48,7 @@ import lombok.NoArgsConstructor;
 @NamedQuery(name = "ProcessesProjectSync.deleteClaimed", query = "DELETE FROM ProcessesProjectSync s WHERE s.id = :id AND s.owner = :token")
 @NamedQuery(name = "ProcessesProjectSync.findByOwner", query = "SELECT s FROM ProcessesProjectSync s WHERE s.owner = :token")
 @NamedQuery(name = "ProcessesProjectSync.deleteByTaskId", query = "DELETE FROM ProcessesProjectSync s WHERE s.taskId = :taskId")
+@NamedQuery(name = "ProcessesProjectSync.countCreations", query = "SELECT COUNT(s) FROM ProcessesProjectSync s WHERE s.taskId = :taskId AND s.draftId IS NOT NULL")
 @Table(name = "PROCESSES_PROJECT_SYNC")
 @Data
 @NoArgsConstructor
