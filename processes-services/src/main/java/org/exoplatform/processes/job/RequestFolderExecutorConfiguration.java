@@ -45,11 +45,14 @@ public class RequestFolderExecutorConfiguration {
   }
 
   /**
+   * @param requestFolderService submits the works to record
    * @return the executor that records the works, which never waits behind one
    */
   @Bean
-  public ThreadPoolTaskExecutor processesRepairInsertExecutor() {
-    return newExecutor(1, "processes-request-works-");
+  public ThreadPoolTaskExecutor processesRepairInsertExecutor(RequestFolderService requestFolderService) {
+    ThreadPoolTaskExecutor executor = newExecutor(1, "processes-request-works-");
+    requestFolderService.setInsertExecutor(executor);
+    return executor;
   }
 
   private static ThreadPoolTaskExecutor newExecutor(int threads, String threadNamePrefix) {

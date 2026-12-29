@@ -77,6 +77,7 @@ import org.exoplatform.processes.storage.RequestFolderStorage;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.service.AttachmentService;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -120,6 +121,15 @@ public class RequestFolderServiceRepositoryTest {
   private static final String               WORKSPACE            = "collaboration";
 
   private static final long                 REQUESTER_ID         = 5L;
+
+  /** What the ids of the project of another space, and of one with no space, add to the project's */
+  private static final long                 SALES                = 300L;
+
+  private static final long                 PERSONAL             = 400L;
+
+  private static final Identity             SALES_MEMBER         =
+                                                         new Identity("seller",
+                                                                      List.of(new MembershipEntry("/spaces/sales", "member")));
 
   private static final Identity             REQUESTER            = new Identity("requester");
 
@@ -206,12 +216,10 @@ public class RequestFolderServiceRepositoryTest {
     driveRoot = "/drive" + projectId + "/spaces/hr";
     Session session = repository.getSystemSession(WORKSPACE);
     try {
-      session.getRootNode()
-             .addNode("drive" + projectId, "nt:unstructured")
-             .addNode("spaces", "nt:unstructured")
-             .addNode("hr", "nt:unstructured")
-             .addNode("workdraft", "nt:folder")
-             .addNode(String.valueOf(draftId), "nt:folder");
+      Node spaces = session.getRootNode().addNode("drive" + projectId, "nt:unstructured").addNode("spaces", "nt:unstructured");
+      spaces.addNode("hr", "nt:unstructured").addNode("workdraft", "nt:folder").addNode(String.valueOf(draftId), "nt:folder");
+      spaces.addNode("sales", "nt:unstructured");
+      spaces.addNode("bin", "nt:unstructured");
       session.save();
     } finally {
       session.logout();
@@ -233,9 +241,11 @@ public class RequestFolderServiceRepositoryTest {
                                        taskService,
                                        spaces(),
                                        identities(),
+                                       bin(),
                                        authenticator,
                                        null);
     service.setExecutor(submitted::add);
+    service.setInsertExecutor(Runnable::run);
     service.setRecorder((project, task, draft) -> retried.add(List.of(project, task, draft)));
   }
 
@@ -516,6 +526,165 @@ public class RequestFolderServiceRepositoryTest {
     assertEquals(List.of(), works());
   }
 
+  /**
+   * The folder of a request follows its task into another space's project: its
+   * new members read the files, the former ones no longer do, and the requester
+   * keeps every right. Mutation: move nothing, or don't write the new project's
+   * list, and this test fails.
+   */
+  @Test
+  public void aMovedTasksFilesFollowIt() throws Exception {
+    String file = createRequest();
+
+    moveTask(projectId + SALES);
+    runSubmitted();
+
+    assertEquals("/drive" + projectId + "/spaces/sales/processes-requests/" + (projectId + SALES) + "/" + taskId + "/form.docx",
+                 pathOf(file));
+    assertTrue(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertFalse(holds(MEMBER, file, PermissionType.READ));
+    assertTrue(holds(REQUESTER, file, PermissionType.REMOVE));
+    assertEquals(List.of(), works());
+
+    moveTask(projectId);
+    runSubmitted();
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
+  }
+
+  /**
+   * A project with no space, and no project at all, keep the folder in the
+   * drive it is in; with no project, only the requester and the platform read
+   * it. Mutation: resolve the drive of the new project and this test fails.
+   */
+  @Test
+  public void aFolderWithNoSpaceToGoToStaysInItsDrive() throws Exception {
+    String file = createRequest();
+
+    moveTask(projectId + PERSONAL);
+    runSubmitted();
+    assertEquals(driveRoot + "/processes-requests/" + (projectId + PERSONAL) + "/" + taskId + "/form.docx", pathOf(file));
+    assertTrue(holds(new Identity("paul"), file, PermissionType.READ));
+    assertFalse(holds(MEMBER, file, PermissionType.READ));
+
+    moveTask(0);
+    runSubmitted();
+    assertEquals(driveRoot + "/processes-requests/none/" + taskId + "/form.docx", pathOf(file));
+    assertFalse(holds(new Identity("paul"), file, PermissionType.READ));
+    assertTrue(holds(REQUESTER, file, PermissionType.REMOVE));
+  }
+
+  /**
+   * A task that changes project again before its folder's locks are taken
+   * takes the folder to the last one. Mutation: trust the project read before
+   * the locks and this test fails.
+   */
+  @Test
+  public void aTaskMovedTwiceTakesItsFolderToTheLastProject() throws Exception {
+    String file = createRequest();
+    moveTask(projectId + PERSONAL);
+    TaskDto first = taskService.getTask(taskId);
+    task(taskId, projectId + SALES);
+    TaskDto last = taskService.getTask(taskId);
+    when(taskService.getTask(taskId)).thenReturn(first, last);
+
+    runSubmitted();
+
+    assertEquals("/drive" + projectId + "/spaces/sales/processes-requests/" + (projectId + SALES) + "/" + taskId + "/form.docx",
+                 pathOf(file));
+  }
+
+  /**
+   * A folder in the recycle bin isn't moved out of it: its work waits, no
+   * failure counted, and once restored the folder goes to its task's project,
+   * with no list of its own. Mutation: move it, count a failure, or leave a
+   * restored folder where it is, and this test fails.
+   */
+  @Test
+  public void aFolderInTheBinWaitsForItsRestore() throws Exception {
+    String file = createRequest();
+    String folder = requestDAO.findFolderId(taskId);
+    String bin = "/drive" + projectId + "/spaces/bin/" + taskId;
+    moveNode(pathOf(folder), bin);
+    moveTask(projectId + SALES);
+    runSubmitted();
+    assertEquals(bin + "/form.docx", pathOf(file));
+    assertEquals(0, works().get(0).getAttempts());
+    clearWorks();
+
+    moveNode(bin, driveRoot + "/" + taskId);
+    service.nodeRestored(folder);
+    while (!submitted.isEmpty()) {
+      runSubmitted();
+    }
+
+    assertEquals("/drive" + projectId + "/spaces/sales/processes-requests/" + (projectId + SALES) + "/" + taskId + "/form.docx",
+                 pathOf(file));
+    assertFalse(holds(MEMBER, file, PermissionType.READ));
+    assertTrue(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertTrue(holds(REQUESTER, file, PermissionType.REMOVE));
+  }
+
+  /**
+   * A task that is no request's records nothing; a request with no folder
+   * says so, unless its folder is still being made. Mutation: record a work for
+   * any task, or write it while the creation runs, and this test fails.
+   */
+  @Test
+  public void aTaskWithNoFolderHasNothingToMove() throws Exception {
+    service.taskMoved(taskId, projectId);
+    assertEquals(List.of(), works());
+
+    record(draftId);
+    moveTask(projectId + SALES);
+    runSubmitted();
+    assertNull("its creation is in flight", requestDAO.findFolderId(taskId));
+
+    clearWorks();
+    moveTask(projectId + PERSONAL);
+    runSubmitted();
+    assertEquals(RequestEntity.NO_FOLDER, requestDAO.findFolderId(taskId));
+  }
+
+  private String createRequest() throws Exception {
+    String file = draftFile("form.docx");
+    record(draftId);
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+    runSubmitted();
+    return file;
+  }
+
+  private void moveTask(long newProjectId) throws Exception {
+    TaskDto former = taskService.getTask(taskId);
+    task(taskId, newProjectId);
+    long formerProjectId = former.getStatus() == null ? 0 : former.getStatus().getProject().getId();
+    service.taskMoved(taskId, formerProjectId);
+  }
+
+  private void clearWorks() throws Exception {
+    try (var statement = connection.createStatement()) {
+      statement.executeUpdate("DELETE FROM PROCESSES_PROJECT_SYNC");
+      connection.commit();
+    }
+    submitted.clear();
+  }
+
+  private void moveNode(String from, String to) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      session.getWorkspace().move(from, to);
+    } finally {
+      session.logout();
+    }
+  }
+
+  private TrashService bin() throws Exception {
+    Node home = mock(Node.class);
+    when(home.getPath()).thenReturn("/drive" + projectId + "/spaces/bin");
+    TrashService trashService = mock(TrashService.class);
+    when(trashService.getTrashHomeNode()).thenReturn(home);
+    return trashService;
+  }
+
   private void record(Long draft) {
     service.recordRequest(new RequestEntity(taskId, 1L, REQUESTER_ID, false, false), projectId, draft);
   }
@@ -613,6 +782,10 @@ public class RequestFolderServiceRepositoryTest {
     drive.setHomePath(driveRoot);
     ManageDriveService manageDriveService = mock(ManageDriveService.class);
     when(manageDriveService.getGroupDrive("/spaces/hr")).thenReturn(drive);
+    DriveData sales = new DriveData();
+    sales.setName(".spaces.sales");
+    sales.setHomePath("/drive" + projectId + "/spaces/sales");
+    when(manageDriveService.getGroupDrive("/spaces/sales")).thenReturn(sales);
     DriveData template = new DriveData();
     template.setHomePath("/drive" + projectId + "${groupId}");
     when(manageDriveService.getGroupDriveTemplate()).thenReturn(template);
@@ -622,16 +795,26 @@ public class RequestFolderServiceRepositoryTest {
   private ProjectService projects() throws Exception {
     ProjectService projectService = mock(ProjectService.class);
     when(projectService.getProject(projectId)).thenReturn(project(projectId));
+    ProjectDto sales = project(projectId + SALES);
+    sales.setManager(Set.of("manager:/spaces/sales"));
+    sales.setParticipator(Set.of("member:/spaces/sales"));
+    when(projectService.getProject(projectId + SALES)).thenReturn(sales);
+    ProjectDto personal = project(projectId + PERSONAL);
+    personal.setManager(Set.of("mary"));
+    personal.setParticipator(Set.of("paul"));
+    when(projectService.getProject(projectId + PERSONAL)).thenReturn(personal);
     task(taskId, projectId);
     return projectService;
   }
 
   private void task(long id, long project) throws Exception {
-    StatusDto status = new StatusDto();
-    status.setProject(project(project));
     TaskDto task = new TaskDto();
     task.setId(id);
-    task.setStatus(status);
+    if (project > 0) {
+      StatusDto status = new StatusDto();
+      status.setProject(project(project));
+      task.setStatus(status);
+    }
     when(taskService.getTask(id)).thenReturn(task);
   }
 
@@ -649,6 +832,10 @@ public class RequestFolderServiceRepositoryTest {
     space.setGroupId("/spaces/hr");
     SpaceService spaceService = mock(SpaceService.class);
     when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(space);
+    Space sales = new Space();
+    sales.setId("4");
+    sales.setGroupId("/spaces/sales");
+    when(spaceService.getSpaceByGroupId("/spaces/sales")).thenReturn(sales);
     return spaceService;
   }
 

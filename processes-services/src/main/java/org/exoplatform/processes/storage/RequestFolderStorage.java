@@ -464,6 +464,98 @@ public class RequestFolderStorage {
   }
 
   /**
+   * @param nodeId a node's identifier
+   * @return its path, null when it no longer exists
+   */
+  public String getPath(String nodeId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      return getNode(session, nodeId).getPath();
+    } catch (ItemNotFoundException e) {
+      return null;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * @param nodeId a node's identifier
+   * @return the identifier of the node that holds it
+   */
+  public String getParentId(String nodeId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      return ((ExtendedNode) getNode(session, nodeId).getParent()).getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Finds the folder of a request that has none recorded, by its name; one a
+   * member made for themselves isn't it.
+   *
+   * @param projectFolderId the identifier of the project's folder
+   * @param taskId the request's task id
+   * @param requester the requester's user name
+   * @return the folder's identifier, or null
+   */
+  public String findRequestFolder(String projectFolderId, long taskId, String requester) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode projectFolder = getNode(session, projectFolderId);
+      if (!projectFolder.hasNode(String.valueOf(taskId))) {
+        return null;
+      }
+      ExtendedNode folder = (ExtendedNode) projectFolder.getNode(String.valueOf(taskId));
+      boolean isRequestFolder = folder.isNodeType(NodetypeConstant.NT_FOLDER)
+          && (isOwnedByPlatform(folder) || requester.equals(folder.getProperty(OWNER_PROPERTY).getString()));
+      return isRequestFolder ? folder.getIdentifier() : null;
+    } catch (ItemNotFoundException e) {
+      return null;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Lists a node, those that hold it and the folders below it: the requests'
+   * and the projects' folders among them are those the node concerns.
+   *
+   * @param nodeId the node's identifier
+   * @return the identifiers, none when the node no longer exists
+   */
+  public List<String> getFoldersAround(String nodeId) throws RepositoryException {
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      ExtendedNode node = getNode(session, nodeId);
+      Node ancestor = node;
+      while (ancestor.getDepth() > 0) {
+        ancestor = ancestor.getParent();
+        nodeIds.add(((ExtendedNode) ancestor).getIdentifier());
+      }
+      addFolders(node, nodeIds);
+      return nodeIds;
+    } catch (ItemNotFoundException e) {
+      return List.of();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private void addFolders(Node node, List<String> nodeIds) throws RepositoryException {
+    nodeIds.add(((ExtendedNode) node).getIdentifier());
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      Node child = children.nextNode();
+      if (child.isNodeType(NodetypeConstant.NT_FOLDER) || child.isNodeType(NodetypeConstant.NT_UNSTRUCTURED)) {
+        addFolders(child, nodeIds);
+      }
+    }
+  }
+
+  /**
    * Lists the nodes that were renamed to free the path of a request's folder.
    *
    * @param projectFolderId the identifier of the project's folder

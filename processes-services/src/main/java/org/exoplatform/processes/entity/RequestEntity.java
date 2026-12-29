@@ -43,6 +43,7 @@ import lombok.NoArgsConstructor;
 @NamedQuery(name = "ProcessesRequest.findWithoutStateAfter", query = "SELECT r FROM ProcessesRequest r WHERE r.canceled IS NULL AND r.archived IS NULL AND r.taskId > :afterTaskId ORDER BY r.taskId")
 @NamedQuery(name = "ProcessesRequest.fillState", query = "UPDATE ProcessesRequest r SET r.canceled = :canceled, r.archived = :archived WHERE r.taskId IN :taskIds AND r.canceled IS NULL AND r.archived IS NULL")
 @NamedQuery(name = "ProcessesRequest.findFolderId", query = "SELECT r.folderId FROM ProcessesRequest r WHERE r.taskId = :taskId")
+@NamedQuery(name = "ProcessesRequest.findTaskIdsByFolderIds", query = "SELECT r.taskId FROM ProcessesRequest r WHERE r.folderId IN (:folderIds) ORDER BY r.taskId")
 @NamedQuery(name = "ProcessesRequest.updateFolderId", query = "UPDATE ProcessesRequest r SET r.folderId = :folderId WHERE r.taskId = :taskId AND (r.folderId IS NULL OR r.folderId = :formerFolderId OR r.folderId = 'NONE')")
 @Table(name = "PROCESSES_REQUEST")
 @DynamicUpdate
