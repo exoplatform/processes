@@ -39,6 +39,7 @@ import java.util.Set;
 import javax.ws.rs.ext.RuntimeDelegate;
 
 import org.apache.commons.lang3.StringUtils;
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.task.dto.LabelDto;
 import org.mockito.InOrder;
 import org.exoplatform.portal.config.UserACL;
@@ -112,6 +113,8 @@ import org.exoplatform.task.util.UserUtil;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesStorageImplTest {
+
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
 
   private static final MockedStatic<CommonsUtils>   COMMONS_UTILS   = mockStatic(CommonsUtils.class);
 
@@ -196,7 +199,8 @@ public class ProcessesStorageImplTest {
                                                      fileService,
                                                      userACL,
                                                      labelService,
-                                                     commentService);
+                                                     commentService,
+                                                     requestFolderService);
 
   }
 
@@ -664,7 +668,7 @@ public class ProcessesStorageImplTest {
 
     verify(taskService).createTask(createdTask.capture());
     assertEquals(Long.valueOf(3L), createdTask.getValue().getStatus().getId());
-    verify(requestDAO).create(new RequestEntity(40L, 3L, 1L, Boolean.FALSE, Boolean.FALSE));
+    verify(requestFolderService).recordRequest(new RequestEntity(40L, 3L, 1L, Boolean.FALSE, Boolean.FALSE), 9L, null);
     assertEquals("the created request names its process, which its answer shows", 3L, created.getWorkFlowId());
   }
 
@@ -694,8 +698,8 @@ public class ProcessesStorageImplTest {
     Work created = processesStorage.saveWork(work, 1L);
 
     assertNotNull(created);
-    InOrder order = inOrder(requestDAO, labelService);
-    order.verify(requestDAO).create(new RequestEntity(40L, 3L, 1L, Boolean.FALSE, Boolean.FALSE));
+    InOrder order = inOrder(requestFolderService, labelService);
+    order.verify(requestFolderService).recordRequest(new RequestEntity(40L, 3L, 1L, Boolean.FALSE, Boolean.FALSE), 9L, null);
     order.verify(labelService).addTaskToLabel(any(TaskDto.class), eq(11L));
     order.verify(labelService).addTaskToLabel(any(TaskDto.class), eq(14L));
     verify(labelService, never()).addTaskToLabel(any(TaskDto.class), eq(12L));
@@ -752,13 +756,16 @@ public class ProcessesStorageImplTest {
     Work work = newRequest();
     work.setDraftId(8L);
     when(statusService.getDefaultStatus(9L)).thenReturn(status(7L, "To Do"));
-    doThrow(new jakarta.persistence.PersistenceException("the process is gone")).when(requestDAO).create(any(RequestEntity.class));
+    doThrow(new jakarta.persistence.PersistenceException("the process is gone")).when(requestFolderService)
+                                                                                .recordRequest(any(RequestEntity.class),
+                                                                                               anyLong(),
+                                                                                               eq(8L));
 
     assertThrows(IllegalStateException.class, () -> processesStorage.saveWork(work, 1L));
 
     verify(taskService).removeTask(40L);
     verify(workDraftDAO, never()).delete(any());
-    verify(processesAttachmentService, never()).moveAttachmentsToEntity(any(), anyLong(), anyLong(), any(), anyLong(), any(), anyLong());
+    verify(requestFolderService, never()).createRequestFolder(anyLong(), anyLong(), anyLong(), anyLong(), any());
   }
 
   /**
@@ -1013,9 +1020,15 @@ public class ProcessesStorageImplTest {
     WorkFlow workFlow = new WorkFlow();
     workFlow.setProjectId(1L);
     when(taskDto.getId()).thenReturn(1L);
+    List<Attachment> brought = List.of(new Attachment());
+    when(requestFolderService.bringFiles(1L, 1L, 1L, new ArrayList<>())).thenReturn(brought);
     when(workDraftDAO.find(1L)).thenReturn(WorkEntity);
     processesStorage.saveWork(work, 1L);
-    verify(processesAttachmentService, times(1)).moveAttachmentsToEntity(new ArrayList<Attachment>(), 1L, 1L, "workdraft", 1L, "task", 1L);
+    // The files are brought before the task exists, and those brought are the request's
+    InOrder order = inOrder(requestFolderService, taskService);
+    order.verify(requestFolderService).bringFiles(1L, 1L, 1L, new ArrayList<>());
+    order.verify(taskService).createTask(taskDto);
+    order.verify(requestFolderService).createRequestFolder(1L, 1L, 1L, 1L, brought);
     verify(workDraftDAO, times(1)).delete(WorkEntity);
     when(projectService.getProject(work.getProjectId())).thenThrow(EntityNotFoundException.class);
 

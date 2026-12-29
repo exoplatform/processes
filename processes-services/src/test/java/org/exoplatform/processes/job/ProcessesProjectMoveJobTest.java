@@ -42,12 +42,15 @@ import org.springframework.scheduling.config.FixedDelayTask;
 import io.meeds.common.ContainerTransactional;
 
 import org.exoplatform.processes.service.ProcessesProjectMoveService;
+import org.exoplatform.processes.service.RequestFolderService;
 
 /**
  * The job that runs the moves of requests: glue only, silent until the server
  * is started, its period read from the settings.
  */
 class ProcessesProjectMoveJobTest {
+
+  private final RequestFolderService requestFolderService = mock(RequestFolderService.class);
 
   /**
    * The job runs the service's sweep once the server is started, never before.
@@ -58,8 +61,10 @@ class ProcessesProjectMoveJobTest {
     ProcessesProjectMoveService moveService = mock(ProcessesProjectMoveService.class);
     job(moveService, false).moveRequests();
     verify(moveService, never()).sweep();
+    verify(requestFolderService, never()).sweep();
     job(moveService, true).moveRequests();
     verify(moveService).sweep();
+    verify(requestFolderService).sweep();
   }
 
   /**
@@ -98,6 +103,7 @@ class ProcessesProjectMoveJobTest {
              .getPropertySources()
              .addFirst(new MapPropertySource("test", java.util.Map.of(ProcessesMoveSettings.SWEEP_PERIOD, value)));
       context.registerBean(ProcessesProjectMoveService.class, () -> mock(ProcessesProjectMoveService.class));
+      context.registerBean(RequestFolderService.class, () -> requestFolderService);
       context.register(ProcessesMoveSettings.class, ProcessesProjectMoveJob.class);
       context.refresh();
       FixedDelayTask task = (FixedDelayTask) context.getBean(ScheduledAnnotationBeanPostProcessor.class)
@@ -132,8 +138,8 @@ class ProcessesProjectMoveJobTest {
     return new ProcessesMoveSettings(environment).getSweepPeriodSeconds();
   }
 
-  private static ProcessesProjectMoveJob job(ProcessesProjectMoveService moveService, boolean started) {
-    return new ProcessesProjectMoveJob(moveService) {
+  private ProcessesProjectMoveJob job(ProcessesProjectMoveService moveService, boolean started) {
+    return new ProcessesProjectMoveJob(moveService, requestFolderService) {
       @Override
       protected boolean isServerStarted() {
         return started;

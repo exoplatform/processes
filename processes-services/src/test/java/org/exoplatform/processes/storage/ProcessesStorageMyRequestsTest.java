@@ -40,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
@@ -64,6 +65,8 @@ import org.exoplatform.task.service.TaskService;
  */
 @ExtendWith(MockitoExtension.class)
 class ProcessesStorageMyRequestsTest {
+
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
 
   private static final long   USER_ID      = 7L;
 
@@ -107,7 +110,8 @@ class ProcessesStorageMyRequestsTest {
                                                 null,
                                                 null,
                                                 null,
-                                                commentService);
+                                                commentService,
+                                                requestFolderService);
     Identity identity = mock(Identity.class);
     when(identity.getRemoteId()).thenReturn(USER_NAME);
     when(identityManager.getIdentity(String.valueOf(USER_ID))).thenReturn(identity);

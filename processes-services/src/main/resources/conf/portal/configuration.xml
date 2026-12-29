@@ -28,6 +28,30 @@
         <type>org.exoplatform.processes.dao.RequestDAO</type>
     </component>
     <component>
+        <type>org.exoplatform.processes.dao.ProjectSyncDAO</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.dao.ProjectLockDAO</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.dao.ProjectFolderDAO</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.storage.RequestFolderStorage</type>
+    </component>
+    <!-- Keeps the files of each request in a folder that follows its task
+         project. The works a stop or a failure leaves are run by
+         ProcessesProjectMoveJob, on one node each -->
+    <component>
+        <type>org.exoplatform.processes.service.RequestFolderService</type>
+        <init-params>
+            <value-param>
+                <name>leaseSeconds</name>
+                <value>${exo.processes.move.leaseSeconds:600}</value>
+            </value-param>
+        </init-params>
+    </component>
+    <component>
         <key>org.exoplatform.processes.storage.ProcessesStorage</key>
         <type>org.exoplatform.processes.storage.ProcessesStorageImpl</type>
     </component>

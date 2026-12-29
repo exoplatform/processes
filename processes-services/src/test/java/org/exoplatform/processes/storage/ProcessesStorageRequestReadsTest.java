@@ -46,6 +46,7 @@ import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.task.dao.TaskQuery;
 import org.exoplatform.task.dao.condition.AggregateCondition;
@@ -64,6 +65,8 @@ import org.exoplatform.task.service.TaskService;
  */
 @RunWith(MockitoJUnitRunner.class)
 public class ProcessesStorageRequestReadsTest {
+
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
 
   @Mock
   private RequestDAO           requestDAO;
@@ -97,7 +100,8 @@ public class ProcessesStorageRequestReadsTest {
                                                 null,
                                                 null,
                                                 null,
-                                                commentService);
+                                                commentService,
+                                                requestFolderService);
   }
 
   /**

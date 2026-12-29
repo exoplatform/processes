@@ -41,6 +41,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
@@ -264,7 +265,8 @@ class ProcessListQueriesTest {
                                     null,
                                     null,
                                     null,
-                                    null);
+                                    null,
+                                    org.mockito.Mockito.mock(RequestFolderService.class));
   }
 
 }

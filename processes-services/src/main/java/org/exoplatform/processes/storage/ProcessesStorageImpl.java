@@ -51,6 +51,7 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.processes.model.WorkFlowLabel;
 import org.exoplatform.processes.model.WorkStatus;
 import org.exoplatform.processes.service.ProcessesAttachmentService;
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.listener.ListenerService;
 import org.exoplatform.services.log.ExoLogger;
@@ -115,7 +116,6 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   private static final String              REQUEST_CLOSED           = "processes.request.closed";
 
   private static final String              WORK_DRAFT_ENTITY_TYPE   = "workdraft";
-  private static final String              TASK_ENTITY_TYPE         = "task";
   private static final String              WORKFLOW_ENTITY_TYPE     = "workflow";
   private static final String              PROCESS_FILES_NAME_SPACE = "processesApp";
   /** How many ids a query receives at most, below every database's parameter limit */
@@ -130,6 +130,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   private final SpaceService               spaceService;
   private final ListenerService            listenerService;
   private final ProcessesAttachmentService processesAttachmentService;
+
+  private final RequestFolderService       requestFolderService;
   private final FileService                fileService;
   private final UserACL                    userACL;
 
@@ -154,6 +156,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * @param userACL the platform ACL
    * @param labelService the Task add-on's label service
    * @param commentService the Task add-on's comment service
+   * @param requestFolderService keeps the files of the requests
    */
   @SuppressWarnings("java:S107")
   public ProcessesStorageImpl(WorkFlowDAO workFlowDAO,
@@ -169,7 +172,8 @@ public class ProcessesStorageImpl implements ProcessesStorage {
                               FileService fileService,
                               UserACL userACL,
                               LabelService labelService,
-                              CommentService commentService) {
+                              CommentService commentService,
+                              RequestFolderService requestFolderService) {
     this.workFlowDAO = workFlowDAO;
     this.workDraftDAO = workDraftDAO;
     this.requestDAO = requestDAO;
@@ -184,6 +188,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     this.userACL = userACL;
     this.labelService = labelService;
     this.commentService = commentService;
+    this.requestFolderService = requestFolderService;
   }
 
   @Override
@@ -1067,6 +1072,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     try {
       RequestEntity request = requestDAO.find(taskId);
       if (request != null) {
+        requestFolderService.deleteWorks(taskId);
         requestDAO.delete(request);
       }
     } catch (RuntimeException e) {
@@ -1097,8 +1103,12 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * @return the created task
    */
   private TaskDto createRequestTask(Work work, Identity identity, long userId) {
+    if (work.getDraftId() != null) {
+      // Before the task exists: a stop leaves a whole draft and no request
+      work.setAttachments(requestFolderService.bringFiles(work.getDraftId(), work.getProjectId(), userId, work.getAttachments()));
+    }
     TaskDto taskDto = createWorkTask(work, identity);
-    recordRequest(taskDto, work.getWorkFlowId(), userId);
+    recordRequest(taskDto, work, userId);
     applyLabels(taskDto, work.getWorkFlowId());
     return taskDto;
   }
@@ -1115,13 +1125,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
   private Work completeRequest(TaskDto taskDto, Work work, long userId) {
     ProjectDto projectDto = taskDto.getStatus().getProject();
     if (work.getDraftId() != null) {
-      processesAttachmentService.moveAttachmentsToEntity(work.getAttachments(),
-                                                         userId,
-                                                         work.getDraftId(),
-                                                         WORK_DRAFT_ENTITY_TYPE,
-                                                         taskDto.getId(),
-                                                         TASK_ENTITY_TYPE,
-                                                         projectDto.getId());
+      requestFolderService.createRequestFolder(taskDto.getId(), projectDto.getId(), work.getDraftId(), userId, work.getAttachments());
       deleteWorkDraftById(work.getDraftId());
       ProcessesUtils.broadcast(listenerService, ProcessesEvents.REQUEST_DRAFT_DELETED, work.getDraftId(), work.getWorkFlowId());
     }
@@ -1166,16 +1170,23 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * is removed, so no task stays in a shared project without its record.
    *
    * @param taskDto the created task
-   * @param workFlowId the request's process id
+   * @param work the request as submitted
    * @param requesterIdentityId the requester's identity id
    * @throws IllegalStateException when the record cannot be saved, the task
    *           being removed
    */
-  private void recordRequest(TaskDto taskDto, long workFlowId, long requesterIdentityId) {
+  private void recordRequest(TaskDto taskDto, Work work, long requesterIdentityId) {
+    long workFlowId = work.getWorkFlowId();
     try {
       // A new request's state is known: neither cancelled nor archived. Only
       // the records of older requests have none, which the state upgrade fills
-      requestDAO.create(new RequestEntity(taskDto.getId(), workFlowId, requesterIdentityId, Boolean.FALSE, Boolean.FALSE));
+      requestFolderService.recordRequest(new RequestEntity(taskDto.getId(),
+                                                           workFlowId,
+                                                           requesterIdentityId,
+                                                           Boolean.FALSE,
+                                                           Boolean.FALSE),
+                                         taskDto.getStatus().getProject().getId(),
+                                         work.getDraftId());
     } catch (RuntimeException e) {
       try {
         taskService.removeTask(taskDto.getId());

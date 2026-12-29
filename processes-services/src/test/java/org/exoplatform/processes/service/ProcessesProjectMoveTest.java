@@ -108,6 +108,8 @@ import org.exoplatform.task.service.TaskService;
  */
 class ProcessesProjectMoveTest {
 
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
+
   private static final String               CHANGELOG  = "db/changelog/processes-rdbms.db.changelog-master.xml";
 
   private static final long                 NOW        = 1_000_000_000L;
@@ -205,7 +207,8 @@ class ProcessesProjectMoveTest {
                                        mock(FileService.class),
                                        userACL,
                                        labelService,
-                                       mock(CommentService.class));
+                                       mock(CommentService.class),
+                                       requestFolderService);
     moveService = new ProcessesProjectMoveService(storage, projectService, userACL, listenerService, params());
     moveService.setClocks(() -> now, () -> 0L);
     // The woven transaction aspect finds the entity manager through the

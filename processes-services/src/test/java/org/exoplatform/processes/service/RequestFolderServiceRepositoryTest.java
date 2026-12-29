@@ -1,0 +1,738 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <gnu.org/licenses>.
+ */
+package org.exoplatform.processes.service;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.AccessControlException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+import javax.jcr.Node;
+import javax.jcr.RepositoryException;
+import javax.jcr.Session;
+
+import org.hibernate.jpa.HibernatePersistenceConfiguration;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.mockito.MockedStatic;
+
+import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
+import org.exoplatform.commons.persistence.impl.EntityManagerService;
+import org.exoplatform.container.ExoContainer;
+import org.exoplatform.container.ExoContainerContext;
+import org.exoplatform.container.PortalContainer;
+import org.exoplatform.container.component.RequestLifeCycle;
+import org.exoplatform.processes.constant.ProjectSyncKind;
+import org.exoplatform.processes.dao.ProjectFolderDAO;
+import org.exoplatform.processes.dao.ProjectLockDAO;
+import org.exoplatform.processes.dao.ProjectSyncDAO;
+import org.exoplatform.processes.dao.RequestDAO;
+import org.exoplatform.processes.entity.ProjectFolderEntity;
+import org.exoplatform.processes.entity.ProjectLockEntity;
+import org.exoplatform.processes.entity.ProjectSyncEntity;
+import org.exoplatform.processes.entity.RequestEntity;
+import org.exoplatform.processes.storage.RequestFolderStorage;
+import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
+import org.exoplatform.services.attachments.service.AttachmentService;
+import org.exoplatform.services.cms.drives.DriveData;
+import org.exoplatform.services.cms.drives.ManageDriveService;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
+import org.exoplatform.services.jcr.impl.core.UserSessions;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
+import org.exoplatform.social.core.identity.model.Profile;
+import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.task.dto.ProjectDto;
+import org.exoplatform.task.dto.StatusDto;
+import org.exoplatform.task.dto.TaskDto;
+import org.exoplatform.task.exception.EntityNotFoundException;
+import org.exoplatform.task.service.ProjectService;
+import org.exoplatform.task.service.TaskService;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
+import liquibase.Contexts;
+import liquibase.LabelExpression;
+import liquibase.Liquibase;
+import liquibase.database.DatabaseFactory;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
+
+/**
+ * The folder of a new request and the works that finish it, on a real
+ * repository with its access control and the schema of the changelog on HSQLDB.
+ * Task, the spaces, the drives and the links between files and entities are
+ * replaced; the transactions are those the platform's aspect opens.
+ */
+public class RequestFolderServiceRepositoryTest {
+
+  private static final String               WORKSPACE            = "collaboration";
+
+  private static final long                 REQUESTER_ID         = 5L;
+
+  private static final Identity             REQUESTER            = new Identity("requester");
+
+  private static final Identity             MEMBER               =
+                                                   new Identity("member", List.of(new MembershipEntry("/spaces/hr", "member")));
+
+  private static final AtomicLong           IDS                  = new AtomicLong(1000);
+
+  private static final String               HIDDENABLE           = """
+      <nodeTypes xmlns:nt="http://www.jcp.org/jcr/nt/1.0" xmlns:mix="http://www.jcp.org/jcr/mix/1.0"
+                 xmlns:jcr="http://www.jcp.org/jcr/1.0">
+        <nodeType name="exo:hiddenable" isMixin="true" hasOrderableChildNodes="false" primaryItemName=""/>
+      </nodeTypes>
+      """;
+
+  private static RepositoryService          repositoryService;
+
+  private static ManageableRepository       repository;
+
+  private final AttachmentService           attachmentService    = mock(AttachmentService.class);
+
+  private final TaskService                 taskService          = mock(TaskService.class);
+
+  private final Map<String, Set<String>>    links                = new TreeMap<>();
+
+  private final List<Runnable>              submitted            = new ArrayList<>();
+
+  private final List<List<Long>>            retried              = new ArrayList<>();
+
+  private final ProjectSyncDAO              projectSyncDAO       = new ProjectSyncDAO();
+
+  private final ProjectFolderDAO            projectFolderDAO     = new ProjectFolderDAO();
+
+  private final RequestDAO                  requestDAO           = new RequestDAO();
+
+  private RequestFolderStorage              storage;
+
+  private RequestFolderService              service;
+
+  private Connection                        connection;
+
+  private EntityManagerFactory              entityManagerFactory;
+
+  private EntityManager                     entityManager;
+
+  private MockedStatic<EntityManagerHolder> entityManagerHolder;
+
+  private MockedStatic<RequestLifeCycle>    requestLifeCycle;
+
+  /** A field: the platform keeps a weak reference to the current container */
+  private final PortalContainer             container            = mock(PortalContainer.class);
+
+  private ExoContainer                      formerContainer;
+
+  private String                            driveRoot;
+
+  private long                              projectId;
+
+  private long                              taskId;
+
+  private long                              draftId;
+
+  @BeforeClass
+  public static void startRepository() throws Exception {
+    repositoryService = JcrAclContainer.startWithoutCache().getComponentInstanceOfType(RepositoryService.class);
+    repository = repositoryService.getDefaultRepository();
+    repositoryService.setCurrentRepositoryName(repository.getConfiguration().getName());
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ((ExtendedNodeTypeManager) session.getWorkspace()
+                                        .getNodeTypeManager()).registerNodeTypes(new ByteArrayInputStream(HIDDENABLE.getBytes(StandardCharsets.UTF_8)),
+                                                                                 ExtendedNodeTypeManager.IGNORE_IF_EXISTS,
+                                                                                 "text/xml");
+    } finally {
+      session.logout();
+    }
+  }
+
+  @Before
+  public void setUp() throws Exception {
+    projectId = IDS.incrementAndGet();
+    taskId = IDS.incrementAndGet();
+    draftId = IDS.incrementAndGet();
+    driveRoot = "/drive" + projectId + "/spaces/hr";
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      session.getRootNode()
+             .addNode("drive" + projectId, "nt:unstructured")
+             .addNode("spaces", "nt:unstructured")
+             .addNode("hr", "nt:unstructured")
+             .addNode("workdraft", "nt:folder")
+             .addNode(String.valueOf(draftId), "nt:folder");
+      session.save();
+    } finally {
+      session.logout();
+    }
+    openDatabase();
+    mockLinks();
+    Authenticator authenticator = mock(Authenticator.class);
+    when(authenticator.createIdentity(anyString())).thenAnswer(call -> new Identity(call.<String> getArgument(0)));
+    storage = spy(new RequestFolderStorage(repositoryService, authenticator));
+    service = new RequestFolderService(storage,
+                                       requestDAO,
+                                       projectSyncDAO,
+                                       new ProjectLockDAO(),
+                                       projectFolderDAO,
+                                       attachmentService,
+                                       drives(),
+                                       repositoryService,
+                                       projects(),
+                                       taskService,
+                                       spaces(),
+                                       identities(),
+                                       authenticator,
+                                       null);
+    service.setExecutor(submitted::add);
+    service.setRecorder((project, task, draft) -> retried.add(List.of(project, task, draft)));
+  }
+
+  @After
+  public void tearDown() throws Exception {
+    ExoContainerContext.setCurrentContainer(formerContainer);
+    requestLifeCycle.close();
+    entityManagerHolder.close();
+    if (entityManager.getTransaction().isActive()) {
+      entityManager.getTransaction().rollback();
+    }
+    entityManager.close();
+    entityManagerFactory.close();
+    connection.close();
+  }
+
+  /**
+   * The first request of a project: its file is linked to the task and lies in
+   * the request's folder, its requester alone reads it until the work of the
+   * creation writes the project's list, right after. Mutation: end the
+   * creation without its work, or leave the link to the draft, and this test
+   * fails.
+   */
+  @Test
+  public void aNewRequestsFilesFollowItsProject() throws Exception {
+    String file = draftFile("form.docx");
+    record(draftId);
+
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+
+    String folder = driveRoot + "/processes-requests/" + projectId + "/" + taskId;
+    assertEquals(folder + "/form.docx", pathOf(file));
+    assertEquals(Set.of(file), links("task", taskId));
+    assertEquals(Set.of(), links("workdraft", draftId));
+    assertEquals(idOf(folder), requestDAO.findFolderId(taskId));
+    assertFalse(exists(driveRoot + "/workdraft/" + draftId));
+    assertTrue(holds(REQUESTER, file, PermissionType.REMOVE));
+    assertFalse(holds(MEMBER, file, PermissionType.READ));
+
+    runSubmitted();
+
+    assertTrue(holds(MEMBER, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * The next request of a project, whose list is written, leaves no work.
+   * Mutation: hand every creation's work on and this test fails.
+   */
+  @Test
+  public void theNextRequestLeavesNoWork() throws Exception {
+    record(draftId);
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of());
+    runSubmitted();
+    long next = IDS.incrementAndGet();
+    task(next, projectId);
+    taskId = next;
+    record(IDS.incrementAndGet());
+
+    service.createRequestFolder(next, projectId, draftId, REQUESTER_ID, null);
+
+    assertEquals(List.of(), works());
+    assertEquals(List.of(), submitted);
+    assertTrue(holdsAt(MEMBER, driveRoot + "/processes-requests/" + projectId + "/" + next, PermissionType.READ));
+    assertEquals(1, projectFolderDAO.findByProjectId(projectId).size());
+  }
+
+  /**
+   * A file picked from a drive is copied into the draft's folder before the
+   * request exists, takes its place on the draft, and its original is left
+   * alone. Mutation: move it, keep the original's link, or don't write the
+   * folder's list, and this test fails.
+   */
+  @Test
+  public void aPickedFileIsCopied() throws Exception {
+    String picked = file(driveRoot, "report.docx");
+    links("workdraft", draftId).add(picked);
+
+    List<Attachment> files = service.bringFiles(draftId, projectId, REQUESTER_ID, List.of(attachment(picked, true)));
+
+    assertEquals(driveRoot + "/report.docx", pathOf(picked));
+    String copy = idOf(driveRoot + "/workdraft/" + draftId + "/report.docx");
+    assertEquals(List.of(copy), files.stream().map(Attachment::getId).toList());
+    assertEquals(Set.of(copy), links("workdraft", draftId));
+    assertTrue(holds(REQUESTER, copy, PermissionType.REMOVE));
+    assertTrue(holds(MEMBER, copy, PermissionType.READ));
+    assertFalse("the folder has its project's list", holds(new Identity("stranger"), copy, PermissionType.READ));
+  }
+
+  /**
+   * An uploaded file that lies elsewhere is moved, under a free name; one the
+   * draft no longer links, and one whose copy can't replace it, are left out
+   * with nothing left behind. Mutation: skip the read of the link, or keep the
+   * copy, and this test fails.
+   */
+  @Test
+  public void aFileThatCantBeBroughtIsLeftOut() throws Exception {
+    String present = draftFile("form.docx");
+    String uploaded = file(driveRoot, "form.docx");
+    String detached = file(driveRoot, "detached.docx");
+    String raced = file(driveRoot, "raced.docx");
+    links("workdraft", draftId).addAll(List.of(uploaded, raced));
+    doReturn(false).when(attachmentService).replaceEntityAttachmentLink(anyLong(), anyString(), eq(raced), anyString(), any());
+
+    List<Attachment> files = service.bringFiles(draftId,
+                                                projectId,
+                                                REQUESTER_ID,
+                                                List.of(attachment(present, false),
+                                                        attachment(uploaded, false),
+                                                        attachment(detached, false),
+                                                        attachment(raced, true)));
+
+    assertEquals(List.of(present, uploaded), files.stream().map(Attachment::getId).toList());
+    assertEquals(driveRoot + "/workdraft/" + draftId + "/form (1).docx", pathOf(uploaded));
+    assertEquals(driveRoot + "/detached.docx", pathOf(detached));
+    assertFalse(exists(driveRoot + "/workdraft/" + draftId + "/raced.docx"));
+  }
+
+  /**
+   * A folder a member named as a draft's, elsewhere in the drive, is no draft's
+   * folder: its file is not taken by the work. Mutation: trust the names and
+   * this test fails.
+   */
+  @Test
+  public void aFolderNamedAsADraftsIsNotOne() throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ((Node) session.getItem(driveRoot)).addNode("mine", "nt:folder")
+                                         .addNode("workdraft", "nt:folder")
+                                         .addNode(String.valueOf(draftId), "nt:folder");
+      session.save();
+    } finally {
+      session.logout();
+    }
+    String forged = file(driveRoot + "/mine/workdraft/" + draftId, "plan.docx");
+    links("workdraft", draftId).add(forged);
+    record(draftId);
+    expireLeases();
+
+    sweep();
+
+    assertEquals(driveRoot + "/mine/workdraft/" + draftId + "/plan.docx", pathOf(forged));
+    assertEquals(Set.of(), links("task", taskId));
+  }
+
+  /**
+   * A task that left its project during the creation gets the work that moves
+   * its folder. Mutation: end the work without it and this test fails.
+   */
+  @Test
+  public void aTaskMovedMeanwhileGetsItsMove() throws Exception {
+    record(draftId);
+    task(taskId, projectId + 500);
+
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of());
+    runSubmitted();
+
+    ProjectSyncEntity move = works().get(0);
+    assertEquals(ProjectSyncKind.TASK, move.getKind());
+    assertEquals(projectId, move.getProjectId().longValue());
+    assertEquals(1, works().size());
+  }
+
+  /**
+   * A creation whose folder could not be made doesn't fail the submission; the
+   * job makes it and moves the draft's file into it. Mutation: let the failure
+   * escape, delete the work, or select no file of the draft, and this test
+   * fails.
+   */
+  @Test
+  public void aStoppedCreationIsFinishedByTheJob() throws Exception {
+    String file = draftFile("form.docx");
+    record(draftId);
+    doThrow(new RepositoryException("stopped")).doCallRealMethod()
+                                               .when(storage)
+                                               .getOrCreateProjectFolder(any(), anyLong(), any(), any());
+
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+
+    assertEquals(driveRoot + "/workdraft/" + draftId + "/form.docx", pathOf(file));
+    assertEquals(1, works().size());
+
+    sweep();
+
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
+    assertTrue(holds(MEMBER, file, PermissionType.READ));
+    assertTrue(holds(REQUESTER, file, PermissionType.REMOVE));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * A node that stopped before linking anything: the work links the file of
+   * the draft's folder, and leaves one that lies elsewhere. Mutation: move
+   * every file the draft links and this test fails.
+   */
+  @Test
+  public void theWorkOfADeadNodeLinksTheDraftsFiles() throws Exception {
+    String file = draftFile("form.docx");
+    String elsewhere = file(driveRoot, "report.docx");
+    links("workdraft", draftId).add(elsewhere);
+    record(draftId);
+
+    sweep();
+    assertEquals("held by the creation until its lease expires", 1, works().size());
+    expireLeases();
+    sweep();
+
+    assertEquals(Set.of(file), links("task", taskId));
+    assertEquals(driveRoot + "/report.docx", pathOf(elsewhere));
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * A work that fails is kept and its failures counted. Mutation: delete it, or
+   * count nothing, and this test fails.
+   */
+  @Test
+  public void aFailedWorkIsKept() throws Exception {
+    record(draftId);
+    expireLeases();
+    doThrow(new RepositoryException("down")).when(storage).getOrCreateProjectFolder(any(), anyLong(), any(), any());
+
+    sweep();
+
+    ProjectSyncEntity work = works().get(0);
+    assertEquals(1, work.getAttempts());
+    assertNull(work.getOwner());
+  }
+
+  /**
+   * The work of a request whose task is gone makes no folder and ends.
+   * Mutation: skip the read of the task and this test fails.
+   */
+  @Test
+  public void theWorkOfADeletedTaskMakesNoFolder() throws Exception {
+    record(draftId);
+    expireLeases();
+    when(taskService.getTask(taskId)).thenThrow(new EntityNotFoundException(taskId, TaskDto.class));
+
+    sweep();
+
+    assertEquals(List.of(), works());
+    assertFalse(exists(driveRoot + "/processes-requests"));
+  }
+
+  /**
+   * A request whose work can't be recorded is recorded alone, and its files
+   * still follow it. Mutation: let the failure escape, or don't try its work
+   * again, and this test fails.
+   */
+  @Test
+  public void aRequestIsRecordedWithoutItsWork() throws Exception {
+    String file = draftFile("form.docx");
+    try (var statement = connection.createStatement()) {
+      statement.executeUpdate("DROP TABLE PROCESSES_PROJECT_SYNC");
+      connection.commit();
+    }
+
+    record(draftId);
+
+    entityManager.clear();
+    assertNotNull(requestDAO.find(taskId));
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+    assertEquals(Set.of(file), links("task", taskId));
+    assertEquals(List.of(List.of(projectId, taskId, draftId)), retried);
+  }
+
+  /**
+   * A request made with no draft has no folder and no work. Mutation: record a
+   * work for it and this test fails.
+   */
+  @Test
+  public void aRequestWithoutADraftHasNoFolder() {
+    record(null);
+
+    assertEquals(RequestEntity.NO_FOLDER, requestDAO.findFolderId(taskId));
+    assertEquals(List.of(), works());
+  }
+
+  private void record(Long draft) {
+    service.recordRequest(new RequestEntity(taskId, 1L, REQUESTER_ID, false, false), projectId, draft);
+  }
+
+  private void runSubmitted() {
+    entityManager.clear();
+    List<Runnable> works = new ArrayList<>(submitted);
+    submitted.clear();
+    works.forEach(Runnable::run);
+    entityManager.clear();
+  }
+
+  private void sweep() {
+    entityManager.clear();
+    service.sweep();
+    entityManager.clear();
+  }
+
+  private List<ProjectSyncEntity> works() {
+    entityManager.clear();
+    return projectSyncDAO.findAll();
+  }
+
+  private void expireLeases() throws Exception {
+    try (var statement = connection.createStatement()) {
+      statement.executeUpdate("UPDATE PROCESSES_PROJECT_SYNC SET LEASE_UNTIL = 1");
+      connection.commit();
+    }
+  }
+
+  private void openDatabase() throws Exception {
+    String url = "jdbc:hsqldb:mem:request-folders-" + projectId + ";hsqldb.tx=mvcc";
+    connection = DriverManager.getConnection(url, "SA", "");
+    new Liquibase("db/changelog/processes-rdbms.db.changelog-master.xml",
+                  new ClassLoaderResourceAccessor(),
+                  DatabaseFactory.getInstance()
+                                 .findCorrectDatabaseImplementation(new JdbcConnection(connection))).update(new Contexts(),
+                                                                                                            new LabelExpression());
+    try (var statement = connection.createStatement()) {
+      statement.executeUpdate("INSERT INTO PROCESSES_WORK_FLOW (WORK_FLOW_ID, TITLE, DESCRIPTION, SUMMARY, PROJECT_ID) VALUES (1, 't', 'd', 's', 10)");
+      connection.commit();
+    }
+    entityManagerFactory = new HibernatePersistenceConfiguration("request-folders-test").managedClass(ProjectSyncEntity.class)
+                                                                                        .managedClass(ProjectLockEntity.class)
+                                                                                        .managedClass(ProjectFolderEntity.class)
+                                                                                        .managedClass(RequestEntity.class)
+                                                                                        .property("jakarta.persistence.jdbc.url", url)
+                                                                                        .property("jakarta.persistence.jdbc.user", "SA")
+                                                                                        .property("jakarta.persistence.jdbc.password", "")
+                                                                                        .property("hibernate.hbm2ddl.auto", "none")
+                                                                                        .createEntityManagerFactory();
+    entityManager = entityManagerFactory.createEntityManager();
+    entityManagerHolder = mockStatic(EntityManagerHolder.class);
+    entityManagerHolder.when(EntityManagerHolder::get).thenReturn(entityManager);
+    EntityManagerService entityManagerService = mock(EntityManagerService.class);
+    when(entityManagerService.getEntityManager()).thenReturn(entityManager);
+    when(entityManagerService.getEntityManagerFactory()).thenReturn(entityManagerFactory);
+    when(container.getComponentInstanceOfType(EntityManagerService.class)).thenReturn(entityManagerService);
+    formerContainer = ExoContainerContext.getCurrentContainerIfPresent();
+    ExoContainerContext.setCurrentContainer(container);
+    requestLifeCycle = mockStatic(RequestLifeCycle.class);
+    requestLifeCycle.when(RequestLifeCycle::restartTransaction).thenAnswer(call -> {
+      entityManager.clear();
+      return null;
+    });
+  }
+
+  private void mockLinks() {
+    doAnswer(call -> links(call.getArgument(1), call.getArgument(0)).add(call.getArgument(2))).when(attachmentService)
+                                                                                              .addEntityAttachmentLink(anyLong(),
+                                                                                                                       anyString(),
+                                                                                                                       anyString());
+    doAnswer(call -> links(call.getArgument(1), call.getArgument(0)).remove(call.getArgument(2))).when(attachmentService)
+                                                                                                 .removeEntityAttachmentLink(anyLong(),
+                                                                                                                             anyString(),
+                                                                                                                             anyString());
+    doAnswer(call -> {
+      Set<String> draftLinks = links(call.getArgument(1), call.getArgument(0));
+      return draftLinks.remove(call.<String> getArgument(2)) && draftLinks.add(call.getArgument(3));
+    }).when(attachmentService).replaceEntityAttachmentLink(anyLong(), anyString(), anyString(), anyString(), any());
+    when(attachmentService.getEntityAttachmentLinks(anyLong(), anyString())).thenAnswer(call -> {
+      long entityId = call.getArgument(0);
+      String type = call.getArgument(1);
+      return links(type, entityId).stream().map(id -> new AttachmentLink(1, id, entityId, type)).toList();
+    });
+  }
+
+  private Set<String> links(String type, long entityId) {
+    return links.computeIfAbsent(type + entityId, key -> new LinkedHashSet<>());
+  }
+
+  private ManageDriveService drives() throws Exception {
+    DriveData drive = new DriveData();
+    drive.setName(".spaces.hr");
+    drive.setHomePath(driveRoot);
+    ManageDriveService manageDriveService = mock(ManageDriveService.class);
+    when(manageDriveService.getGroupDrive("/spaces/hr")).thenReturn(drive);
+    DriveData template = new DriveData();
+    template.setHomePath("/drive" + projectId + "${groupId}");
+    when(manageDriveService.getGroupDriveTemplate()).thenReturn(template);
+    return manageDriveService;
+  }
+
+  private ProjectService projects() throws Exception {
+    ProjectService projectService = mock(ProjectService.class);
+    when(projectService.getProject(projectId)).thenReturn(project(projectId));
+    task(taskId, projectId);
+    return projectService;
+  }
+
+  private void task(long id, long project) throws Exception {
+    StatusDto status = new StatusDto();
+    status.setProject(project(project));
+    TaskDto task = new TaskDto();
+    task.setId(id);
+    task.setStatus(status);
+    when(taskService.getTask(id)).thenReturn(task);
+  }
+
+  private ProjectDto project(long id) {
+    ProjectDto project = new ProjectDto();
+    project.setId(id);
+    project.setManager(Set.of("manager:/spaces/hr"));
+    project.setParticipator(Set.of("member:/spaces/hr"));
+    return project;
+  }
+
+  private SpaceService spaces() {
+    Space space = new Space();
+    space.setId("3");
+    space.setGroupId("/spaces/hr");
+    SpaceService spaceService = mock(SpaceService.class);
+    when(spaceService.getSpaceByGroupId("/spaces/hr")).thenReturn(space);
+    return spaceService;
+  }
+
+  private IdentityManager identities() {
+    org.exoplatform.social.core.identity.model.Identity requester =
+                                                                  new org.exoplatform.social.core.identity.model.Identity("organization",
+                                                                                                                          "requester");
+    Profile profile = new Profile(requester);
+    profile.setProperty(Profile.FULL_NAME, "The Requester");
+    requester.setProfile(profile);
+    IdentityManager identityManager = mock(IdentityManager.class);
+    when(identityManager.getIdentity(String.valueOf(REQUESTER_ID))).thenReturn(requester);
+    return identityManager;
+  }
+
+  private static Attachment attachment(String id, boolean picked) {
+    Attachment attachment = new Attachment();
+    attachment.setId(id);
+    attachment.setEXoDrive(picked);
+    return attachment;
+  }
+
+  private String draftFile(String name) throws Exception {
+    String id = file(driveRoot + "/workdraft/" + draftId, name);
+    links("workdraft", draftId).add(id);
+    return id;
+  }
+
+  private String file(String parentPath, String name) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ExtendedNode file = (ExtendedNode) ((Node) session.getItem(parentPath)).addNode(name, "nt:file");
+      Node content = file.addNode("jcr:content", "nt:resource");
+      content.setProperty("jcr:data", new ByteArrayInputStream("text".getBytes(StandardCharsets.UTF_8)));
+      content.setProperty("jcr:mimeType", "text/plain");
+      content.setProperty("jcr:lastModified", Calendar.getInstance());
+      session.save();
+      return file.getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private boolean exists(String path) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return session.itemExists(path);
+    } finally {
+      session.logout();
+    }
+  }
+
+  private String idOf(String path) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((ExtendedNode) session.getItem(path)).getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private String pathOf(String id) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((ExtendedSession) session).getNodeByIdentifier(id).getPath();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private boolean holds(Identity user, String id, String permission) throws Exception {
+    return holdsAt(user, pathOf(id), permission);
+  }
+
+  private boolean holdsAt(Identity user, String path, String permission) throws Exception {
+    Session session = UserSessions.of(repository, WORKSPACE, user);
+    try {
+      session.checkPermission(path, permission);
+      return true;
+    } catch (AccessControlException e) {
+      return false;
+    } finally {
+      session.logout();
+    }
+  }
+
+}

@@ -25,7 +25,6 @@ import jakarta.persistence.NamedQuery;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.DynamicUpdate;
 
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -43,14 +42,21 @@ import lombok.NoArgsConstructor;
 @NamedQuery(name = "ProcessesRequest.deleteByTaskId", query = "DELETE FROM ProcessesRequest r WHERE r.taskId = :taskId")
 @NamedQuery(name = "ProcessesRequest.findWithoutStateAfter", query = "SELECT r FROM ProcessesRequest r WHERE r.canceled IS NULL AND r.archived IS NULL AND r.taskId > :afterTaskId ORDER BY r.taskId")
 @NamedQuery(name = "ProcessesRequest.fillState", query = "UPDATE ProcessesRequest r SET r.canceled = :canceled, r.archived = :archived WHERE r.taskId IN :taskIds AND r.canceled IS NULL AND r.archived IS NULL")
+@NamedQuery(name = "ProcessesRequest.findFolderId", query = "SELECT r.folderId FROM ProcessesRequest r WHERE r.taskId = :taskId")
+@NamedQuery(name = "ProcessesRequest.updateFolderId", query = "UPDATE ProcessesRequest r SET r.folderId = :folderId WHERE r.taskId = :taskId AND (r.folderId IS NULL OR r.folderId = :formerFolderId OR r.folderId = 'NONE')")
 @Table(name = "PROCESSES_REQUEST")
 @DynamicUpdate
 @Data
 @NoArgsConstructor
-@AllArgsConstructor
 public class RequestEntity implements Serializable {
 
   private static final long serialVersionUID = -2786440862394017245L;
+
+  /** The folder id of a request made before the project folders, until its folder is moved into one */
+  public static final String LEGACY_FOLDER   = "LEGACY";
+
+  /** The folder id of a request that has no folder */
+  public static final String NO_FOLDER       = "NONE";
 
   /** The id of the request's task, in the Task add-on */
   @Id
@@ -81,6 +87,15 @@ public class RequestEntity implements Serializable {
   private Boolean           archived;
 
   /**
+   * The identifier of the request folder's node, {@link #LEGACY_FOLDER} or
+   * {@link #NO_FOLDER}; null until the request's creation records its folder.
+   * Once the record exists, only {@link org.exoplatform.processes.dao.RequestDAO#recordFolderId}
+   * writes it.
+   */
+  @Column(name = "FOLDER_ID", updatable = false)
+  private String            folderId;
+
+  /**
    * Creates a request record whose state is not known: the record of a request
    * created before EXO-94923, which the state upgrade fills. A new request's
    * record names its state.
@@ -91,6 +106,23 @@ public class RequestEntity implements Serializable {
    */
   public RequestEntity(Long taskId, Long workFlowId, Long creatorId) {
     this(taskId, workFlowId, creatorId, null, null);
+  }
+
+  /**
+   * Creates a request record whose folder is not known yet.
+   *
+   * @param taskId the request's task id
+   * @param workFlowId the process that created it
+   * @param creatorId the requester's identity id
+   * @param canceled whether it is cancelled, null when not known
+   * @param archived whether it is archived, null when not known
+   */
+  public RequestEntity(Long taskId, Long workFlowId, Long creatorId, Boolean canceled, Boolean archived) {
+    this.taskId = taskId;
+    this.workFlowId = workFlowId;
+    this.creatorId = creatorId;
+    this.canceled = canceled;
+    this.archived = archived;
   }
 
   /**

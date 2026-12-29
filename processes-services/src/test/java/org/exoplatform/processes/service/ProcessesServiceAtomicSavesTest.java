@@ -101,6 +101,8 @@ import org.exoplatform.task.service.TaskService;
  */
 public class ProcessesServiceAtomicSavesTest {
 
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
+
   private static final String                               CHANGELOG = "db/changelog/processes-rdbms.db.changelog-master.xml";
 
   private static final long                                 USER_ID   = 5L;
@@ -196,7 +198,8 @@ public class ProcessesServiceAtomicSavesTest {
                                        mock(FileService.class),
                                        userACL,
                                        mock(LabelService.class),
-                                       mock(CommentService.class));
+                                       mock(CommentService.class),
+                                       requestFolderService);
     processesService = new ProcessesServiceImpl(storage, null, identityManager, userACL, null, null, null, null, null, null);
     plugin = mock(RequestValuesPlugin.class);
     processesService.addRequestValuesPlugin(plugin);

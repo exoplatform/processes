@@ -42,6 +42,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import io.meeds.common.ContainerTransactional;
 
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.processes.constant.ProcessesEvents;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.WorkDraftDAO;
@@ -72,6 +73,8 @@ import org.exoplatform.task.service.TaskService;
  */
 @ExtendWith(MockitoExtension.class)
 class ProcessesStorageRequestStateTest {
+
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
 
   @Mock
   private WorkFlowDAO          workFlowDAO;
@@ -117,7 +120,8 @@ class ProcessesStorageRequestStateTest {
                                                 null,
                                                 null,
                                                 null,
-                                                null);
+                                                null,
+                                                requestFolderService);
   }
 
   /**

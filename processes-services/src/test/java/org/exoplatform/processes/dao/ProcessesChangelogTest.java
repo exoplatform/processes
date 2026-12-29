@@ -49,6 +49,9 @@ import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
+import org.exoplatform.processes.entity.ProjectFolderEntity;
+import org.exoplatform.processes.entity.ProjectLockEntity;
+import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkFlowEntity;
 
@@ -201,6 +204,9 @@ public class ProcessesChangelogTest {
 
     assertEntityColumnsExist(RequestEntity.class);
     assertEntityColumnsExist(WorkFlowEntity.class);
+    assertEntityColumnsExist(ProjectSyncEntity.class);
+    assertEntityColumnsExist(ProjectLockEntity.class);
+    assertEntityColumnsExist(ProjectFolderEntity.class);
   }
 
   /**
@@ -451,6 +457,39 @@ public class ProcessesChangelogTest {
 
     assertTrue(columnExists(REQUEST_TABLE, "CANCELED"));
     assertTrue(columnExists(REQUEST_TABLE, "ARCHIVED"));
+  }
+
+  /**
+   * The tables of the project folders and the folder column of a request roll
+   * back alone, the request records staying, and apply again; the works are
+   * indexed by lease and the folders by node. Mutation: remove an index or a
+   * table and this test fails.
+   *
+   * @throws Exception when Liquibase or the engine fails
+   */
+  @Test
+  public void theProjectFolderTablesRollBackAloneAndReapply() throws Exception {
+    update(connection);
+    insertWorkFlow(1, 10);
+    insertRequest(100, 1, 5);
+    connection.commit();
+    assertEquals(1, count("SELECT COUNT(*) FROM " + REQUEST_TABLE + " WHERE FOLDER_ID IS NULL"));
+    assertEquals(java.util.List.of("LEASE_UNTIL"), indexColumns("PROCESSES_PROJECT_SYNC", "IDX_PROCESSES_PROJECT_SYNC_01"));
+    assertEquals(java.util.List.of("FOLDER_ID"), indexColumns("PROCESSES_PROJECT_FOLDER", "IDX_PROCESSES_PROJECT_FOLDER_01"));
+    assertEquals(java.util.List.of("FOLDER_ID"), indexColumns(REQUEST_TABLE, "IDX_PROCESSES_REQUEST_04"));
+
+    liquibase(connection).rollback(changesetsSince("1.0.0-exo-91987-05"), new Contexts(), new LabelExpression());
+
+    for (String table : java.util.List.of("PROCESSES_PROJECT_SYNC", "PROCESSES_PROJECT", "PROCESSES_PROJECT_FOLDER")) {
+      assertFalse(table, tableExists(table));
+    }
+    assertFalse(columnExists(REQUEST_TABLE, "FOLDER_ID"));
+    assertEquals(1, count("SELECT COUNT(*) FROM " + REQUEST_TABLE));
+
+    update(connection);
+
+    assertTrue(tableExists("PROCESSES_PROJECT_FOLDER"));
+    assertTrue(columnExists(REQUEST_TABLE, "FOLDER_ID"));
   }
 
   /**
