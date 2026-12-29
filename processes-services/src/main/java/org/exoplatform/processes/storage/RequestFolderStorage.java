@@ -1,0 +1,766 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <gnu.org/licenses>.
+ */
+package org.exoplatform.processes.storage;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import javax.jcr.ItemExistsException;
+import javax.jcr.ItemNotFoundException;
+import javax.jcr.Node;
+import javax.jcr.NodeIterator;
+import javax.jcr.RepositoryException;
+import javax.jcr.Session;
+
+import org.apache.commons.lang3.StringUtils;
+
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlEntry;
+import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.IdentityConstants;
+import org.exoplatform.services.wcm.core.NodetypeConstant;
+
+/**
+ * Writes the request folders in the repository, each under the folder of its
+ * task project: {@code <drive>/processes-requests/<project id>/<task id>}. The
+ * project folder holds the access list; a request folder holds none, reads its
+ * project folder's, and is owned by its requester. Each write is one save of
+ * the platform's session, made from a fresh read, so that a work that stopped
+ * is run again from where it is. It reads no project: the lists are given.
+ */
+public class RequestFolderStorage {
+
+  /** The folder of a drive that holds the project folders */
+  public static final String    REQUESTS_FOLDER          = "processes-requests";
+
+  private static final String   DRAFTS_FOLDER            = "workdraft";
+
+  private static final Log      LOG                      = ExoLogger.getLogger(RequestFolderStorage.class);
+
+  private static final String   OWNER_PROPERTY           = "exo:owner";
+
+  private static final String   VERSIONABLE              = "mix:versionable";
+
+  private static final String   GROUP_ADMINISTRATORS     = "*:/platform/administrators";
+
+  private static final String   GROUP_PROCESSES          = "*:/platform/processes";
+
+  /** What a requester needs to take the ownership of the folder of their request */
+  private static final String[] REQUESTER_PERMISSIONS    = { PermissionType.READ, PermissionType.ADD_NODE, PermissionType.SET_PROPERTY,
+      PermissionType.REMOVE };
+
+  private static final int      MAX_READS                = 5;
+
+  private static final long     READ_DELAY_MS            = 200;
+
+  private final RepositoryService repositoryService;
+
+  private final Authenticator     authenticator;
+
+  public RequestFolderStorage(RepositoryService repositoryService, Authenticator authenticator) {
+    this.repositoryService = repositoryService;
+    this.authenticator = authenticator;
+  }
+
+  /**
+   * @return the entries a project folder has until its project's list is
+   *         written: the platform's administrators and the processes group
+   */
+  public static Map<String, String[]> getFixedPermissions() {
+    Map<String, String[]> permissions = new HashMap<>();
+    permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
+    permissions.put(GROUP_PROCESSES, PermissionType.ALL);
+    return permissions;
+  }
+
+  /**
+   * Finds the folder of a project in a drive, created with the fixed list when
+   * missing. A node someone else made at its path, or at that of the folder
+   * that holds it, is given back to the platform before it is used.
+   *
+   * @param drive the drive
+   * @param projectId the project id, 0 for the requests with no project
+   * @param knownFolderId the identifier recorded for that folder, used as it
+   *          is, or null
+   * @param permissions the project's own list, which a folder may already
+   *          carry
+   * @return the folder's identifier
+   * @throws RepositoryException when it can neither be read nor created
+   */
+  public String getOrCreateProjectFolder(ProjectDrive drive,
+                                         long projectId,
+                                         String knownFolderId,
+                                         Map<String, String[]> permissions) throws RepositoryException {
+    String requestsPath = drive.rootPath() + "/" + REQUESTS_FOLDER;
+    Session session = getSystemSession();
+    try {
+      ExtendedNode requests = getFolderAt(session, drive.rootPath(), REQUESTS_FOLDER);
+      if (requests == null) {
+        addRequestsFolder(session, drive.rootPath());
+        requests = getFolderAt(session, drive.rootPath(), REQUESTS_FOLDER);
+      } else if (!isOwnedByPlatform(requests)) {
+        giveBackToPlatform(session, requests);
+      }
+      String name = projectId > 0 ? String.valueOf(projectId) : "none";
+      ExtendedNode folder = getFolderAt(session, requestsPath, name);
+      if (folder == null) {
+        return addProjectFolder(session, requests, name);
+      }
+      if (!folder.getIdentifier().equals(knownFolderId)
+          && !(isOwnedByPlatform(folder) && (hasOwnList(folder, getFixedPermissions()) || hasOwnList(folder, permissions)))) {
+        giveBackToPlatform(session, folder);
+      }
+      return folder.getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * @param folderId the identifier of a project folder
+   * @return true when it still carries the list it was created with
+   */
+  public boolean hasFixedPermissions(String folderId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      return hasOwnList(getNode(session, folderId), getFixedPermissions());
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Writes the list of a project folder whole, and removes its owner if it has
+   * one.
+   *
+   * @param folderId the folder's identifier
+   * @param permissions the entries
+   * @return false when the folder no longer exists
+   */
+  public boolean writeProjectFolderPermissions(String folderId, Map<String, String[]> permissions) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode folder = getNode(session, folderId);
+      writeOwnList(session, folder, permissions);
+      removeMixin(session, folder, NodetypeConstant.EXO_OWNEABLE);
+      return true;
+    } catch (ItemNotFoundException e) {
+      LOG.debug("The project folder {} no longer exists", folderId);
+      return false;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Finds or adds the folder of a request in its project's folder. A new one
+   * grants its requester only, until {@link #finishRequestFolder}. A node that
+   * can't be the request's folder is renamed, never deleted. The folder
+   * recorded is used wherever it is, as long as it exists.
+   *
+   * @param projectFolderId the identifier of the project's folder
+   * @param taskId the request's task id
+   * @param requester the requester's user name
+   * @param knownFolderId the identifier recorded for the request's folder, or
+   *          null when none is
+   * @return the folder's identifier
+   */
+  public String getOrCreateRequestFolder(String projectFolderId,
+                                         long taskId,
+                                         String requester,
+                                         String knownFolderId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      if (knownFolderId != null && exists(session, knownFolderId)) {
+        return knownFolderId;
+      }
+      ExtendedNode projectFolder = getNode(session, projectFolderId);
+      String name = String.valueOf(taskId);
+      if (projectFolder.hasNode(name)) {
+        ExtendedNode found = (ExtendedNode) projectFolder.getNode(name);
+        if (knownFolderId == null && found.isNodeType(NodetypeConstant.NT_FOLDER)) {
+          return found.getIdentifier();
+        }
+        renameAside(session, found, name);
+      }
+      ExtendedNode folder = (ExtendedNode) projectFolder.addNode(name, NodetypeConstant.NT_FOLDER);
+      folder.addMixin(NodetypeConstant.EXO_HIDDENABLE);
+      folder.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      folder.setPermissions(Map.of(requester, REQUESTER_PERMISSIONS));
+      session.save();
+      return folder.getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Makes the requester the owner of the folder of their request and lets it
+   * read its project folder's list. The steps already made are skipped, so it
+   * finishes a creation that stopped.
+   *
+   * @param folderId the request folder's identifier
+   * @param requester the requester's user name
+   */
+  public void finishRequestFolder(String folderId, String requester) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode folder = getNode(session, folderId);
+      if (isOwnedByPlatform(folder)) {
+        writeOwnList(session, folder, Map.of(requester, REQUESTER_PERMISSIONS));
+        removeMixin(session, folder, NodetypeConstant.EXO_OWNEABLE);
+        takeOwnership(folderId, requester);
+      }
+    } finally {
+      session.logout();
+    }
+    removeMixin(folderId, NodetypeConstant.EXO_PRIVILEGEABLE);
+  }
+
+  /**
+   * Moves the folder of a request into another project's folder, whose list it
+   * then reads.
+   *
+   * @param folderId the request folder's identifier
+   * @param projectFolderId the identifier of the target project's folder
+   * @param taskId the request's task id
+   * @return false when it is already there
+   */
+  public boolean moveRequestFolder(String folderId, String projectFolderId, long taskId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode folder = getNode(session, folderId);
+      ExtendedNode projectFolder = getNode(session, projectFolderId);
+      if (((ExtendedNode) folder.getParent()).getIdentifier().equals(projectFolderId)) {
+        return false;
+      }
+      String name = String.valueOf(taskId);
+      if (projectFolder.hasNode(name)) {
+        renameAside(session, (ExtendedNode) projectFolder.getNode(name), name);
+      }
+      session.getWorkspace().move(folder.getPath(), projectFolder.getPath() + "/" + name);
+      return true;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Moves or copies a file into the folder of a request, under the first name
+   * free there, hidden as its folder is, and lets it read the folder's list.
+   *
+   * @param fileId the file's identifier
+   * @param folderId the request folder's identifier
+   * @param copy true to copy it, its original left untouched
+   * @return the identifier of the file in the folder
+   */
+  public String placeFile(String fileId, String folderId, boolean copy) throws RepositoryException {
+    String placedId = copy ? copyFile(fileId, folderId, null) : moveFile(fileId, folderId);
+    putBackOnInheritance(placedId);
+    return placedId;
+  }
+
+  /**
+   * Moves a file into a folder, under the first name free there, hidden as its
+   * folder is. Its own access list and owner stay.
+   *
+   * @param fileId the file's identifier
+   * @param folderId the folder's identifier
+   * @return the file's identifier
+   */
+  public String moveFile(String fileId, String folderId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode file = getNode(session, fileId);
+      if (((ExtendedNode) file.getParent()).getIdentifier().equals(folderId)) {
+        return fileId;
+      }
+      String path = file.getPath();
+      ExtendedNode moved = placeUnderFreeName(session,
+                                              folderId,
+                                              file.getName(),
+                                              target -> session.getWorkspace().move(path, target));
+      hide(moved);
+      session.save();
+      return moved.getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Copies a file into a folder, under the first name free there, hidden as its
+   * folder is. A copy that can't be finished is removed.
+   *
+   * @param fileId the file's identifier
+   * @param folderId the folder's identifier
+   * @param titleSuffix what the copy's title ends with, before its extension,
+   *          or null to keep the original's title
+   * @return the copy's identifier
+   */
+  public String copyFile(String fileId, String folderId, String titleSuffix) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode file = getNode(session, fileId);
+      String path = file.getPath();
+      ExtendedNode copy = placeUnderFreeName(session,
+                                             folderId,
+                                             file.getName(),
+                                             target -> session.getWorkspace().copy(path, target));
+      String copyId = copy.getIdentifier();
+      try {
+        hide(copy);
+        if (titleSuffix != null) {
+          renameCopy(copy, file.getName(), titleSuffix);
+        }
+        session.save();
+      } catch (RepositoryException e) {
+        removeFile(copyId);
+        throw e;
+      }
+      return copyId;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Removes a copy this storage made.
+   *
+   * @param fileId the copy's identifier
+   */
+  public void removeFile(String fileId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      getNode(session, fileId).remove();
+      session.save();
+    } catch (ItemNotFoundException e) {
+      LOG.debug("The file {} no longer exists", fileId);
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Removes the list and the owner that a node below a request folder, and each
+   * node below it, holds of its own: the list first, so that what remains after
+   * a stop is never the share.
+   *
+   * @param nodeId the node's identifier
+   */
+  public void putBackOnInheritance(String nodeId) throws RepositoryException {
+    removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE);
+    removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE);
+    putChildrenBackOnInheritance(nodeId);
+  }
+
+  /**
+   * Does the same for each node below a request folder, the folder left as it
+   * is.
+   *
+   * @param nodeId the folder's identifier
+   */
+  public void putChildrenBackOnInheritance(String nodeId) throws RepositoryException {
+    Set<String> childIds = new HashSet<>();
+    Session session = getSystemSession();
+    try {
+      NodeIterator children = getNode(session, nodeId).getNodes();
+      while (children.hasNext()) {
+        childIds.add(((ExtendedNode) children.nextNode()).getIdentifier());
+      }
+    } catch (ItemNotFoundException e) {
+      LOG.debug("The node {} no longer exists", nodeId);
+    } finally {
+      session.logout();
+    }
+    for (String childId : childIds) {
+      putBackOnInheritance(childId);
+    }
+  }
+
+  /**
+   * @param fileId a file's identifier
+   * @param draftId a request draft's id
+   * @return the path of the folder that holds the drafts' folder the file lies
+   *         in, null when the file lies elsewhere or no longer exists
+   */
+  public String getDraftFolderRoot(String fileId, long draftId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      Node folder = getNode(session, fileId).getParent();
+      if (folder.getDepth() < 2 || !folder.getName().equals(String.valueOf(draftId))
+          || !folder.getParent().getName().equals(DRAFTS_FOLDER)) {
+        return null;
+      }
+      return folder.getParent().getParent().getPath();
+    } catch (ItemNotFoundException e) {
+      return null;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Finds the folder of a draft's files, made when missing. A node that is no
+   * folder is renamed first.
+   *
+   * @param rootPath the path of the drive's root
+   * @param draftId the draft's id
+   * @return the folder's identifier
+   */
+  public String getOrCreateDraftFolder(String rootPath, long draftId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      ExtendedNode drafts = getOrAddHiddenFolder(session, rootPath, DRAFTS_FOLDER);
+      return getOrAddHiddenFolder(session, drafts.getPath(), String.valueOf(draftId)).getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Removes a draft's folder once it holds nothing.
+   *
+   * @param rootPath the path of the root of the drive that holds it
+   * @param draftId the draft's id
+   */
+  public void removeEmptyDraftFolder(String rootPath, long draftId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      String path = rootPath + "/" + DRAFTS_FOLDER + "/" + draftId;
+      if (session.itemExists(path) && !((Node) session.getItem(path)).hasNodes()) {
+        session.getItem(path).remove();
+        session.save();
+      }
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Lists the nodes that were renamed to free the path of a request's folder.
+   *
+   * @param projectFolderId the identifier of the project's folder
+   * @param taskId the request's task id
+   * @return their identifiers
+   */
+  public List<String> getNodesAside(String projectFolderId, long taskId) throws RepositoryException {
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      NodeIterator nodes = getNode(session, projectFolderId).getNodes(taskId + "-*");
+      while (nodes.hasNext()) {
+        nodeIds.add(((ExtendedNode) nodes.nextNode()).getIdentifier());
+      }
+      return nodeIds;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Moves or copies to the first free name, tried again when another writer
+   * takes it meanwhile.
+   */
+  private ExtendedNode placeUnderFreeName(Session session,
+                                          String folderId,
+                                          String name,
+                                          RepositoryWrite write) throws RepositoryException {
+    for (int attempt = 1;; attempt++) {
+      ExtendedNode folder = getNode(session, folderId);
+      String path = folder.getPath() + "/" + getFreeName(folder, name);
+      try {
+        write.writeTo(path);
+        return (ExtendedNode) session.getItem(path);
+      } catch (ItemExistsException e) {
+        if (attempt == MAX_READS) {
+          throw e;
+        }
+        session.refresh(false);
+      }
+    }
+  }
+
+  private void hide(Node node) throws RepositoryException {
+    if (node.canAddMixin(NodetypeConstant.EXO_HIDDENABLE)) {
+      node.addMixin(NodetypeConstant.EXO_HIDDENABLE);
+    }
+  }
+
+  private ExtendedNode getOrAddHiddenFolder(Session session, String parentPath, String name) throws RepositoryException {
+    ExtendedNode folder = getFolderAt(session, parentPath, name);
+    if (folder != null) {
+      return folder;
+    }
+    try {
+      folder = (ExtendedNode) ((Node) session.getItem(parentPath)).addNode(name, NodetypeConstant.NT_FOLDER);
+      hide(folder);
+      session.save();
+      return folder;
+    } catch (ItemExistsException e) {
+      session.refresh(false);
+      return waitForFolder(session, parentPath, name);
+    }
+  }
+
+  private void renameCopy(Node copy, String name, String suffix) throws RepositoryException {
+    int extensionIndex = name.lastIndexOf('.');
+    String title = extensionIndex < 0 ? name + suffix : name.substring(0, extensionIndex) + suffix + name.substring(extensionIndex);
+    for (String property : new String[] { NodetypeConstant.EXO_TITLE, NodetypeConstant.EXO_NAME }) {
+      if (copy.hasProperty(property)) {
+        copy.setProperty(property, title);
+      }
+    }
+  }
+
+  private void addRequestsFolder(Session session, String rootPath) throws RepositoryException {
+    Node root = (Node) session.getItem(rootPath);
+    ExtendedNode added = (ExtendedNode) root.addNode(REQUESTS_FOLDER, NodetypeConstant.NT_FOLDER);
+    added.addMixin(NodetypeConstant.EXO_HIDDENABLE);
+    try {
+      session.save();
+    } catch (ItemExistsException e) {
+      session.refresh(false);
+      waitForFolder(session, rootPath, REQUESTS_FOLDER);
+      return;
+    }
+    // A drive's root allows two children of one name: the second one leaves
+    if (added.getIndex() > 1) {
+      added.remove();
+      session.save();
+    } else {
+      removeMixin(session, added, NodetypeConstant.EXO_OWNEABLE);
+    }
+  }
+
+  private String addProjectFolder(Session session, ExtendedNode requests, String name) throws RepositoryException {
+    String requestsPath = requests.getPath();
+    ExtendedNode folder;
+    try {
+      folder = (ExtendedNode) requests.addNode(name, NodetypeConstant.NT_FOLDER);
+      folder.addMixin(NodetypeConstant.EXO_HIDDENABLE);
+      folder.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      folder.setPermissions(getFixedPermissions());
+      session.save();
+    } catch (ItemExistsException e) {
+      session.refresh(false);
+      return waitForFolder(session, requestsPath, name).getIdentifier();
+    }
+    removeMixin(session, folder, NodetypeConstant.EXO_OWNEABLE);
+    return folder.getIdentifier();
+  }
+
+  /**
+   * Reads the folder another writer has just added: its save publishes it to
+   * the workspace's cache after its database commit only.
+   */
+  private ExtendedNode waitForFolder(Session session, String parentPath, String name) throws RepositoryException {
+    for (int read = 1; read <= MAX_READS; read++) {
+      ExtendedNode folder = getFolderAt(session, parentPath, name);
+      if (folder != null) {
+        return folder;
+      }
+      try {
+        Thread.sleep(READ_DELAY_MS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+      session.refresh(false);
+    }
+    throw new ItemNotFoundException("The folder " + parentPath + "/" + name + " can't be read");
+  }
+
+  /**
+   * @return the folder at that path, or null when there is none; a node that is
+   *         no folder is renamed first
+   */
+  private ExtendedNode getFolderAt(Session session, String parentPath, String name) throws RepositoryException {
+    Node parent = (Node) session.getItem(parentPath);
+    if (!parent.hasNode(name)) {
+      return null;
+    }
+    ExtendedNode node = (ExtendedNode) parent.getNode(name);
+    if (!node.isNodeType(NodetypeConstant.NT_FOLDER)) {
+      renameAside(session, node, name);
+      return null;
+    }
+    return node;
+  }
+
+  /**
+   * Frees the name of a node, which stays in its folder under the first free
+   * {@code <name>-<its identifier>} name.
+   */
+  private void renameAside(Session session, ExtendedNode node, String name) throws RepositoryException {
+    Node parent = node.getParent();
+    String aside = name + "-" + node.getIdentifier();
+    String freeName = aside;
+    for (int i = 1; parent.hasNode(freeName); i++) {
+      freeName = aside + "-" + i;
+    }
+    String path = node.getPath();
+    session.getWorkspace().move(path, parent.getPath() + "/" + freeName);
+    session.refresh(false);
+    LOG.warn("The node {} was not made by the processes: renamed to {}", path, freeName);
+  }
+
+  private String getFreeName(Node folder, String name) throws RepositoryException {
+    int extensionIndex = name.lastIndexOf('.');
+    String base = extensionIndex > 0 ? name.substring(0, extensionIndex) : name;
+    String extension = extensionIndex > 0 ? name.substring(extensionIndex) : "";
+    String freeName = name;
+    for (int i = 1; folder.hasNode(freeName); i++) {
+      freeName = base + " (" + i + ")" + extension;
+    }
+    return freeName;
+  }
+
+  private void giveBackToPlatform(Session session, ExtendedNode folder) throws RepositoryException {
+    LOG.warn("The folder {} was not made by the processes: its owner is removed and its access list written again", folder.getPath());
+    removeMixin(session, folder, NodetypeConstant.EXO_OWNEABLE);
+    writeOwnList(session, folder, getFixedPermissions());
+  }
+
+  private void takeOwnership(String folderId, String requester) throws RepositoryException {
+    ConversationState callerState = ConversationState.getCurrent();
+    try {
+      ConversationState.setCurrent(new ConversationState(authenticator.createIdentity(requester)));
+      Session session = getRepository().login(getWorkspace());
+      try {
+        getNode(session, folderId).addMixin(NodetypeConstant.EXO_OWNEABLE);
+        session.save();
+      } finally {
+        session.logout();
+      }
+    } catch (RepositoryException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new RepositoryException("The identity of " + requester + " can't be read", e);
+    } finally {
+      ConversationState.setCurrent(callerState);
+    }
+  }
+
+  private void writeOwnList(Session session, ExtendedNode node, Map<String, String[]> permissions) throws RepositoryException {
+    if (hasOwnList(node, permissions)) {
+      return;
+    }
+    if (!node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      node.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    }
+    node.setPermissions(permissions);
+    session.save();
+  }
+
+  private void removeMixin(String nodeId, String mixin) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      removeMixin(session, getNode(session, nodeId), mixin);
+    } catch (ItemNotFoundException e) {
+      LOG.debug("The node {} no longer exists", nodeId);
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Removes a mixin in a save of its own; a document kept checked in is checked
+   * out for it, then checked in again.
+   */
+  private void removeMixin(Session session, ExtendedNode node, String mixin) throws RepositoryException {
+    if (Arrays.stream(node.getMixinNodeTypes()).noneMatch(type -> type.getName().equals(mixin))) {
+      return;
+    }
+    Node checkedIn = node.isCheckedOut() ? null : getVersionableAncestor(node);
+    if (checkedIn != null) {
+      checkedIn.checkout();
+    }
+    try {
+      node.removeMixin(mixin);
+      session.save();
+    } finally {
+      if (checkedIn != null) {
+        session.refresh(false);
+        checkedIn.checkin();
+      }
+    }
+  }
+
+  private Node getVersionableAncestor(Node node) throws RepositoryException {
+    Node ancestor = node;
+    while (!ancestor.isNodeType(VERSIONABLE)) {
+      ancestor = ancestor.getParent();
+    }
+    return ancestor;
+  }
+
+  private boolean isOwnedByPlatform(ExtendedNode node) throws RepositoryException {
+    return !node.hasProperty(OWNER_PROPERTY)
+        || StringUtils.equals(IdentityConstants.SYSTEM, node.getProperty(OWNER_PROPERTY).getString());
+  }
+
+  private boolean hasOwnList(ExtendedNode node, Map<String, String[]> permissions) throws RepositoryException {
+    if (!node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      return false;
+    }
+    Map<String, Set<String>> ownList = new HashMap<>();
+    for (AccessControlEntry entry : node.getACL().getPermissionEntries()) {
+      ownList.computeIfAbsent(entry.getIdentity(), key -> new HashSet<>()).add(entry.getPermission());
+    }
+    Map<String, Set<String>> expected = new HashMap<>();
+    permissions.forEach((identity, rights) -> expected.put(identity, Set.of(rights)));
+    return ownList.equals(expected);
+  }
+
+  private boolean exists(Session session, String nodeId) throws RepositoryException {
+    try {
+      return getNode(session, nodeId) != null;
+    } catch (ItemNotFoundException e) {
+      return false;
+    }
+  }
+
+  private ExtendedNode getNode(Session session, String nodeId) throws RepositoryException {
+    return (ExtendedNode) ((ExtendedSession) session).getNodeByIdentifier(nodeId);
+  }
+
+  private Session getSystemSession() throws RepositoryException {
+    return getRepository().getSystemSession(getWorkspace());
+  }
+
+  private String getWorkspace() throws RepositoryException {
+    return getRepository().getConfiguration().getDefaultWorkspaceName();
+  }
+
+  private ManageableRepository getRepository() throws RepositoryException {
+    return repositoryService.getCurrentRepository();
+  }
+
+}

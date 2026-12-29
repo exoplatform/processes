@@ -286,4 +286,81 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.-->
         </createIndex>
     </changeSet>
 
+    <!-- The request folders sit under one folder per task project, which holds
+         their access list (EXO-97356, EXO-97428). PROCESSES_PROJECT_SYNC holds
+         the works a change calls for, until they are done; PROCESSES_PROJECT the
+         row the writers of a project's folders lock; PROCESSES_PROJECT_FOLDER the
+         folder of a project in each drive. No foreign key to the Task add-on's
+         tables. Times are epoch milliseconds. -->
+    <changeSet author="processes" id="1.0.0-exo-91987-05">
+        <createTable tableName="PROCESSES_PROJECT_SYNC">
+            <column name="ID" type="BIGINT" autoIncrement="${autoIncrement}" startWith="1">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="PK_PROCESSES_PROJECT_SYNC"/>
+            </column>
+            <column name="KIND" type="VARCHAR(20)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="PROJECT_ID" type="BIGINT"/>
+            <column name="TASK_ID" type="BIGINT"/>
+            <column name="DRAFT_ID" type="BIGINT"/>
+            <column name="SPACE_GROUP_ID" type="NVARCHAR(250)"/>
+            <column name="USER_ID" type="NVARCHAR(200)"/>
+            <column name="NODE_ID" type="VARCHAR(64)"/>
+            <column name="OWNER" type="VARCHAR(64)"/>
+            <column name="LEASE_UNTIL" type="BIGINT"/>
+            <column name="ATTEMPTS" type="INT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createTable tableName="PROCESSES_PROJECT">
+            <column name="PROJECT_ID" type="BIGINT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="PK_PROCESSES_PROJECT"/>
+            </column>
+        </createTable>
+        <createTable tableName="PROCESSES_PROJECT_FOLDER">
+            <column name="PROJECT_ID" type="BIGINT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="PK_PROCESSES_PROJECT_FOLDER"/>
+            </column>
+            <column name="DRIVE" type="NVARCHAR(250)">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="PK_PROCESSES_PROJECT_FOLDER"/>
+            </column>
+            <column name="FOLDER_ID" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="WORKSPACE" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <modifySql dbms="mysql">
+            <append value=" ENGINE=INNODB CHARSET=UTF8 COLLATE utf8_general_ci"/>
+        </modifySql>
+    </changeSet>
+
+    <!-- The node of a request's folder: LEGACY for a request made before the
+         project folders, NONE for one that has no folder, null until its creation
+         records it -->
+    <changeSet author="processes" id="1.0.0-exo-91987-06">
+        <addColumn tableName="PROCESSES_REQUEST">
+            <column name="FOLDER_ID" type="VARCHAR(64)"/>
+        </addColumn>
+    </changeSet>
+
+    <!-- Kept apart from the table creations: the MySQL suffix above is appended
+         to every statement of its changeset -->
+    <changeSet author="processes" id="1.0.0-exo-91987-07">
+        <createIndex tableName="PROCESSES_PROJECT_SYNC" indexName="IDX_PROCESSES_PROJECT_SYNC_01">
+            <column name="LEASE_UNTIL"/>
+        </createIndex>
+        <createIndex tableName="PROCESSES_PROJECT_FOLDER" indexName="IDX_PROCESSES_PROJECT_FOLDER_01">
+            <column name="FOLDER_ID"/>
+        </createIndex>
+        <createIndex tableName="PROCESSES_REQUEST" indexName="IDX_PROCESSES_REQUEST_04">
+            <column name="FOLDER_ID"/>
+        </createIndex>
+    </changeSet>
+
+    <changeSet author="processes" id="1.0.0-exo-91987-08" dbms="hsqldb,postgresql">
+        <createSequence sequenceName="SEQ_PROCESSES_PROJECT_SYNC_ID" startValue="1"/>
+    </changeSet>
+
 </databaseChangeLog>

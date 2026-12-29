@@ -28,6 +28,7 @@ import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.container.monitor.jvm.ServerStartupWaiter;
 import org.exoplatform.processes.service.ProcessesProjectMoveService;
+import org.exoplatform.processes.service.RequestFolderService;
 
 /**
  * Runs the moves of requests between task projects that are due. Every node
@@ -42,13 +43,17 @@ public class ProcessesProjectMoveJob {
 
   private final ProcessesProjectMoveService projectMoveService;
 
+  private final RequestFolderService        requestFolderService;
+
   /**
    * Builds the job.
    *
    * @param projectMoveService runs the moves
+   * @param requestFolderService runs the works on the request folders
    */
-  public ProcessesProjectMoveJob(ProcessesProjectMoveService projectMoveService) {
+  public ProcessesProjectMoveJob(ProcessesProjectMoveService projectMoveService, RequestFolderService requestFolderService) {
     this.projectMoveService = projectMoveService;
+    this.requestFolderService = requestFolderService;
   }
 
   /**
@@ -61,6 +66,7 @@ public class ProcessesProjectMoveJob {
   public void moveRequests() {
     if (isServerStarted()) {
       projectMoveService.sweep();
+      requestFolderService.sweep();
     }
   }
 

@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.criteria.CommonAbstractCriteria;
@@ -179,6 +180,42 @@ public class RequestDAO extends GenericDAOJPAImpl<RequestEntity, Long> {
                              .stream()
                              .findFirst()
                              .orElse(null);
+  }
+
+  /**
+   * Reads the identifier of a request's folder, as it is committed.
+   *
+   * @param taskId the task id
+   * @return the identifier, {@link RequestEntity#LEGACY_FOLDER} or
+   *         {@link RequestEntity#NO_FOLDER}; null when not recorded yet, or
+   *         when the task has no request record
+   */
+  public String findFolderId(long taskId) {
+    return OwnTransaction.run(getEntityManager().getEntityManagerFactory(),
+                              entityManager -> entityManager.createNamedQuery("ProcessesRequest.findFolderId", String.class)
+                                                            .setParameter("taskId", taskId)
+                                                            .getResultStream()
+                                                            .filter(Objects::nonNull)
+                                                            .findFirst()
+                                                            .orElse(null));
+  }
+
+  /**
+   * Records the folder of a request, that column alone, committed apart from
+   * the caller's transaction, unless another folder was recorded meanwhile.
+   *
+   * @param taskId the task id
+   * @param folderId the identifier of the folder's node
+   * @param formerFolderId the identifier the record may still hold, or null
+   * @return true when it is recorded
+   */
+  public boolean recordFolderId(long taskId, String folderId, String formerFolderId) {
+    return OwnTransaction.run(getEntityManager().getEntityManagerFactory(),
+                              entityManager -> entityManager.createNamedQuery("ProcessesRequest.updateFolderId")
+                                                            .setParameter("taskId", taskId)
+                                                            .setParameter("folderId", folderId)
+                                                            .setParameter("formerFolderId", formerFolderId)
+                                                            .executeUpdate() == 1);
   }
 
   /**

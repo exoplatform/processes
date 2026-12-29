@@ -216,7 +216,7 @@ class RequestCancelConcurrencyTest {
   }
 
   private ProcessesStorageImpl storage(TaskService taskService) {
-    return new ProcessesStorageImpl(null, null, new RequestDAO(), taskService, null, null, null, null, null, null, null, null, null, null);
+    return new ProcessesStorageImpl(null, null, new RequestDAO(), taskService, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   private TaskService taskService(EntityManager entityManager) throws Exception {

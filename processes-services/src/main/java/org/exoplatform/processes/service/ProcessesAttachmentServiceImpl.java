@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
@@ -18,6 +19,7 @@ import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -26,6 +28,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
@@ -75,13 +78,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
 
   private final LinkManager            linkManager;
 
+  private final ProjectAccess          projectAccess;
+
+  private final DriveRoots             driveRoots;
+
   private static final String          PRIVATE_FOLDER       = "/Private";
 
   private static final String          PUBLIC_FOLDER        = "/Public";
-
-  private static final String          GROUP_ADMINISTRATORS = "*:/platform/administrators";
-
-  private static final String          GROUP_PROCESSES      = "*:/platform/processes";
 
   private static final String          DOC_OFORM_MIMETYPE   = "application/pdf";
 
@@ -100,8 +103,6 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    */
   private static final Set<String>     PROCESSES_ONLY_ENTITY_TYPES = Set.of(WORKFLOW_ENTITY_TYPE, WORK_DRAFT_ENTITY_TYPE);
 
-  private static final String          GROUP_ID_PARAMETER   = "${groupId}";
-
   private static DateTimeFormatter     formatter            = DateTimeFormatter.ofPattern("yyyyMMdd");
 
   public ProcessesAttachmentServiceImpl(AttachmentService attachmentService,
@@ -115,7 +116,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                         UserACL userACL,
                                         SpaceService spaceService,
                                         DocumentService documentService,
-                                        LinkManager linkManager) {
+                                        LinkManager linkManager,
+                                        Authenticator authenticator) {
     this.attachmentService = attachmentService;
     this.repositoryService = repositoryService;
     this.sessionProviderService = sessionProviderService;
@@ -128,6 +130,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     this.spaceService = spaceService;
     this.documentService = documentService;
     this.linkManager = linkManager;
+    this.projectAccess = new ProjectAccess(authenticator);
+    this.driveRoots = new DriveRoots(manageDriveService, spaceService);
   }
 
   @Override
@@ -176,7 +180,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * Moves or copies the attachments, through the platform's session, into the
    * hidden {@code <entity type>/<entity id>} folder of the drive the call
    * resolves, gives that folder the processes' explicit permissions and hides
-   * each moved or copied node. The copies replace their originals in
+   * each moved or copied node. A copy takes the folder's access in place of
+   * its source's. The copies replace their originals in
    * {@code attachments}. Nothing is checked as the user here: a move or a link
    * takes what {@code selectProcessAttachments} or
    * {@code selectRequestAttachments} selected, or the document
@@ -203,26 +208,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     Map<String, String[]> permissions = new HashMap<>();
     Map<Integer, Attachment> updatedAttachments = new HashMap<>();
     String currentUser = ConversationState.getCurrent().getIdentity().getUserId();
-    permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
-    permissions.put(GROUP_PROCESSES, PermissionType.ALL);
-    permissions.put(currentUser, PermissionType.ALL);
     ProjectDto projectDto;
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
       projectDto = projectService.getProject(projectId);
-      projectDto.getParticipator().forEach(participator -> permissions.put(participator, new String[] { PermissionType.READ }));
-      projectDto.getManager().forEach(manager -> permissions.put(manager, PermissionType.ALL));
-      if (space != null) {
-        // The space's own group, never the project's first participant, which
-        // may be a user or absent in a project several processes share
-        String groupId = space.getGroupId();
-        boolean spaceHasARedactor = space != null && space.getRedactors() != null && space.getRedactors().length > 0;
-        if (spaceHasARedactor){
-          permissions.put("redactor:" + groupId, PermissionType.ALL);
-        } else {
-          permissions.put("*:" + groupId, PermissionType.ALL);
-        }
-      }
+      permissions.putAll(projectAccess.getPermissions(projectDto, space));
+      permissions.put(currentUser, PermissionType.ALL);
     } catch (EntityNotFoundException e) {
       LOG.error("Task project not found", e);
       return false;
@@ -293,6 +284,11 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           Node copyNode = (Node) session.getItem(destPath);
           copyNode.addMixin(NodetypeConstant.EXO_HIDDENABLE);
           processDocument(copyNode, currentUser);
+          if (!takeFolderAccess(workspace.getName(), destPath)) {
+            // The attachment stays its source document, as for a copy that fails
+            done.set(false);
+            return;
+          }
           Attachment copyAttachment = attachmentService.getAttachmentById(copyNode.getUUID());
           updatedAttachments.put(index, copyAttachment);
         }
@@ -670,27 +666,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     if (!entityType.equals(entityTypeFolder.getName())) {
       return false;
     }
-    String groupId = getDriveGroupId(entityTypeFolder.getParent().getPath());
-    return groupId != null && spaceService.getSpaceByGroupId(groupId) != null;
-  }
-
-  /**
-   * @return the group of the drive whose home path the group drive template
-   *         gives this path, null when the template gives it no group
-   */
-  private String getDriveGroupId(String path) {
-    DriveData template = manageDriveService.getGroupDriveTemplate();
-    String templatePath = template == null ? null : template.getHomePath();
-    int index = templatePath == null ? -1 : templatePath.indexOf(GROUP_ID_PARAMETER);
-    if (index < 0) {
-      return null;
-    }
-    String prefix = templatePath.substring(0, index);
-    String suffix = templatePath.substring(index + GROUP_ID_PARAMETER.length());
-    if (path.length() <= prefix.length() + suffix.length() || !path.startsWith(prefix) || !path.endsWith(suffix)) {
-      return null;
-    }
-    return path.substring(prefix.length(), path.length() - suffix.length());
+    return driveRoots.isSpaceDrive(entityTypeFolder.getParent().getPath());
   }
 
   /**
@@ -786,6 +762,87 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     return folder;
   }
 
+  /**
+   * Gives a copy the access of the folder it lies in, in place of the lists
+   * its source and the nodes below it hold: neither the copy nor a node below
+   * it keeps a list of its own. No read is checked here, whoever the copy is
+   * made for: an editor of the process gave its documents to the requesters
+   * by attaching them, and any other document was checked when it was
+   * selected ({@link #selectAttachments}). The source is never written. When a
+   * step fails, the copy is deleted; one whose deletion fails too is left
+   * unlinked, logged.
+   *
+   * @param workspace the name of the workspace that holds the copy
+   * @param copyPath the copy's path
+   * @return true when the copy is kept as the attachment
+   */
+  private boolean takeFolderAccess(String workspace, String copyPath) {
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      ExtendedNode copy = (ExtendedNode) systemSession.getItem(copyPath);
+      removeOwnAccess(systemSession, copy, copy);
+      return true;
+    } catch (Exception e) {
+      LOG.error("Copy at {} could not take its folder's access", copyPath, e);
+      deleteCopy(workspace, copyPath);
+      return false;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Makes a node, then each node below it, read its parent's access list: the
+   * parent's entries are written on the node and saved before its own list is
+   * removed, since removing the mixin alone leaves the list in effect.
+   *
+   * @param copy the copied document, checked out before the first write when
+   *          it is kept checked in
+   */
+  private void removeOwnAccess(Session session, ExtendedNode node, ExtendedNode copy) throws RepositoryException {
+    if (node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      if (!copy.isCheckedOut()) {
+        copy.checkout();
+      }
+      Map<String, String[]> parentPermissions = new HashMap<>();
+      for (AccessControlEntry entry : ((ExtendedNode) node.getParent()).getACL().getPermissionEntries()) {
+        parentPermissions.merge(entry.getIdentity(), new String[] { entry.getPermission() }, ArrayUtils::addAll);
+      }
+      node.setPermissions(parentPermissions);
+      session.save();
+      node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+      session.save();
+    }
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      removeOwnAccess(session, (ExtendedNode) children.nextNode(), copy);
+    }
+  }
+
+  /**
+   * Deletes, through a system session of its own, a copy that could not take
+   * its folder's access.
+   */
+  private void deleteCopy(String workspace, String copyPath) {
+    SessionProvider systemProvider = createSystemProvider();
+    try {
+      Session systemSession = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      systemSession.getItem(copyPath).remove();
+      systemSession.save();
+    } catch (Exception e) {
+      LOG.error("Copy at {} could not be deleted: it keeps its source's access list, or its folder's entries, and is to be deleted by hand",
+                copyPath,
+                e);
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  protected SessionProvider createSystemProvider() {
+    return SessionProvider.createSystemProvider();
+  }
+
   private void processDocument(Node node, String currentUser) {
     try {
       org.exoplatform.social.core.identity.model.Identity identity =
@@ -836,26 +893,12 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   private void createWorkflowTaskFolder(long userId, long projectId, String entityType, long entityId) {
     org.exoplatform.social.core.identity.model.Identity userIdentity = identityManager.getIdentity(String.valueOf(userId));
     Map<String, String[]> permissions = new HashMap<>();
-    permissions.put(GROUP_ADMINISTRATORS, PermissionType.ALL);
-    permissions.put(GROUP_PROCESSES, PermissionType.ALL);
-    permissions.put(userIdentity.getRemoteId(), PermissionType.ALL);
     ProjectDto projectDto;
     Space space = ProcessesUtils.getProjectParentSpace(projectId);
     try {
       projectDto = projectService.getProject(projectId);
-      projectDto.getParticipator().forEach(participator -> permissions.put(participator, new String[]{PermissionType.READ}));
-      projectDto.getManager().forEach(manager -> permissions.put(manager, PermissionType.ALL));
-      if (space != null) {
-        // The space's own group, never the project's first participant, which
-        // may be a user or absent in a project several processes share
-        String groupId = space.getGroupId();
-        boolean spaceHasARedactor = space != null && space.getRedactors() != null && space.getRedactors().length > 0;
-        if (spaceHasARedactor) {
-          permissions.put("redactor:" + groupId, PermissionType.ALL);
-        } else {
-          permissions.put("*:" + groupId, PermissionType.ALL);
-        }
-      }
+      permissions.putAll(projectAccess.getPermissions(projectDto, space));
+      permissions.put(userIdentity.getRemoteId(), PermissionType.ALL);
     } catch (EntityNotFoundException e) {
       LOG.error("Task project not found", e);
       return;

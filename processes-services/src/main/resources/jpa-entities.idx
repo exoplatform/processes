@@ -1,3 +1,6 @@
 org.exoplatform.processes.entity.WorkEntity
 org.exoplatform.processes.entity.WorkFlowEntity
 org.exoplatform.processes.entity.RequestEntity
+org.exoplatform.processes.entity.ProjectSyncEntity
+org.exoplatform.processes.entity.ProjectLockEntity
+org.exoplatform.processes.entity.ProjectFolderEntity

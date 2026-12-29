@@ -369,7 +369,7 @@ class ProcessesRequestUpgradeDatabaseTest {
   }
 
   private ProcessesStorageImpl storage() {
-    return new ProcessesStorageImpl(null, null, new RequestDAO(), taskService, null, null, null, null, null, null, null, null, null, null);
+    return new ProcessesStorageImpl(null, null, new RequestDAO(), taskService, null, null, null, null, null, null, null, null, null, null, null);
   }
 
   /**

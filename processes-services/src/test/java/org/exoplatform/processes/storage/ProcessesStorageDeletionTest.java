@@ -52,6 +52,7 @@ import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 
+import org.exoplatform.processes.service.RequestFolderService;
 import org.exoplatform.commons.file.services.FileService;
 import org.exoplatform.task.service.LabelService;
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
@@ -87,6 +88,8 @@ import org.exoplatform.task.service.TaskService;
  * rollback with the platform's aspect is checked on an acceptance server.
  */
 public class ProcessesStorageDeletionTest {
+
+  private final RequestFolderService requestFolderService = org.mockito.Mockito.mock(RequestFolderService.class);
 
   private static final String       CHANGELOG = "db/changelog/processes-rdbms.db.changelog-master.xml";
 
@@ -174,7 +177,8 @@ public class ProcessesStorageDeletionTest {
                                        mock(FileService.class),
                                        mock(UserACL.class),
                                        labelService,
-                                       mock(CommentService.class));
+                                       mock(CommentService.class),
+                                       requestFolderService);
   }
 
   /**
