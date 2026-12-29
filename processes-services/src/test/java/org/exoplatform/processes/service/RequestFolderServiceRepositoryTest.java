@@ -20,6 +20,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +31,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
@@ -65,6 +67,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
@@ -79,25 +82,35 @@ import org.exoplatform.processes.dao.ProjectLockDAO;
 import org.exoplatform.processes.dao.ProjectSyncDAO;
 import org.exoplatform.processes.dao.RequestDAO;
 import org.exoplatform.processes.dao.TestDatabase;
+import org.exoplatform.processes.dao.WorkDraftCopyOriginDAO;
 import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.ProjectFolderEntity;
 import org.exoplatform.processes.entity.ProjectLockEntity;
 import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
+import org.exoplatform.processes.entity.WorkDraftCopyOriginEntity;
 import org.exoplatform.processes.storage.ProjectDrive;
+import org.exoplatform.processes.model.RequestFile;
+import org.exoplatform.processes.model.RequestFiles;
+import org.exoplatform.processes.storage.LinkedFile;
+import org.exoplatform.processes.storage.DraftCopyOriginStorage;
+import org.exoplatform.processes.storage.RequestFileReader;
 import org.exoplatform.processes.storage.RequestFolderStorage;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
+import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.core.nodetype.ExtendedNodeTypeManager;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.jcr.impl.core.UserSessions;
 import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.ConversationState;
@@ -119,6 +132,9 @@ import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
 import org.exoplatform.task.service.TaskService;
 
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 
@@ -154,6 +170,13 @@ public class RequestFolderServiceRepositoryTest {
       <nodeTypes xmlns:nt="http://www.jcp.org/jcr/nt/1.0" xmlns:mix="http://www.jcp.org/jcr/mix/1.0"
                  xmlns:jcr="http://www.jcp.org/jcr/1.0">
         <nodeType name="exo:hiddenable" isMixin="true" hasOrderableChildNodes="false" primaryItemName=""/>
+        <nodeType name="exo:symlink" isMixin="false" hasOrderableChildNodes="false" primaryItemName="">
+          <supertypes><supertype>nt:hierarchyNode</supertype></supertypes>
+          <propertyDefinitions>
+            <propertyDefinition name="exo:uuid" requiredType="String" autoCreated="false" mandatory="true"
+                                onParentVersion="COPY" protected="false" multiple="false"><valueConstraints/></propertyDefinition>
+          </propertyDefinitions>
+        </nodeType>
       </nodeTypes>
       """;
 
@@ -170,6 +193,10 @@ public class RequestFolderServiceRepositoryTest {
   private final ManageDriveService          manageDriveService   = mock(ManageDriveService.class);
 
   private final SpaceService                spaceService         = mock(SpaceService.class);
+
+  private final SpaceSecurityService        spaceSecurityService = mock(SpaceSecurityService.class);
+
+  private final KeptInsideRule              keptInsideRule       = spy(KeptInsideRuleTest.rule(spaceSecurityService));
 
   private final Authenticator               authenticator        = mock(Authenticator.class);
 
@@ -189,7 +216,11 @@ public class RequestFolderServiceRepositoryTest {
 
   private final RequestDAO                  requestDAO           = new RequestDAO();
 
+  private final DraftCopyOriginStorage      origins              = spy(new DraftCopyOriginStorage(new WorkDraftCopyOriginDAO()));
+
   private RequestFolderStorage              storage;
+
+  private TrashService                      trash;
 
   private RequestFolderService              service;
 
@@ -256,6 +287,7 @@ public class RequestFolderServiceRepositoryTest {
     mockLinks();
     when(authenticator.createIdentity(anyString())).thenAnswer(call -> new Identity(call.<String> getArgument(0)));
     storage = spy(new RequestFolderStorage(repositoryService, authenticator));
+    trash = bin();
     service = new RequestFolderService(storage,
                                        requestDAO,
                                        workFlowDAO,
@@ -269,9 +301,13 @@ public class RequestFolderServiceRepositoryTest {
                                        taskService,
                                        spaces(),
                                        identities(),
-                                       bin(),
+                                       trash,
                                        authenticator,
+                                       reader(),
+                                       keptInsideRule,
+                                       origins,
                                        null);
+    ConversationState.setCurrent(new ConversationState(REQUESTER));
     service.setExecutor(submitted::add);
     service.setInsertExecutor(Runnable::run);
     service.setRecorder((project, task, draft) -> retried.add(List.of(project, task, draft)));
@@ -279,6 +315,7 @@ public class RequestFolderServiceRepositoryTest {
 
   @After
   public void tearDown() throws Exception {
+    ConversationState.setCurrent(null);
     ExoContainerContext.setCurrentContainer(formerContainer);
     requestLifeCycle.close();
     entityManagerHolder.close();
@@ -352,7 +389,7 @@ public class RequestFolderServiceRepositoryTest {
     String picked = file(driveRoot, "report.docx");
     links("workdraft", draftId).add(picked);
 
-    List<Attachment> files = service.bringFiles(draftId, projectId, REQUESTER_ID, List.of(attachment(picked, true)));
+    List<Attachment> files = service.bringFiles(draftId, projectId, REQUESTER_ID, selected(picked(picked)));
 
     assertEquals(driveRoot + "/report.docx", pathOf(picked));
     String copy = idOf(driveRoot + "/workdraft/" + draftId + "/report.docx");
@@ -375,21 +412,700 @@ public class RequestFolderServiceRepositoryTest {
     String uploaded = file(driveRoot, "form.docx");
     String detached = file(driveRoot, "detached.docx");
     String raced = file(driveRoot, "raced.docx");
-    links("workdraft", draftId).addAll(List.of(uploaded, raced));
+    links("workdraft", draftId).addAll(List.of(present, uploaded, raced));
     doReturn(false).when(attachmentService).replaceEntityAttachmentLink(anyLong(), anyString(), eq(raced), anyString(), any());
 
     List<Attachment> files = service.bringFiles(draftId,
                                                 projectId,
                                                 REQUESTER_ID,
-                                                List.of(attachment(present, false),
-                                                        attachment(uploaded, false),
-                                                        attachment(detached, false),
-                                                        attachment(raced, true)));
+                                                selected(uploaded(present),
+                                                         uploaded(uploaded),
+                                                         uploaded(detached),
+                                                         picked(raced)));
 
     assertEquals(List.of(present, uploaded), files.stream().map(Attachment::getId).toList());
     assertEquals(driveRoot + "/workdraft/" + draftId + "/form (1).docx", pathOf(uploaded));
     assertEquals(driveRoot + "/detached.docx", pathOf(detached));
     assertFalse(exists(driveRoot + "/workdraft/" + draftId + "/raced.docx"));
+  }
+
+  /**
+   * A file that is no longer available when its turn comes is counted, stays
+   * where it is and stays linked to its draft; the next one is brought.
+   * Mutation: trust the selection, or drop one of the reader's four cases, and
+   * this test fails.
+   */
+  @Test
+  public void aFileThatBecameUnavailableIsCounted() throws Exception {
+    String deleted = file(driveRoot, "deleted.docx");
+    String binned = file(driveRoot, "binned.docx");
+    String quarantined = file(driveRoot, "quarantined.docx");
+    String closed = file(driveRoot, "closed.docx");
+    String kept = file(driveRoot, "kept.docx");
+    links("workdraft", draftId).addAll(List.of(deleted, binned, quarantined, closed, kept));
+    RequestFiles files = selected(picked(deleted), uploaded(binned), picked(quarantined), uploaded(closed), picked(kept));
+    remove(driveRoot + "/deleted.docx");
+    String bin = "/drive" + projectId + "/spaces/bin/binned.docx";
+    moveNode(driveRoot + "/binned.docx", bin);
+    String quarantine = quarantine("quarantined.docx");
+    close(closed);
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, files);
+
+    assertEquals(List.of(idOf(driveRoot + "/workdraft/" + draftId + "/kept.docx")), ids(brought));
+    assertEquals(4, files.getUnavailableCount());
+    assertEquals(List.of(), files.getFailedNames());
+    assertEquals(bin, pathOf(binned));
+    assertEquals(quarantine, pathOf(quarantined));
+    assertEquals(driveRoot + "/closed.docx", pathOf(closed));
+    assertTrue(links("workdraft", draftId).containsAll(List.of(deleted, binned, quarantined, closed)));
+  }
+
+  /**
+   * A file the platform fails to bring is named, and the next one is brought;
+   * one the requester may not read is counted, its name kept from them.
+   * Mutation: name both, count both, or let the failure stop the sending, and
+   * this test fails.
+   */
+  @Test
+  public void aFileThatFailsIsNamedOnlyToWhoMayReadIt() throws Exception {
+    String failing = file(driveRoot, "failing.docx");
+    String secret = file(driveRoot, "secret.docx");
+    String kept = file(driveRoot, "kept.docx");
+    close(secret);
+    links("workdraft", draftId).addAll(List.of(failing, secret, kept));
+    doThrow(new RepositoryException("down")).when(storage).copyFile(eq(failing), anyString(), any());
+    doThrow(new RepositoryException("down")).when(storage).copyFile(eq(secret), anyString(), any());
+    RequestFiles files = selected(picked(failing), new RequestFile(secret, null, true, false), picked(kept));
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, files);
+
+    assertEquals(1, brought.size());
+    assertEquals(List.of("title of " + failing), files.getFailedNames());
+    assertEquals(1, files.getUnavailableCount());
+    assertEquals(driveRoot + "/failing.docx", pathOf(failing));
+  }
+
+  /**
+   * A file whose new read fails, the recycle bin that can't be read included, is
+   * left out, stays where it is and is named, and the next one is brought.
+   * Mutation: count it, let the read's failure escape, or take a file for being
+   * out of a bin that can't be read, and this test fails.
+   */
+  @Test
+  public void aFileThatCantBeReadAgainIsNamed() throws Exception {
+    String unread = file(driveRoot, "unread.docx");
+    String kept = file(driveRoot, "kept.docx");
+    links("workdraft", draftId).addAll(List.of(unread, kept));
+    Node home = trash.getTrashHomeNode();
+    when(trash.getTrashHomeNode()).thenReturn(null).thenReturn(home);
+    RequestFiles files = selected(picked(unread), picked(kept));
+
+    assertEquals(1, service.bringFiles(draftId, projectId, REQUESTER_ID, files).size());
+
+    assertEquals(List.of("title of " + unread), files.getFailedNames());
+    assertEquals(0, files.getUnavailableCount());
+    assertEquals(driveRoot + "/unread.docx", pathOf(unread));
+  }
+
+  /**
+   * A file detached in another tab is neither brought nor told. Mutation: count
+   * or name it and this test fails.
+   */
+  @Test
+  public void aDetachedFileIsNotTold() throws Exception {
+    String detached = file(driveRoot, "detached.docx");
+    RequestFiles files = selected(picked(detached));
+
+    assertEquals(List.of(), service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+
+    assertEquals(0, files.getUnavailableCount());
+    assertEquals(List.of(), files.getFailedNames());
+  }
+
+  /**
+   * A file moved into the draft's folder whose properties then fail to be
+   * written is in the request: left out, it would be nowhere its owner looks.
+   * Mutation: leave out whatever fails and this test fails.
+   */
+  @Test
+  public void aFileMovedBeforeAFailureIsInTheRequest() throws Exception {
+    String uploaded = file(driveRoot, "uploaded.docx");
+    links("workdraft", draftId).add(uploaded);
+    doAnswer(call -> {
+      call.callRealMethod();
+      throw new RepositoryException("down");
+    }).when(storage).moveFile(eq(uploaded), anyString());
+    RequestFiles files = selected(uploaded(uploaded));
+
+    assertEquals(List.of(uploaded), ids(service.bringFiles(draftId, projectId, REQUESTER_ID, files)));
+
+    assertEquals(List.of(), files.getFailedNames());
+  }
+
+  /**
+   * An uploaded file the requester may no longer remove is copied and stays
+   * where it is. Mutation: move whatever the submission names as uploaded and
+   * this test fails.
+   */
+  @Test
+  public void anUploadTheRequesterMayNotRemoveIsCopied() throws Exception {
+    String uploaded = file(driveRoot, "uploaded.docx");
+    grant(uploaded, Map.of("requester", new String[] { PermissionType.READ }));
+    links("workdraft", draftId).add(uploaded);
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, selected(uploaded(uploaded)));
+
+    assertEquals(List.of(idOf(driveRoot + "/workdraft/" + draftId + "/uploaded.docx")), ids(brought));
+    assertEquals(driveRoot + "/uploaded.docx", pathOf(uploaded));
+  }
+
+  /**
+   * A shortcut has the title of the file it leads to, as in the form's list: its
+   * own is the one that file had when the shortcut was made. Mutation: read the
+   * shortcut's and this test fails.
+   */
+  @Test
+  public void aShortcutHasTheTitleOfItsFile() throws Exception {
+    String shortcut = shortcut("former name.docx", file(driveRoot, "new name.docx"));
+
+    assertEquals("new name.docx", reader().read(shortcut, "requester").title());
+  }
+
+  /**
+   * A file is read as the current user, whose session it is: another user is
+   * refused, and the title of a file its reader may not read isn't given.
+   * Mutation: drop the check, or give the title, and this test fails.
+   */
+  @Test
+  public void aFileIsReadAsTheCurrentUserOnly() throws Exception {
+    RequestFileReader reader = reader();
+    String closed = file(driveRoot, "closed.docx");
+    assertEquals("closed.docx", reader.read(closed, "requester").title());
+    close(closed);
+
+    assertEquals(new LinkedFile(null, null, true, true, false, false, spaceService.getSpaceByGroupId("/spaces/hr")),
+                 reader.read(closed, "requester"));
+    assertThrows(IllegalStateException.class, () -> reader.read(closed, "john"));
+    ConversationState.setCurrent(null);
+    assertThrows(IllegalStateException.class, () -> reader.read(closed, "requester"));
+  }
+
+  /**
+   * A shortcut brings a copy of the file it leads to, but for one the process
+   * holds, which stays a shortcut, whether or not the requester reads the file.
+   * Mutation: copy the first as it is, follow the second, or ask for the read of
+   * the second's file, and this test fails.
+   */
+  @Test
+  public void aShortcutBringsItsFile() throws Exception {
+    String report = file(driveRoot, "report.docx");
+    String secret = file(driveRoot, "secret.docx");
+    close(secret);
+    String shortcut = shortcut("to report", report);
+    String processShortcut = shortcut("to secret", secret);
+    links("workdraft", draftId).addAll(List.of(shortcut, processShortcut));
+    RequestFiles files = selected(picked(shortcut), new RequestFile(processShortcut, null, true, false));
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, files);
+
+    String folder = driveRoot + "/workdraft/" + draftId;
+    assertEquals(List.of(idOf(folder + "/report.docx"), idOf(folder + "/to secret")), ids(brought));
+    assertTrue(isShortcut(folder + "/to secret"));
+    assertEquals(0, files.getUnavailableCount());
+  }
+
+  /**
+   * A document whose own space began to keep it inside after the selection is
+   * left out at its turn, and so is a shortcut to it: no copy is made, the
+   * original stays, and it is neither named nor counted. One of the process's
+   * that the requester can't open is counted. One that already lies in the
+   * draft's folder is in the request. Mutation: drop the decision, or make it
+   * before the folder's test, and this test fails.
+   */
+  @Test
+  public void aDocumentKeptInsideSinceTheSelectionIsNotBrought() throws Exception {
+    String own = file(driveRoot, "own.docx");
+    String target = file(driveRoot, "target.docx");
+    String shortcut = shortcut("to target", target);
+    String closed = file(driveRoot, "closed.docx");
+    close(closed);
+    String brought = file(driveRoot + "/workdraft/" + draftId, "brought.docx");
+    links("workdraft", draftId).addAll(List.of(own, shortcut, closed, brought));
+    keepInside();
+    RequestFiles files = selected(picked(own), picked(shortcut), new RequestFile(closed, null, true, false), picked(brought));
+
+    assertEquals(List.of(brought), ids(service.bringFiles(draftId, projectId, REQUESTER_ID, files)));
+
+    assertTrue(files.isDocumentKeptInside());
+    assertEquals(1, files.getUnavailableCount());
+    assertEquals(List.of(), files.getFailedNames());
+    assertEquals(driveRoot + "/own.docx", pathOf(own));
+    verify(storage, never()).copyFile(anyString(), anyString(), anyString());
+    verify(keptInsideRule).report(any(), eq(target), eq("requester"));
+    verify(keptInsideRule, never()).report(any(), eq(closed), any());
+  }
+
+  /**
+   * One that another space keeps inside since the selection refuses the request
+   * at its turn, before its task exists, a shortcut by the space of its target;
+   * the draft still links every file. Mutation: leave it out, take the refusal
+   * for a failure, or decide by the shortcut's own place, and this test fails.
+   */
+  @Test
+  public void aDocumentKeptInAnotherSpaceSinceTheSelectionRefusesTheRequest() throws Exception {
+    String foreign = file("/drive" + projectId + "/spaces/sales", "foreign.docx");
+    String shortcut = shortcut("to foreign", foreign);
+    links("workdraft", draftId).addAll(List.of(foreign, shortcut));
+    keepInside();
+
+    for (String id : List.of(foreign, shortcut)) {
+      RequestFiles files = selected(picked(id));
+      assertThrows(SpaceSecurityRefusedException.class, () -> service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+      assertEquals(List.of(), files.getFailedNames());
+    }
+
+    assertEquals(Set.of(foreign, shortcut), links("workdraft", draftId));
+    verify(storage, never()).copyFile(anyString(), anyString(), anyString());
+    verify(keptInsideRule, times(2)).report(any(), eq(foreign), eq("requester"));
+  }
+
+  /**
+   * Each file brought into the draft's folder has its origin recorded: the space
+   * of the document a copy was made from, a shortcut's target's, and none for a
+   * file that is moved, recorded before its move. Mutation: record the copy's
+   * own space, or nothing for a moved file, and this test fails.
+   */
+  @Test
+  public void theOriginOfAFileBroughtIsRecorded() throws Exception {
+    String sales = "/drive" + projectId + "/spaces/sales";
+    String own = file(driveRoot, "own.docx");
+    String shortcut = shortcut("to foreign", file(sales, "foreign.docx"));
+    String upload = file(driveRoot, "upload.docx");
+    String personal = file("/drive" + projectId, "personal.docx");
+    links("workdraft", draftId).addAll(List.of(own, shortcut, upload, personal));
+
+    service.bringFiles(draftId, projectId, REQUESTER_ID, selected(picked(own), picked(shortcut), uploaded(upload), picked(personal)));
+
+    String folder = driveRoot + "/workdraft/" + draftId;
+    assertEquals(Map.of(idOf(folder + "/own.docx"), 3L, idOf(folder + "/foreign.docx"), 4L, upload, 0L, idOf(folder + "/personal.docx"), 0L),
+                 origins.getOrigins(draftId));
+    InOrder order = inOrder(origins, storage);
+    order.verify(origins).save(draftId, upload, null);
+    order.verify(storage).moveFile(eq(upload), anyString());
+  }
+
+  /**
+   * A copy that its requester moved out of the draft's folder keeps its origin,
+   * whether it is moved back or copied, and is decided by it at its turn.
+   * Mutation: record its new place, or decide by it alone, and this test fails.
+   */
+  @Test
+  public void theOriginOfACopyMovedOutOfTheDraftIsKept() throws Exception {
+    Space sales = spaceService.getSpaceByGroupId("/spaces/sales");
+    when(spaceService.getSpaceById("4")).thenReturn(sales);
+    String moved = file("/drive" + projectId, "moved.docx");
+    String copied = file("/drive" + projectId, "copied.docx");
+    origins.save(draftId, moved, sales);
+    origins.save(draftId, copied, sales);
+    links("workdraft", draftId).addAll(List.of(moved, copied));
+
+    service.bringFiles(draftId, projectId, REQUESTER_ID, selected(uploaded(moved), picked(copied)));
+
+    String copy = idOf(driveRoot + "/workdraft/" + draftId + "/copied.docx");
+    assertEquals(driveRoot + "/workdraft/" + draftId + "/moved.docx", pathOf(moved));
+    entityManager.clear();
+    assertEquals(Map.of(moved, 4L, copied, 4L, copy, 4L), origins.getOrigins(draftId));
+
+    String kept = file("/drive" + projectId, "kept.docx");
+    origins.save(draftId, kept, sales);
+    links("workdraft", draftId).add(kept);
+    keepInside();
+    RequestFiles files = selected(uploaded(kept));
+    assertThrows(SpaceSecurityRefusedException.class, () -> service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+    assertEquals("/drive" + projectId + "/kept.docx", pathOf(kept));
+    verify(keptInsideRule).report(sales, kept, "requester");
+  }
+
+  /**
+   * The copy that a shortcut to a draft's detached copy brings has the origin of
+   * that copy, by which the shortcut is decided at its turn. Mutation: read the
+   * shortcut's own record only and this test fails.
+   */
+  @Test
+  public void aShortcutToADraftsCopyKeepsItsOrigin() throws Exception {
+    Space sales = spaceService.getSpaceByGroupId("/spaces/sales");
+    when(spaceService.getSpaceById("4")).thenReturn(sales);
+    String copy = file(driveRoot + "/workdraft/" + draftId, "copy.docx");
+    origins.save(draftId, copy, sales);
+    String shortcut = shortcut("to copy", copy);
+    links("workdraft", draftId).add(shortcut);
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, selected(picked(shortcut)));
+
+    assertEquals(4L, origins.getOrigins(draftId).get(brought.get(0).getId()).longValue());
+
+    String other = shortcut("to copy again", copy);
+    links("workdraft", draftId).add(other);
+    keepInside();
+    RequestFiles files = selected(picked(other));
+    assertThrows(SpaceSecurityRefusedException.class, () -> service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+    verify(keptInsideRule).report(sales, copy, "requester");
+  }
+
+  /**
+   * A file whose origin can't be recorded isn't brought: it is named, its
+   * original stays linked, a copy already made is deleted, and an upload isn't
+   * moved. Mutation: bring it without its record and this test fails.
+   */
+  @Test
+  public void aFileWhoseOriginCantBeRecordedIsNotBrought() throws Exception {
+    String report = file(driveRoot, "report.docx");
+    String upload = file(driveRoot, "upload.docx");
+    links("workdraft", draftId).addAll(List.of(report, upload));
+    doThrow(new IllegalStateException("down")).when(origins).save(anyLong(), anyString(), any());
+    RequestFiles files = selected(picked(report), uploaded(upload));
+
+    assertEquals(List.of(), service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+
+    assertEquals(List.of("title of " + report, "title of " + upload), files.getFailedNames());
+    assertEquals(Set.of(report, upload), links("workdraft", draftId));
+    assertFalse(exists(driveRoot + "/workdraft/" + draftId + "/report.docx"));
+    assertEquals(driveRoot + "/upload.docx", pathOf(upload));
+  }
+
+  /**
+   * A copy that takes no original's place is deleted with its record. Mutation:
+   * leave the record and this test fails.
+   */
+  @Test
+  public void theOriginOfACopyThatIsRemovedGoes() throws Exception {
+    String report = file(driveRoot, "report.docx");
+    links("workdraft", draftId).add(report);
+    doReturn(false).when(attachmentService).replaceEntityAttachmentLink(anyLong(), anyString(), anyString(), anyString(), any());
+
+    service.bringFiles(draftId, projectId, REQUESTER_ID, selected(picked(report)));
+
+    assertEquals(Map.of(), origins.getOrigins(draftId));
+  }
+
+  /**
+   * A draft's copy that the selection left out is deleted before the task
+   * exists, even when the request takes no other file, and its record stays; the
+   * request's other files, and a file left out that no copy was made of, stay.
+   * Mutation: leave the copy, delete a file without a record, or delete only
+   * when another file is taken, and this test fails.
+   */
+  @Test
+  public void aDraftsCopyLeftOutIsDeleted() throws Exception {
+    String folder = driveRoot + "/workdraft/" + draftId;
+    String copy = file(folder, "kept.docx");
+    String unrecorded = file(folder, "unrecorded.docx");
+    String outside = file(driveRoot, "outside.docx");
+    String taken = file(folder, "taken.docx");
+    origins.save(draftId, copy, spaceService.getSpaceByGroupId("/spaces/hr"));
+    origins.save(draftId, outside, null);
+    origins.save(draftId, taken, spaceService.getSpaceByGroupId("/spaces/hr"));
+    links("workdraft", draftId).addAll(List.of(copy, unrecorded, outside, taken));
+    RequestFiles files = new RequestFiles(new ArrayList<>(List.of(picked(taken))), Set.of(copy, unrecorded, outside, taken));
+
+    assertEquals(List.of(taken), ids(service.bringFiles(draftId, projectId, REQUESTER_ID, files)));
+
+    assertFalse(exists(folder + "/kept.docx"));
+    assertTrue(exists(folder + "/unrecorded.docx"));
+    assertTrue(exists(driveRoot + "/outside.docx"));
+    assertTrue(origins.getOrigins(draftId).containsKey(copy));
+
+    service.bringFiles(draftId, projectId, REQUESTER_ID, new RequestFiles(new ArrayList<>(), Set.of(taken)));
+    assertFalse(exists(folder + "/taken.docx"));
+  }
+
+  /**
+   * One that can't be deleted is no longer linked to the draft: the work of a
+   * creation that stops would give it to the request. Mutation: keep the link
+   * and this test fails.
+   */
+  @Test
+  public void aDraftsCopyLeftOutThatCantBeDeletedIsNoLongerLinked() throws Exception {
+    String copy = file(driveRoot + "/workdraft/" + draftId, "kept.docx");
+    origins.save(draftId, copy, spaceService.getSpaceByGroupId("/spaces/hr"));
+    links("workdraft", draftId).add(copy);
+    doThrow(new RepositoryException("down")).when(storage).removeFile(copy);
+
+    service.bringFiles(draftId, projectId, REQUESTER_ID, new RequestFiles(new ArrayList<>(), Set.of(copy)));
+
+    assertEquals(Set.of(), links("workdraft", draftId));
+  }
+
+  /**
+   * A shortcut in the draft's folder, to a draft's copy moved out of it, that the
+   * selection left out is no longer linked to the draft before the task exists:
+   * the work of a creation that stops doesn't give it to the request. It isn't
+   * deleted, and a file left out that lies elsewhere keeps its link. Mutation:
+   * unlink the recorded copies only, delete the shortcut, or unlink the files
+   * that lie elsewhere, and this test fails.
+   */
+  @Test
+  public void aShortcutLeftOutOfTheDraftFolderIsNoLongerLinked() throws Exception {
+    String folder = driveRoot + "/workdraft/" + draftId;
+    String copy = file(driveRoot, "moved.docx");
+    origins.save(draftId, copy, spaceService.getSpaceByGroupId("/spaces/hr"));
+    String shortcut = shortcut("to moved", copy);
+    moveNode(driveRoot + "/to moved", folder + "/to moved");
+    String outside = file(driveRoot, "outside.docx");
+    links("workdraft", draftId).addAll(List.of(shortcut, copy, outside));
+
+    service.bringFiles(draftId,
+                       projectId,
+                       REQUESTER_ID,
+                       new RequestFiles(new ArrayList<>(), Set.of(shortcut, copy, outside)));
+
+    assertEquals(Set.of(copy, outside), links("workdraft", draftId));
+    assertEquals(folder + "/to moved", pathOf(shortcut));
+    record(draftId);
+    expireLeases();
+    sweep();
+    assertEquals(Set.of(), links("task", taskId));
+    assertEquals(folder + "/to moved", pathOf(shortcut));
+  }
+
+  /**
+   * A file left out whose place can't be read, or that lies in the draft's folder
+   * and can't be unlinked, refuses the request before its task exists, and the
+   * draft keeps every link. Mutation: unlink the first, skip it, unlink a file
+   * before the place of all is read, or go on after the second, and this test
+   * fails.
+   */
+  @Test
+  public void aFileLeftOutThatCantBeTakenAwayRefusesTheRequest() throws Exception {
+    String lost = file(driveRoot, "lost.docx");
+    String stuck = file(driveRoot + "/workdraft/" + draftId, "stuck.docx");
+    String first = file(driveRoot + "/workdraft/" + draftId, "first.docx");
+    links("workdraft", draftId).addAll(List.of(first, lost, stuck));
+    doThrow(new RepositoryException("down")).when(storage).getDraftFolderRoot(lost, draftId);
+    doThrow(new IllegalStateException("down")).when(attachmentService).removeEntityAttachmentLink(draftId, "workdraft", stuck);
+    // The one that lies in the draft's folder comes first
+    RequestFiles unread = new RequestFiles(new ArrayList<>(), new LinkedHashSet<>(List.of(first, lost)));
+    RequestFiles linked = new RequestFiles(new ArrayList<>(), Set.of(stuck));
+
+    assertThrows(IllegalStateException.class, () -> service.bringFiles(draftId, projectId, REQUESTER_ID, unread));
+    assertThrows(IllegalStateException.class, () -> service.bringFiles(draftId, projectId, REQUESTER_ID, linked));
+
+    assertEquals(Set.of(first, lost, stuck), links("workdraft", draftId));
+  }
+
+  /**
+   * A shortcut that lies in the draft's folder at its turn, taken in the place of
+   * its detached file, stays linked to the draft. Mutation: take away every file
+   * but those selected and this test fails.
+   */
+  @Test
+  public void aShortcutTakenForItsFileStaysLinked() throws Exception {
+    String report = file(driveRoot, "report.docx");
+    String shortcut = shortcut("to report", report);
+    moveNode(driveRoot + "/to report", driveRoot + "/workdraft/" + draftId + "/to report");
+    links("workdraft", draftId).add(shortcut);
+    RequestFile selected = picked(report);
+    selected.getShortcuts().add(picked(shortcut));
+    RequestFiles files = new RequestFiles(new ArrayList<>(List.of(selected)), Set.of(report, shortcut));
+
+    assertEquals(List.of(shortcut), ids(service.bringFiles(draftId, projectId, REQUESTER_ID, files)));
+
+    assertEquals(Set.of(shortcut), links("workdraft", draftId));
+  }
+
+  /**
+   * A draft saved before its process moved has its folder in the former space's
+   * drive: a document the request's space keeps inside is brought into a folder
+   * of that space's own drive, never into the former one. Without that setting,
+   * the draft's folder is used where it is. Whoever owned the former one, or was
+   * on its access list, has no right left on the file it holds. Mutation: use
+   * the former folder, never use it, or write the new one's access list only,
+   * and this test fails.
+   */
+  @Test
+  public void aKeptDocumentIsNotBroughtIntoTheSpaceTheProcessLeft() throws Exception {
+    String sales = "/drive" + projectId + "/spaces/sales";
+    addDraftFolder(sales);
+    String former = file(sales + "/workdraft/" + draftId, "former.docx");
+    String free = file(driveRoot, "free.docx");
+    links("workdraft", draftId).addAll(List.of(former, free));
+    service.bringFiles(draftId, projectId, REQUESTER_ID, selected(picked(former), picked(free)));
+    assertTrue(exists(sales + "/workdraft/" + draftId + "/free.docx"));
+    String kept = file(driveRoot, "kept.docx");
+    links("workdraft", draftId).add(kept);
+    SpaceSecuritySettings settings = mock(SpaceSecuritySettings.class);
+    when(spaceSecurityService.getSettings(3)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    when(spaceSecurityService.getCommittedMembers(3, List.of("requester"))).thenReturn(Set.of("requester"));
+    own(sales + "/workdraft", "paul");
+    grant(idOf(sales + "/workdraft/" + draftId), Map.of("seller", PermissionType.ALL));
+    assertTrue(holds(new Identity("paul"), former, PermissionType.REMOVE));
+    assertTrue(holds(new Identity("seller"), former, PermissionType.READ));
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, selected(picked(former), picked(kept)));
+
+    assertEquals(List.of(former, idOf(driveRoot + "/workdraft/" + draftId + "/kept.docx")), ids(brought));
+    assertFalse(exists(sales + "/workdraft/" + draftId + "/kept.docx"));
+    assertFalse(holds(new Identity("paul"), former, PermissionType.REMOVE));
+    assertFalse(holds(new Identity("seller"), former, PermissionType.READ));
+    assertTrue(holds(REQUESTER, former, PermissionType.READ));
+  }
+
+  /**
+   * A file is read with the space whose drive holds it, a shortcut with its
+   * target's. Mutation: read the shortcut's own place and this test fails.
+   */
+  @Test
+  public void aFileIsReadWithItsSpace() throws Exception {
+    String foreign = file("/drive" + projectId + "/spaces/sales", "foreign.docx");
+
+    assertEquals(4, reader().read(foreign, "requester").space().getSpaceId());
+    assertEquals(4, reader().read(shortcut("to foreign", foreign), "requester").space().getSpaceId());
+    assertEquals(3, reader().read(file(driveRoot, "own.docx"), "requester").space().getSpaceId());
+  }
+
+  /**
+   * A shortcut exists even when the file it leads to doesn't. Mutation: ask for
+   * its target and this test fails.
+   */
+  @Test
+  public void aFileExistsWhateverItLeadsTo() throws Exception {
+    String target = file(driveRoot, "target.docx");
+    String shortcut = shortcut("to target", target);
+    storage.removeFile(target);
+
+    assertFalse(reader().exists(target));
+    assertTrue(reader().exists(shortcut));
+  }
+
+  /**
+   * A shortcut the submission names as uploaded brings a copy of its file too:
+   * neither is moved. Mutation: move whatever is named and this test fails.
+   */
+  @Test
+  public void aShortcutNamedAsUploadedIsNotMoved() throws Exception {
+    String report = file(driveRoot, "report.docx");
+    String shortcut = shortcut("to report", report);
+    links("workdraft", draftId).add(shortcut);
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, selected(uploaded(shortcut)));
+
+    assertEquals(List.of(idOf(driveRoot + "/workdraft/" + draftId + "/report.docx")), ids(brought));
+    assertEquals(driveRoot + "/report.docx", pathOf(report));
+    assertEquals(driveRoot + "/to report", pathOf(shortcut));
+  }
+
+  /**
+   * A folder, or a shortcut to one, is no document, and nothing of it is copied,
+   * even when it took a file's place since the selection. Mutation: copy it and
+   * this test fails.
+   */
+  @Test
+  public void aFolderIsNeverCopied() throws Exception {
+    file(driveRoot + "/workdraft", "secret.docx");
+    String folder = idOf(driveRoot + "/workdraft");
+    String shortcut = shortcut("to folder", folder);
+    links("workdraft", draftId).addAll(List.of(folder, shortcut));
+    RequestFileReader reader = reader();
+    assertFalse(reader.read(folder, "requester").document());
+    assertFalse(reader.read(shortcut, "requester").document());
+    assertTrue(reader.read(file(driveRoot, "report.docx"), "requester").document());
+    RequestFiles files = selected(picked(folder), picked(shortcut));
+
+    assertEquals(List.of(), service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+
+    assertEquals(2, files.getFailedNames().size());
+    assertFalse(exists(driveRoot + "/workdraft/" + draftId + "/workdraft"));
+  }
+
+  /**
+   * A file of the draft's folder detached while the request is sent hands over
+   * to its shortcut, as one that lies elsewhere does. Mutation: take what lies in
+   * the draft's folder before reading its link and this test fails.
+   */
+  @Test
+  public void aDetachedFileOfTheDraftFolderHandsOverToItsShortcut() throws Exception {
+    String form = draftFile("form.docx");
+    String shortcut = shortcut("to form", form);
+    links("workdraft", draftId).clear();
+    links("workdraft", draftId).add(shortcut);
+    RequestFile original = picked(form);
+    original.getShortcuts().add(picked(shortcut));
+
+    List<Attachment> brought = service.bringFiles(draftId, projectId, REQUESTER_ID, selected(original));
+
+    assertEquals(List.of(idOf(driveRoot + "/workdraft/" + draftId + "/form (1).docx")), ids(brought));
+    assertEquals(Set.of(brought.get(0).getId()), links("workdraft", draftId));
+  }
+
+  /**
+   * A shortcut to a file that is gone, in the recycle bin or closed to the
+   * requester is counted. Mutation: read the shortcut alone and this test fails.
+   */
+  @Test
+  public void aShortcutToAnUnavailableFileIsCounted() throws Exception {
+    String gone = shortcut("to gone", file(driveRoot, "gone.docx"));
+    String binned = shortcut("to binned", file(driveRoot, "binned.docx"));
+    String closedFile = file(driveRoot, "closed.docx");
+    String closed = shortcut("to closed", closedFile);
+    links("workdraft", draftId).addAll(List.of(gone, binned, closed));
+    remove(driveRoot + "/gone.docx");
+    moveNode(driveRoot + "/binned.docx", "/drive" + projectId + "/spaces/bin/binned.docx");
+    close(closedFile);
+    RequestFiles files = selected(picked(gone), picked(binned), picked(closed));
+
+    assertEquals(List.of(), service.bringFiles(draftId, projectId, REQUESTER_ID, files));
+
+    assertEquals(3, files.getUnavailableCount());
+  }
+
+  /**
+   * The copy of a file stands for the shortcuts left out for it: their links go
+   * with its original's, so that a second sending doesn't send them beside it.
+   * When the file was detached meanwhile, the first of them brings it, once.
+   * Mutation: keep their links, or give up on the detached file, and this test
+   * fails.
+   */
+  @Test
+  public void aCopyStandsForTheShortcutsToItsFile() throws Exception {
+    String report = file(driveRoot, "report.docx");
+    String first = shortcut("first", report);
+    String second = shortcut("second", report);
+    links("workdraft", draftId).addAll(List.of(report, first, second));
+    RequestFile original = picked(report);
+    original.getShortcuts().addAll(List.of(picked(first), picked(second)));
+
+    String copy = ids(service.bringFiles(draftId, projectId, REQUESTER_ID, selected(original))).get(0);
+
+    assertEquals(Set.of(copy), links("workdraft", draftId));
+
+    links("workdraft", draftId).clear();
+    links("workdraft", draftId).addAll(List.of(first, second));
+    RequestFiles files = selected(original);
+    copy = ids(service.bringFiles(draftId, projectId, REQUESTER_ID, files)).get(0);
+
+    assertEquals(driveRoot + "/workdraft/" + draftId + "/report (1).docx", pathOf(copy));
+    assertEquals(Set.of(copy), links("workdraft", draftId));
+    assertEquals(0, files.getUnavailableCount());
+  }
+
+  /**
+   * Once the request exists, its draft loses the links of the files it was sent
+   * without, and of no other; one that can't be removed holds back no other.
+   * Mutation: remove those of the files brought, or stop at the first failure,
+   * and this test fails.
+   */
+  @Test
+  public void theFilesLeftOutLoseTheirLinkOnceTheRequestExists() {
+    links("workdraft", draftId).addAll(List.of("brought", "stuck", "leftOut"));
+    doThrow(new IllegalStateException("down")).when(attachmentService).removeEntityAttachmentLink(draftId, "workdraft", "stuck");
+    RequestFiles files = new RequestFiles(List.of(), new LinkedHashSet<>(List.of("brought", "stuck", "leftOut")));
+
+    service.removeLeftOutLinks(draftId, files, List.of(attachment("brought", false)));
+    service.removeLeftOutLinks(draftId, null, null);
+
+    assertEquals(Set.of("brought", "stuck"), links("workdraft", draftId));
   }
 
   /**
@@ -1317,7 +2033,7 @@ public class RequestFolderServiceRepositoryTest {
     String file = draftFile("form.docx");
     own(driveRoot + "/workdraft", "paul");
 
-    service.bringFiles(draftId, projectId, REQUESTER_ID, List.of(attachment(file, false)));
+    service.bringFiles(draftId, projectId, REQUESTER_ID, selected(uploaded(file)));
 
     assertFalse(holds(new Identity("paul"), file, PermissionType.REMOVE));
     assertTrue(holds(REQUESTER, file, PermissionType.READ));
@@ -1388,7 +2104,7 @@ public class RequestFolderServiceRepositoryTest {
     List<Attachment> files = service.bringFiles(draftId,
                                                 projectId + PERSONAL,
                                                 REQUESTER_ID,
-                                                List.of(attachment(file, true)));
+                                                selected(picked(file)));
 
     assertEquals(1, files.size());
     assertTrue(pathOf(files.get(0).getId()).startsWith(driveRoot + "/workdraft/" + draftId + "/"));
@@ -1433,7 +2149,7 @@ public class RequestFolderServiceRepositoryTest {
     String file = file(driveRoot, "picked.docx");
     links("workdraft", draftId).add(file);
 
-    assertEquals(1, service.bringFiles(draftId, projectId + PERSONAL, REQUESTER_ID, List.of(attachment(file, true))).size());
+    assertEquals(1, service.bringFiles(draftId, projectId + PERSONAL, REQUESTER_ID, selected(picked(file))).size());
 
     // For the drive, then for the folder's list
     verify(authenticator, times(2)).createIdentity("dora");
@@ -1809,6 +2525,30 @@ public class RequestFolderServiceRepositoryTest {
     }
   }
 
+  /** Has every space keep its documents inside, the requester being a member of none */
+  private void keepInside() throws Exception {
+    SpaceSecuritySettings settings = mock(SpaceSecuritySettings.class);
+    when(spaceSecurityService.getSettings(anyLong())).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+  }
+
+  /** Reads a file's space with ecms' guard, the drives being under this test's own root */
+  private RequestFileReader reader() {
+    NodeHierarchyCreator hierarchy = mock(NodeHierarchyCreator.class);
+    when(hierarchy.getJcrPath("groupsPath")).thenReturn("/drive" + projectId);
+    return new RequestFileReader(repositoryService, trash) {
+      @Override
+      public Space getSpace(Node file) throws RepositoryException {
+        return new DocumentSpaceGuard(spaceService,
+                                      spaceSecurityService,
+                                      hierarchy,
+                                      mock(LinkManager.class),
+                                      trash,
+                                      repositoryService).getDocumentSpace(file);
+      }
+    };
+  }
+
   private TrashService bin() throws Exception {
     Node home = mock(Node.class);
     when(home.getPath()).thenReturn("/drive" + projectId + "/spaces/bin");
@@ -1897,10 +2637,12 @@ public class RequestFolderServiceRepositoryTest {
     connection = database.getConnection();
     try (var statement = connection.createStatement()) {
       statement.executeUpdate("INSERT INTO PROCESSES_WORK_FLOW (WORK_FLOW_ID, TITLE, DESCRIPTION, SUMMARY, PROJECT_ID) VALUES (1, 't', 'd', 's', 10)");
+      statement.executeUpdate("INSERT INTO PROCESSES_WORK (WORK_ID, DESCRIPTION, WORKFLOW_ID, IS_DRAFT) VALUES (" + draftId + ", 'd', 1, TRUE)");
       connection.commit();
     }
     entityManagerFactory = database.createEntityManagerFactory("request-folders-test",
                                                                ProjectSyncEntity.class,
+                                                               WorkDraftCopyOriginEntity.class,
                                                                ProjectLockEntity.class,
                                                                ProjectFolderEntity.class,
                                                                RequestEntity.class);
@@ -1932,7 +2674,11 @@ public class RequestFolderServiceRepositoryTest {
                                                                                                                              anyString());
     doAnswer(call -> {
       Set<String> draftLinks = links(call.getArgument(1), call.getArgument(0));
-      return draftLinks.remove(call.<String> getArgument(2)) && draftLinks.add(call.getArgument(3));
+      boolean replaced = draftLinks.remove(call.<String> getArgument(2)) && draftLinks.add(call.getArgument(3));
+      if (replaced) {
+        draftLinks.removeAll(call.<List<String>> getArgument(4));
+      }
+      return replaced;
     }).when(attachmentService).replaceEntityAttachmentLink(anyLong(), anyString(), anyString(), anyString(), any());
     when(attachmentService.getEntityAttachmentLinks(anyLong(), anyString())).thenAnswer(call -> {
       long entityId = call.getArgument(0);
@@ -2018,6 +2764,74 @@ public class RequestFolderServiceRepositoryTest {
     when(identityManager.getIdentity(String.valueOf(REQUESTER_ID))).thenReturn(requester);
     when(identityManager.getOrCreateUserIdentity("requester")).thenReturn(requester);
     return identityManager;
+  }
+
+  private static RequestFiles selected(RequestFile... files) {
+    return new RequestFiles(List.of(files), Set.of());
+  }
+
+  private static RequestFile picked(String id) {
+    return new RequestFile(id, "title of " + id, false, false);
+  }
+
+  private static RequestFile uploaded(String id) {
+    return new RequestFile(id, "title of " + id, false, true);
+  }
+
+  private static List<String> ids(List<Attachment> attachments) {
+    return attachments.stream().map(Attachment::getId).toList();
+  }
+
+  private String shortcut(String name, String targetId) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ExtendedNode shortcut = (ExtendedNode) ((Node) session.getItem(driveRoot)).addNode(name, "exo:symlink");
+      shortcut.setProperty("exo:uuid", targetId);
+      session.save();
+      return shortcut.getIdentifier();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private boolean isShortcut(String path) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((Node) session.getItem(path)).isNodeType("exo:symlink");
+    } finally {
+      session.logout();
+    }
+  }
+
+  private void close(String id) throws Exception {
+    grant(id, Map.of("john", PermissionType.ALL));
+  }
+
+  private void grant(String id, Map<String, String[]> permissions) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      ExtendedNode node = (ExtendedNode) ((ExtendedSession) session).getNodeByIdentifier(id);
+      node.addMixin("exo:privilegeable");
+      node.setPermissions(permissions);
+      session.save();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private String quarantine(String name) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      if (!session.getRootNode().hasNode("Quarantine")) {
+        session.getRootNode().addNode("Quarantine", "nt:unstructured");
+        session.save();
+      }
+    } finally {
+      session.logout();
+    }
+    String path = "/Quarantine/" + projectId + name;
+    moveNode(driveRoot + "/" + name, path);
+    return path;
   }
 
   private static Attachment attachment(String id, boolean picked) {

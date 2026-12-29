@@ -3,6 +3,7 @@ package org.exoplatform.processes.service;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -63,6 +64,8 @@ import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessPermission;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.RequestFile;
+import org.exoplatform.processes.model.RequestFiles;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -1110,7 +1113,7 @@ public class ProcessesServiceImplTest {
    * sent. Mutation: drop the canAddRequest guard and this test fails.
    */
   @Test
-  public void createWorkIsRefusedWhenUserCantAddRequest() {
+  public void createWorkIsRefusedWhenUserCantAddRequest() throws IllegalAccessException {
     Work work = new Work();
     work.setWorkFlowId(WORKFLOW_ID);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, NON_MEMBER_ID)).thenReturn(requestableWorkFlow(true, false));
@@ -1129,7 +1132,7 @@ public class ProcessesServiceImplTest {
    * Mutation: drop the enabled check and this test fails.
    */
   @Test
-  public void createWorkIsRefusedWhenStoredWorkflowIsDisabled() {
+  public void createWorkIsRefusedWhenStoredWorkflowIsDisabled() throws IllegalAccessException {
     Work work = new Work();
     work.setWorkFlowId(WORKFLOW_ID);
     when(processesStorage.getWorkFlowById(WORKFLOW_ID, CREATOR_ID)).thenReturn(requestableWorkFlow(false, true));
@@ -1145,7 +1148,7 @@ public class ProcessesServiceImplTest {
    * this test fails.
    */
   @Test
-  public void createWorkIsRefusedWithoutAnExistingProcess() {
+  public void createWorkIsRefusedWithoutAnExistingProcess() throws IllegalAccessException {
     Work work = new Work();
     work.setWorkFlowId(UNKNOWN_ID);
     work.setProjectId(PROCESS_PROJECT_ID);
@@ -1250,7 +1253,7 @@ public class ProcessesServiceImplTest {
    * this test fails.
    */
   @Test
-  public void createWorkIsRefusedFromAnotherUserDraft() {
+  public void createWorkIsRefusedFromAnotherUserDraft() throws IllegalAccessException {
     Work work = new Work();
     work.setWorkFlowId(WORKFLOW_ID);
     work.setDraftId(DRAFT_ID);
@@ -1272,7 +1275,7 @@ public class ProcessesServiceImplTest {
   @Test
   public void createWorkFromDraftTakesTheSelectedDraftAttachments() throws Exception {
     List<Attachment> sentAttachments = Collections.singletonList(attachment("foreign"));
-    List<Attachment> draftAttachments = new ArrayList<>(Collections.singletonList(attachment("drafted")));
+    RequestFiles draftFiles = new RequestFiles(List.of(new RequestFile("drafted", "drafted", false, false)), Set.of("drafted"));
     Work work = new Work();
     work.setWorkFlowId(WORKFLOW_ID);
     work.setDraftId(DRAFT_ID);
@@ -1288,13 +1291,14 @@ public class ProcessesServiceImplTest {
                                                              DRAFT_ID,
                                                              WORKFLOW_ID,
                                                              PROCESS_PROJECT_ID,
-                                                             List.of("uploaded"))).thenReturn(draftAttachments);
+                                                             List.of("uploaded"))).thenReturn(draftFiles);
 
     processesService.createWork(work, CREATOR_ID);
 
     ArgumentCaptor<Work> saved = ArgumentCaptor.forClass(Work.class);
     verify(processesStorage).saveWork(saved.capture(), eq(CREATOR_ID));
-    assertEquals(draftAttachments, saved.getValue().getAttachments());
+    assertSame(draftFiles, saved.getValue().getRequestFiles());
+    assertEquals(List.of(), saved.getValue().getAttachments());
     assertTrue(saved.getValue().getTitle(),
                saved.getValue().getTitle().matches("Leave request - \\d{4}/\\d{2}/\\d{2} - Jean Martin"));
   }
@@ -1322,12 +1326,12 @@ public class ProcessesServiceImplTest {
   }
 
   /**
-   * A draft attachment the user can't read refuses the request before
-   * anything is written. Mutation: drop the selection, or run it after the
-   * save, and this test fails.
+   * A selection refused for its user refuses the request before anything is
+   * written. Mutation: drop the selection, or run it after the save, and this
+   * test fails.
    */
   @Test
-  public void createWorkIsRefusedWhenADraftAttachmentIsNotReadable() throws Exception {
+  public void createWorkIsRefusedWhenItsFilesSelectionIs() throws Exception {
     Work work = new Work();
     work.setWorkFlowId(WORKFLOW_ID);
     work.setDraftId(DRAFT_ID);
@@ -1337,7 +1341,7 @@ public class ProcessesServiceImplTest {
                                                              anyLong(),
                                                              anyLong(),
                                                              anyLong(),
-                                                             any())).thenThrow(new IllegalAccessException("not readable"));
+                                                             any())).thenThrow(new IllegalAccessException("not the current user"));
 
     assertThrows(IllegalAccessException.class, () -> processesService.createWork(work, CREATOR_ID));
     verify(processesStorage, never()).saveWork(any(), anyLong());

@@ -90,12 +90,15 @@ export default {
       }, RETURN_REFRESH_DELAY_MS);
     },
     /**
-     * Reads the draft's documents again.
+     * Reads the draft's documents again, but while it is sent: it has no id
+     * then, and the list keeps the one it reads by.
      *
      * @returns {void}
      */
     readDraftDocuments() {
-      this.$root.$emit('init-list-attachments', {entityId: this.work.id, entityType: this.entityType});
+      if (this.hasDraft) {
+        this.$root.$emit('init-list-attachments', {entityId: this.work.id, entityType: this.entityType});
+      }
     },
     /**
      * Remembers a copy opened for filling, with its update date, so that the

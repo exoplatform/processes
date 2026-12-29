@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -77,6 +78,7 @@ import org.exoplatform.processes.model.IllustrativeAttachment;
 import org.exoplatform.processes.model.ProcessPermission;
 import org.exoplatform.processes.model.ProcessesFilter;
 import org.exoplatform.processes.model.ProfileEntity;
+import org.exoplatform.processes.model.RequestFiles;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFilter;
 import org.exoplatform.processes.model.WorkFlow;
@@ -1021,14 +1023,19 @@ public class ProcessesStorageImplTest {
     workFlow.setProjectId(1L);
     when(taskDto.getId()).thenReturn(1L);
     List<Attachment> brought = List.of(new Attachment());
-    when(requestFolderService.bringFiles(1L, 1L, 1L, new ArrayList<>())).thenReturn(brought);
+    RequestFiles requestFiles = new RequestFiles(new ArrayList<>(), new HashSet<>());
+    work.setRequestFiles(requestFiles);
+    when(requestFolderService.bringFiles(1L, 1L, 1L, requestFiles)).thenReturn(brought);
     when(workDraftDAO.find(1L)).thenReturn(WorkEntity);
-    processesStorage.saveWork(work, 1L);
+    assertSame("the answer tells the files left out",
+               requestFiles,
+               processesStorage.saveWork(work, 1L).getRequestFiles());
     // The files are brought before the task exists, and those brought are the request's
     InOrder order = inOrder(requestFolderService, taskService);
-    order.verify(requestFolderService).bringFiles(1L, 1L, 1L, new ArrayList<>());
+    order.verify(requestFolderService).bringFiles(1L, 1L, 1L, requestFiles);
     order.verify(taskService).createTask(taskDto);
     order.verify(requestFolderService).createRequestFolder(1L, 1L, 1L, 1L, brought);
+    order.verify(requestFolderService).removeLeftOutLinks(1L, requestFiles, brought);
     verify(workDraftDAO, times(1)).delete(WorkEntity);
     when(projectService.getProject(work.getProjectId())).thenThrow(EntityNotFoundException.class);
 

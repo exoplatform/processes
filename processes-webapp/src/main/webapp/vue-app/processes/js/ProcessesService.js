@@ -146,7 +146,7 @@ export function addNewWorkFlow(workflow) {
 }
 
 /**
- * Sends a request; a refusal rejects with the body of a 400 as its message.
+ * Sends a request; a refusal rejects with the body of a 400 or a 403 as its message.
  *
  * @param {Object} work the request
  * @return {Promise} the created request
@@ -163,7 +163,8 @@ export function addWork(work) {
     }),
   }).then(resp => {
     if (!resp || !resp.ok) {
-      return readRefusal(resp, 'Error while adding a new work');
+      // A 403 carries the code of a document that its space keeps inside
+      return readRefusal(resp, 'Error while adding a new work', [400, 403]);
     } else {
       return resp.json();
     }
@@ -245,15 +246,17 @@ export function updateWorkflow(workflow) {
 
 /**
  * Throws the error of a refused save, its message being the body the server
- * answers with a 400: a code, or a code and the refused field's key as
- * code:fieldKey. Any other refusal throws the generic message.
+ * answers with a 400, or one of the given statuses: a code, or a code and the
+ * refused field's key as code:fieldKey. Any other refusal throws the generic
+ * message.
  *
  * @param {Response} resp the response of the save
  * @param {String} message the generic message
+ * @param {Array} statuses the statuses whose body is a code
  * @return {Promise} a promise rejected with the error
  */
-function readRefusal(resp, message) {
-  if (!resp || resp.status !== 400) {
+function readRefusal(resp, message, statuses = [400]) {
+  if (!resp || !statuses.includes(resp.status)) {
     return Promise.reject(new Error(message));
   }
   return resp.text().then(code => {

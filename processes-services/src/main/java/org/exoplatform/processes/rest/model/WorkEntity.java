@@ -74,6 +74,25 @@ public class WorkEntity {
   private List<String>     uploadedAttachmentIds;
 
   /**
+   * The names of the files the platform failed to put in the request, answered
+   * by its creation; never read from a client.
+   */
+  private List<String>     leftOutAttachmentNames;
+
+  /**
+   * The number of files left out of the request because its sender may no
+   * longer open them, answered by its creation; never read from a client.
+   */
+  private int              unavailableAttachmentsCount;
+
+  /**
+   * The code of the message for the documents left out of the request because
+   * their space keeps them inside, null when none was, answered by its creation;
+   * never read from a client.
+   */
+  private String           attachmentRefusalCode;
+
+  /**
    * The form values a new request or a draft's save sends, as a string holding
    * a JSON object: form id → field key → array of values. A string, since the
    * REST provider binds no map of maps; read only on the creation and the

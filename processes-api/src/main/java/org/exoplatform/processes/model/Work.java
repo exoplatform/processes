@@ -78,6 +78,14 @@ public class Work {
   private List<String> uploadedAttachmentIds;
 
   /**
+   * The files a new request takes from its draft, and those it is sent
+   * without: set by the server at the creation, never taken from a client nor
+   * saved; null when the request has no draft.
+   */
+  @EqualsAndHashCode.Exclude
+  private RequestFiles requestFiles;
+
+  /**
    * The id of the process a new request is submitted to, which decides its task
    * project. A creation instruction, left out of the comparison of two
    * requests; 0 when not stated.

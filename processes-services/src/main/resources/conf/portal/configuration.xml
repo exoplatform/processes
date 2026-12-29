@@ -37,7 +37,19 @@
         <type>org.exoplatform.processes.dao.ProjectFolderDAO</type>
     </component>
     <component>
+        <type>org.exoplatform.processes.dao.WorkDraftCopyOriginDAO</type>
+    </component>
+    <component>
         <type>org.exoplatform.processes.storage.RequestFolderStorage</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.storage.RequestFileReader</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.storage.DraftCopyOriginStorage</type>
+    </component>
+    <component>
+        <type>org.exoplatform.processes.service.KeptInsideRule</type>
     </component>
     <!-- Keeps the files of each request in a folder that follows its task
          project. The works a stop or a failure leaves are run by

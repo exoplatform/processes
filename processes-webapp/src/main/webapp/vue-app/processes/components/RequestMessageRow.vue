@@ -160,6 +160,14 @@ export default {
     getUploadedAttachmentIds() {
       return this.$refs.files?.documents()?.uploadedAttachmentIds || [];
     },
+    /** @returns {Promise} settled once the files are read again after a refused submission */
+    refreshFiles() {
+      return this.$refs.files?.documents()?.refreshList() || Promise.resolve();
+    },
+    /** @returns {Promise} resolved once the files shown are the request's, rejected when they can't be read */
+    filesUpToDate() {
+      return this.$refs.files?.documents()?.upToDate() || Promise.resolve();
+    },
     /**
      * @param {Object} attachment a document
      * @returns {Boolean} true when the editor may open it for writing

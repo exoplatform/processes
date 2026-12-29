@@ -22,11 +22,18 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -47,10 +54,13 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.storage.DraftCopyOriginStorage;
+import org.exoplatform.processes.storage.RequestFileReader;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.cms.documents.DocumentService;
@@ -128,6 +138,10 @@ public class ProcessesAttachmentCopyRepositoryTest {
 
   private final AttachmentService     attachmentService = mock(AttachmentService.class);
 
+  private final RequestFileReader     requestFileReader = mock(RequestFileReader.class);
+
+  private final DraftCopyOriginStorage origins          = mock(DraftCopyOriginStorage.class);
+
   private MockedStatic<ProcessesUtils> processesUtils;
 
   private ProcessesAttachmentServiceImpl processesAttachmentService;
@@ -197,7 +211,10 @@ public class ProcessesAttachmentCopyRepositoryTest {
                                                                                     mock(SpaceService.class),
                                                                                     mock(DocumentService.class),
                                                                                     mock(LinkManager.class),
-                                                                                    mock(Authenticator.class)));
+                                                                                    mock(Authenticator.class),
+                                                                                    requestFileReader,
+                                                                                    mock(KeptInsideRule.class),
+                                                                                    origins));
     processesUtils = mockStatic(ProcessesUtils.class);
     processesUtils.when(() -> ProcessesUtils.getProjectParentSpace(PROJECT_ID)).thenReturn(space);
     ConversationState.setCurrent(new ConversationState(REQUESTER));
@@ -306,6 +323,67 @@ public class ProcessesAttachmentCopyRepositoryTest {
       session.logout();
     }
     assertEquals(DRIVE_HOME + "/workflow/" + draftId + "/" + NAME, pathOf(sourceId));
+  }
+
+  /**
+   * The space of the process's document is recorded for its copy, once made and
+   * before the draft links it; a copy made for anything else has no record.
+   * Mutation: record the copy's own space, or link it first, and this test
+   * fails.
+   */
+  @Test
+  public void theOriginOfADraftsCopyIsRecorded() throws Exception {
+    Space origin = new Space();
+    String sourceId = documentIn(EDITOR_DRIVE, false);
+    when(requestFileReader.getSpace(argThat(node -> isAt(node, EDITOR_DRIVE)))).thenReturn(origin);
+
+    String copyPath = copyToTheDraft(sourceId);
+
+    String copyId = idOf(copyPath);
+    InOrder order = inOrder(origins, attachmentService);
+    order.verify(origins).save(draftId, copyId, origin);
+    order.verify(attachmentService).linkAttachmentToEntity(anyLong(), eq(draftId), eq("workdraft"), eq(copyId));
+  }
+
+  /**
+   * A copy whose origin can't be read isn't made, and one whose origin can't be
+   * recorded is deleted: the attachment stays its source document, decided as
+   * such when the request is sent. Mutation: keep the copy and this test fails.
+   */
+  @Test
+  public void aCopyWhoseOriginIsUnknownIsNotKept() throws Exception {
+    String sourceId = documentOfTheProcess(false);
+    when(requestFileReader.getSpace(any())).thenThrow(new RepositoryException("down")).thenReturn(null);
+    assertNull(copyToTheDraft(sourceId));
+    verify(origins, never()).save(anyLong(), any(), any());
+    doThrow(new IllegalStateException("down")).when(origins).save(anyLong(), any(), any());
+
+    assertNull(copyToTheDraft(sourceId));
+
+    verify(origins).save(eq(draftId), any(), any());
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      assertFalse(((Node) session.getItem(DRIVE_HOME + "/workdraft/" + draftId)).hasNodes());
+    } finally {
+      session.logout();
+    }
+  }
+
+  private static boolean isAt(Node node, String parentPath) {
+    try {
+      return node != null && node.getPath().startsWith(parentPath + "/");
+    } catch (RepositoryException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private String idOf(String path) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((ExtendedNode) session.getItem(path)).getIdentifier();
+    } finally {
+      session.logout();
+    }
   }
 
   /**

@@ -21,7 +21,7 @@
  */
 
 /**
- * Reads a refused save's error: its message is the code of a 400, then,
+ * Reads a refused save's error: its message is the code the server answered, then,
  * for a refused field, its form's id and its key (code:formId:fieldKey)
  * or its key alone (code:fieldKey). A code holds no colon and a form id
  * is a number, so splitting on colons tells them apart.

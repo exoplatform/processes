@@ -264,7 +264,9 @@ public interface ProcessesService {
    * @param userId the requester's identity id
    * @return the created request
    * @throws IllegalAccessException when the user sees the process and can't
-   *           add a request to it
+   *           add a request to it, or, as a SpaceSecurityRefusedException whose
+   *           message is the refusal's code, when a document of the draft would
+   *           leave the space that keeps it inside
    * @throws ObjectNotFoundException when the process or the draft does not
    *           exist, the user can't see the process, or the draft is another
    *           user's
@@ -288,7 +290,9 @@ public interface ProcessesService {
    * @param agentTitle the title the AI agent sent, or null
    * @return the created request
    * @throws IllegalAccessException when the user sees the process and can't
-   *           add a request to it
+   *           add a request to it, or, as a SpaceSecurityRefusedException whose
+   *           message is the refusal's code, when a document of the draft would
+   *           leave the space that keeps it inside
    * @throws ObjectNotFoundException when the process or the draft does not
    *           exist, the user can't see the process, or the draft is another
    *           user's
