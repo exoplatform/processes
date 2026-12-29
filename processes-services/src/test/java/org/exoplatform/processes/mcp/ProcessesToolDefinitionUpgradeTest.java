@@ -88,7 +88,7 @@ public class ProcessesToolDefinitionUpgradeTest {
    * The text EXO-98504 ships, the details written for the people who handle
    * the request: the next change of this tool lists it.
    */
-  private static final String CURRENT_DIGEST     = "1b7cce467250715073d42b527edd47445f15d74aec194b42f5ab52a0c2a55ecd";
+  private static final String CURRENT_DIGEST     = "f7664bf06004c89346c27f34a0e767b11f588998e4560fb630409b9a2b1cd8aa";
 
   /** The tool EXO-95692 gives a pending filter. */
   private static final String MY_REQUESTS                    = "get_my_requests";
