@@ -18,8 +18,10 @@ package org.exoplatform.processes.storage;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -467,11 +469,21 @@ public class RequestFolderStorage {
    * @param taskId the request's task id
    */
   public void putNodesAsideBackOnInheritance(String projectFolderId, long taskId) throws RepositoryException {
-    String projectPath = getPath(projectFolderId) + "/";
     for (String nodeId : getNodesAside(projectFolderId, taskId)) {
-      putChildBackOnInheritance(nodeId, projectFolderId);
-      putChildrenBackOnInheritance(nodeId, projectPath);
+      putBranchBackOnInheritance(nodeId, projectFolderId);
     }
+  }
+
+  /**
+   * Puts back a node right under the folder of a project that is no request's
+   * folder, then each node below it.
+   *
+   * @param nodeId the node's identifier
+   * @param projectFolderId the identifier of the project's folder
+   */
+  public void putBranchBackOnInheritance(String nodeId, String projectFolderId) throws RepositoryException {
+    putChildBackOnInheritance(nodeId, projectFolderId);
+    putChildrenBackOnInheritance(nodeId, getPath(projectFolderId) + "/");
   }
 
   /**
@@ -593,6 +605,90 @@ public class RequestFolderStorage {
   }
 
   /**
+   * Finds the folders that paths go through and that may be a project's, each
+   * read once, without telling whether they are one.
+   *
+   * @param paths nodes' paths in the workspace of the drives
+   * @return the identifier of each one that is still there, by its path
+   */
+  public Map<String, String> getPossibleProjectFolders(Collection<String> paths) throws RepositoryException {
+    Map<String, String> folderIds = new HashMap<>();
+    Session session = getSystemSession();
+    try {
+      for (String folderPath : getPossibleProjectFolderPaths(paths)) {
+        ExtendedNode folder = findNode(session, folderPath);
+        if (folder != null) {
+          folderIds.put(folderPath, folder.getIdentifier());
+        }
+      }
+      return folderIds;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * @param paths nodes' paths
+   * @return the path of each folder they go through that may be a project's, or
+   *         a request's, from its names only
+   */
+  public static Set<String> getPossibleProjectFolderPaths(Collection<String> paths) {
+    Set<String> folderPaths = new LinkedHashSet<>();
+    for (String path : paths) {
+      getProjectFolderEnds(path).forEach(end -> folderPaths.add(path.substring(0, end)));
+    }
+    return folderPaths;
+  }
+
+  /**
+   * @param path a node's path
+   * @param projectFolderPaths the paths of folders of projects
+   * @return the path of the first of them that it goes through, with the node
+   *         right under it, or null when it goes through none
+   */
+  public static String getNodeOfProject(String path, Set<String> projectFolderPaths) {
+    return getProjectFolderEnds(path).stream()
+                                     .filter(end -> projectFolderPaths.contains(path.substring(0, end)))
+                                     .findFirst()
+                                     .map(end -> end == path.length() ? path : path.substring(0, getNameEnd(path, end)))
+                                     .orElse(null);
+  }
+
+  /**
+   * Reads what a path goes through at each folder that may be a project's,
+   * without telling whether it is one.
+   *
+   * @param path a node's path in the workspace of the drives
+   * @return what is still there, from the root down
+   */
+  public List<ProjectNode> getProjectNodes(String path) throws RepositoryException {
+    List<ProjectNode> nodes = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      for (int end : getProjectFolderEnds(path)) {
+        String nodePath = path.substring(0, end == path.length() ? end : getNameEnd(path, end));
+        ExtendedNode child = findNode(session, nodePath);
+        if (child == null) {
+          break;
+        }
+        String folderId = ((ExtendedNode) session.getItem(path.substring(0, end))).getIdentifier();
+        if (end == path.length()) {
+          nodes.add(new ProjectNode(folderId, null, null, false, null));
+        } else {
+          nodes.add(new ProjectNode(folderId,
+                                    child.getIdentifier(),
+                                    child.getName(),
+                                    child.isNodeType(NodetypeConstant.NT_FOLDER),
+                                    isOwnedByPlatform(child) ? null : child.getProperty(OWNER_PROPERTY).getString()));
+        }
+      }
+      return nodes;
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
    * @return where the path of each node that may be a project's folder ends: it
    *         lies in a folder named as the one that holds them, is named as they
    *         are, or holds a node named as a request's folder
@@ -637,6 +733,19 @@ public class RequestFolderStorage {
 
   private static String getProjectFolderPath(ProjectDrive drive, long projectId) {
     return drive.rootPath() + "/" + REQUESTS_FOLDER + "/" + getProjectFolderName(projectId);
+  }
+
+  /**
+   * @param folderName the name of a node
+   * @return the id of the project whose folder has that name, 0 for the folder of
+   *         the requests with no project, or null when it is no such name
+   */
+  public static Long getProjectId(String folderName) {
+    if (NO_PROJECT_FOLDER.equals(folderName)) {
+      return 0L;
+    }
+    long projectId = getId(folderName);
+    return projectId > 0 ? projectId : null;
   }
 
   private static String getProjectFolderName(long projectId) {

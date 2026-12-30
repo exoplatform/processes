@@ -84,6 +84,16 @@ public class ProjectFolderDAO extends GenericDAOJPAImpl<ProjectFolderEntity, Pro
   }
 
   /**
+   * @param drive a drive's name
+   * @return the ids of the projects that have a folder in it
+   */
+  public List<Long> findProjectIdsByDrive(String drive) {
+    return getEntityManager().createNamedQuery("ProcessesProjectFolder.findProjectIdsByDrive", Long.class)
+                             .setParameter("drive", drive)
+                             .getResultList();
+  }
+
+  /**
    * Finds the projects whose folder is one of those given.
    *
    * @param folderIds identifiers of repository nodes, not empty

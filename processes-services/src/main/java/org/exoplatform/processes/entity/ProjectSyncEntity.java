@@ -48,6 +48,8 @@ import lombok.NoArgsConstructor;
 @NamedQuery(name = "ProcessesProjectSync.findByOwner", query = "SELECT s FROM ProcessesProjectSync s WHERE s.owner = :token")
 @NamedQuery(name = "ProcessesProjectSync.deleteByTaskId", query = "DELETE FROM ProcessesProjectSync s WHERE s.taskId = :taskId")
 @NamedQuery(name = "ProcessesProjectSync.countMoves", query = "SELECT COUNT(s) FROM ProcessesProjectSync s WHERE s.taskId = :taskId AND s.kind = :kind")
+@NamedQuery(name = "ProcessesProjectSync.countMovesFrom", query = "SELECT COUNT(s) FROM ProcessesProjectSync s WHERE s.taskId = :taskId AND s.projectId = :projectId AND s.kind = :kind")
+@NamedQuery(name = "ProcessesProjectSync.findWaiting", query = "SELECT s.id FROM ProcessesProjectSync s WHERE s.kind = :kind AND s.projectId = :projectId AND COALESCE(s.taskId, 0) = :taskId AND COALESCE(s.nodeId, '-') = :nodeId AND s.draftId IS NULL AND s.leaseUntil IS NULL ORDER BY s.id")
 @NamedQuery(name = "ProcessesProjectSync.countCreations", query = "SELECT COUNT(s) FROM ProcessesProjectSync s WHERE s.taskId = :taskId AND s.draftId IS NOT NULL")
 @Table(name = "PROCESSES_PROJECT_SYNC")
 @Data

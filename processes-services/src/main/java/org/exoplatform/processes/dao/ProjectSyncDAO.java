@@ -138,6 +138,41 @@ public class ProjectSyncDAO extends GenericDAOJPAImpl<ProjectSyncEntity, Long> {
                              .getSingleResult() > 0;
   }
 
+  /**
+   * @param taskId a request's task id
+   * @param projectId the id of the project the task left
+   * @return true while the move of its folder out of that project is recorded
+   *         and not done yet
+   */
+  public boolean hasMoveFrom(long taskId, long projectId) {
+    return getEntityManager().createNamedQuery("ProcessesProjectSync.countMovesFrom", Long.class)
+                             .setParameter("taskId", taskId)
+                             .setParameter("projectId", projectId)
+                             .setParameter("kind", ProjectSyncKind.TASK)
+                             .getSingleResult() > 0;
+  }
+
+  /**
+   * Finds a work of a user's write or move that no thread has begun.
+   *
+   * @param kind the work's kind
+   * @param projectId the project's id
+   * @param taskId the request's task id, or null
+   * @param nodeId the node's identifier, or null
+   * @return the id of the first one, or null
+   */
+  public Long findWaiting(ProjectSyncKind kind, long projectId, Long taskId, String nodeId) {
+    return getEntityManager().createNamedQuery("ProcessesProjectSync.findWaiting", Long.class)
+                             .setParameter("kind", kind)
+                             .setParameter("projectId", projectId)
+                             .setParameter("taskId", taskId == null ? 0L : taskId)
+                             .setParameter("nodeId", nodeId == null ? "-" : nodeId)
+                             .setMaxResults(1)
+                             .getResultStream()
+                             .findFirst()
+                             .orElse(null);
+  }
+
   private Query onRow(String query, long id, String token) {
     return getEntityManager().createNamedQuery("ProcessesProjectSync." + query).setParameter("id", id).setParameter("token", token);
   }

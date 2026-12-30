@@ -91,4 +91,11 @@ class RequestFolderStorageTest {
                  () -> storage.getPossibleProjectFolders(WORKSPACE, "/d/processes-requests/1/2/a.docx"));
   }
 
+  /** Mutation: ask whether the node exists first and this test fails. */
+  @Test
+  void aWriteThatCantBeReadIsNotElsewhere() {
+    assertThrows(RepositoryException.class, () -> storage.getProjectNodes("/d/renamed/1/2/a.docx"));
+    assertThrows(RepositoryException.class, () -> storage.getPossibleProjectFolders(List.of("/d/renamed/1/2/a.docx")));
+  }
+
 }

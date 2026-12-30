@@ -60,11 +60,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
+import java.util.stream.Collectors;
 
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
+import org.slf4j.LoggerFactory;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -72,6 +74,9 @@ import org.junit.Test;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.exoplatform.commons.persistence.impl.EntityManagerHolder;
 import org.exoplatform.commons.persistence.impl.EntityManagerService;
 import org.exoplatform.container.ExoContainer;
@@ -92,6 +97,7 @@ import org.exoplatform.processes.entity.ProjectLockEntity;
 import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
 import org.exoplatform.processes.entity.WorkDraftCopyOriginEntity;
+import org.exoplatform.processes.job.RequestFolderWriteListener;
 import org.exoplatform.processes.storage.ProjectDrive;
 import org.exoplatform.processes.model.RequestFile;
 import org.exoplatform.processes.model.RequestFiles;
@@ -248,6 +254,8 @@ public class RequestFolderServiceRepositoryTest {
 
   private ExoContainer                      formerContainer;
 
+  private RequestFolderWriteListener        writeListener;
+
   private String                            driveRoot;
 
   private long                              projectId;
@@ -321,6 +329,11 @@ public class RequestFolderServiceRepositoryTest {
 
   @After
   public void tearDown() throws Exception {
+    if (writeListener != null) {
+      Session session = repository.getSystemSession(WORKSPACE);
+      session.getWorkspace().getObservationManager().removeEventListener(writeListener);
+      session.logout();
+    }
     ConversationState.setCurrent(null);
     ExoContainerContext.setCurrentContainer(formerContainer);
     requestLifeCycle.close();
@@ -2688,6 +2701,450 @@ public class RequestFolderServiceRepositoryTest {
   }
 
   /**
+   * A list a user writes on a request's folder or file, through any session, is
+   * removed right after the save, with no change of the project. Mutation:
+   * listen to the nodes added only and this test fails.
+   */
+  @Test
+  public void aListWrittenOnARequestIsRemoved() throws Exception {
+    String file = createRequest();
+    String folder = idOf(driveRoot + "/processes-requests/" + projectId + "/" + taskId);
+    listen();
+    for (String id : List.of(file, folder)) {
+      // The first list adds the property, the next one changes it
+      for (int i = 0; i < 2; i++) {
+        grantAs(REQUESTER, id);
+        assertTrue(holds(SALES_MEMBER, id, PermissionType.READ));
+        assertEquals(ProjectSyncKind.REPAIR, works().get(0).getKind());
+        assertEquals(Long.valueOf(taskId), works().get(0).getTaskId());
+
+        runSubmitted();
+        assertFalse(holds(SALES_MEMBER, id, PermissionType.READ));
+        assertTrue(holds(MEMBER, id, PermissionType.READ));
+        assertEquals("the repair starts no other", List.of(), works());
+        assertEquals(List.of(), submitted);
+      }
+    }
+    assertTrue("the request is still its requester's", holds(REQUESTER, file, PermissionType.REMOVE));
+  }
+
+  /**
+   * A list written below folders a member renamed is taken back too. Mutation:
+   * look for the name of those folders and this test fails.
+   */
+  @Test
+  public void aListWrittenBelowARenamedFolderIsTakenBack() throws Exception {
+    assertListIsTakenBackBelow("/processes-requests");
+  }
+
+  /** Mutation: look for the name of the folder of the project and this test fails. */
+  @Test
+  public void aListWrittenBelowARenamedProjectFolderIsTakenBack() throws Exception {
+    assertListIsTakenBackBelow("/processes-requests/" + projectId);
+  }
+
+  private void assertListIsTakenBackBelow(String renamed) throws Exception {
+    String file = createRequest();
+    listen();
+    String path = pathOf(file);
+    moveNode(driveRoot + renamed, driveRoot + "/renamed");
+
+    grantAs(REQUESTER, file);
+    assertTrue(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertEquals(ProjectSyncKind.REPAIR, works().get(0).getKind());
+    runSubmitted();
+
+    assertFalse(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertTrue(holds(MEMBER, file, PermissionType.READ));
+    assertEquals("the repair leaves the folder to a work of its own",
+                 List.of(ProjectSyncKind.PROJECT),
+                 works().stream().map(ProjectSyncEntity::getKind).toList());
+
+    runSubmitted();
+    assertEquals(path, pathOf(file));
+    assertFalse(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * The folder a member renames is put back at once, with its list, whatever was
+   * written on it meanwhile. Mutation: don't listen to what a move removes, or
+   * put the folder back only, and this test fails.
+   */
+  @Test
+  public void aRenamedFolderIsPutBackAtOnce() throws Exception {
+    String file = createRequest();
+    String path = driveRoot + "/processes-requests/" + projectId;
+    String folder = idOf(path);
+    listen();
+
+    for (String renamed : List.of("/processes-requests/" + projectId, "/processes-requests")) {
+      Session session = UserSessions.of(repository, WORKSPACE, MEMBER);
+      try {
+        session.getWorkspace().move(driveRoot + renamed, driveRoot + "/renamed" + renamed.length());
+      } finally {
+        session.logout();
+      }
+      grantAs(MEMBER, folder);
+      assertTrue(renamed, holds(SALES_MEMBER, file, PermissionType.READ));
+      runSubmitted();
+
+      assertEquals(renamed, path, pathOf(folder));
+      assertFalse(renamed, holds(SALES_MEMBER, file, PermissionType.READ));
+      assertTrue(renamed, holds(MEMBER, file, PermissionType.READ));
+      assertEquals(renamed, List.of(), works());
+    }
+  }
+
+  /**
+   * A list written on a request's folder that a member renamed, or below it, is
+   * taken back too. Mutation: look for the request by the folder's name and
+   * this test fails.
+   */
+  @Test
+  public void aListWrittenBelowARenamedRequestFolderIsTakenBack() throws Exception {
+    String file = createRequest();
+    String path = driveRoot + "/processes-requests/" + projectId;
+    String folder = idOf(path + "/" + taskId);
+    listen();
+    Session session = UserSessions.of(repository, WORKSPACE, MEMBER);
+    try {
+      session.getWorkspace().move(path + "/" + taskId, path + "/renamed");
+    } finally {
+      session.logout();
+    }
+    runSubmitted();
+
+    for (String written : List.of(file, folder)) {
+      grantAs(REQUESTER, written);
+      assertTrue(holds(SALES_MEMBER, written, PermissionType.READ));
+      assertEquals(ProjectSyncKind.REPAIR, works().get(0).getKind());
+      runSubmitted();
+
+      assertFalse(holds(SALES_MEMBER, written, PermissionType.READ));
+      assertTrue(holds(REQUESTER, written, PermissionType.REMOVE));
+      assertEquals(List.of(), works());
+    }
+  }
+
+  /**
+   * The requests submitted while the folder of their project is moved share the
+   * work that puts it back. Mutation: record a work for each and this test fails.
+   */
+  @Test
+  public void aMovedFolderIsPutBackByOneWork() throws Exception {
+    String file = createRequest();
+    String path = pathOf(file);
+    moveNode(driveRoot + "/processes-requests", driveRoot + "/renamed");
+
+    for (int i = 0; i < 2; i++) {
+      taskId = IDS.incrementAndGet();
+      task(taskId, projectId);
+      addNodes(driveRoot + "/workdraft", String.valueOf(draftId));
+      String newFile = draftFile("form.docx");
+      record(draftId);
+      service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(newFile, false)));
+    }
+
+    assertEquals(List.of(ProjectSyncKind.PROJECT), works().stream().map(ProjectSyncEntity::getKind).toList());
+    runSubmitted();
+    assertEquals(path, pathOf(file));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * Writes on one node share the work that waits, which is submitted again; one a
+   * thread has begun doesn't count, nor that of another node. Mutation: record a
+   * work for each write, or share any work, and this test fails.
+   */
+  @Test
+  public void writesShareTheWorkThatWaits() throws Exception {
+    String request = pathOf(createRequest());
+    String projectFolder = driveRoot + "/processes-requests/" + projectId;
+    addNodes(projectFolder, "member", "below");
+    addNodes(projectFolder, "other");
+
+    Set<Long> ids = new LinkedHashSet<>();
+    for (String path : List.of(request, projectFolder + "/member/below", projectFolder + "/other", projectFolder)) {
+      Long first = service.createWriteWork(path);
+      assertNotNull(path, first);
+      assertEquals(path, first, service.createWriteWork(path));
+      assertTrue(path, ids.add(first));
+      service.claim(first, "a thread");
+      Long second = service.createWriteWork(path);
+      assertTrue(path, ids.add(second));
+    }
+  }
+
+  /**
+   * A file moved, copied or added by a user in a request's folder with a list of
+   * its own loses it, and its owner. Mutation: listen to the lists only and this
+   * test fails.
+   */
+  @Test
+  public void aFileBroughtWithItsListLosesIt() throws Exception {
+    createRequest();
+    String folder = driveRoot + "/processes-requests/" + projectId + "/" + taskId;
+    String moved = file(driveRoot, "moved.docx");
+    grant(moved, Map.of("*:/spaces/sales", new String[] { PermissionType.READ }, "requester", PermissionType.ALL));
+    listen();
+
+    // Each on its own: the work one calls for would put back the others
+    for (String name : List.of("copied.docx", "moved.docx", "added")) {
+      String path = folder + "/" + name;
+      Session session = UserSessions.of(repository, WORKSPACE, REQUESTER);
+      try {
+        switch (name) {
+        case "copied.docx" -> session.getWorkspace().copy(driveRoot + "/moved.docx", path);
+        case "moved.docx" -> session.getWorkspace().move(driveRoot + "/moved.docx", path);
+        default -> {
+          ((Node) session.getItem(folder)).addNode(name, "nt:folder").addMixin("exo:owneable");
+          session.save();
+        }
+        }
+      } finally {
+        session.logout();
+      }
+      assertEquals(name, !name.equals("added"), holdsAt(SALES_MEMBER, path, PermissionType.READ));
+      runSubmitted();
+
+      assertFalse(name, holdsAt(SALES_MEMBER, path, PermissionType.READ));
+      assertTrue(name, holdsAt(MEMBER, path, PermissionType.READ));
+      assertEquals(name, List.of(), works());
+    }
+    assertFalse("its maker's rights come from the request", hasOwner(folder + "/added"));
+  }
+
+  /**
+   * A node right under a project's folder that is no request's, even named as
+   * one, loses its list and its owner, and so does what lies below it; a
+   * put-back that stops is finished. Mutation: take it for the request its name
+   * tells, or leave it to the project's list, and this test fails.
+   */
+  @Test
+  public void aNodeBesideTheRequestsIsPutBack() throws Exception {
+    createRequest();
+    String projectFolder = driveRoot + "/processes-requests/" + projectId;
+    grant(idOf(projectFolder), Map.of("mary", PermissionType.ALL, "*:/spaces/hr", new String[] { PermissionType.READ }));
+    listen();
+    for (String name : List.of("beside", String.valueOf(IDS.incrementAndGet()))) {
+      String path = projectFolder + "/" + name;
+      Session session = UserSessions.of(repository, WORKSPACE, new Identity("mary"));
+      try {
+        Node node = ((Node) session.getItem(projectFolder)).addNode(name, "nt:folder");
+        node.addMixin("exo:owneable");
+        node.addNode("below", "nt:folder").addMixin("exo:owneable");
+        session.save();
+      } finally {
+        session.logout();
+      }
+      grantAs(new Identity("mary"), idOf(path));
+      grantAs(new Identity("mary"), idOf(path + "/below"));
+      assertTrue(works().stream()
+                        .allMatch(work -> work.getKind() == ProjectSyncKind.PROJECT && work.getNodeId() != null
+                            && work.getProjectId() == projectId));
+      doThrow(new RepositoryException("down")).doCallRealMethod()
+                                              .when(storage)
+                                              .putBranchBackOnInheritance(anyString(), anyString());
+
+      submitted.subList(1, submitted.size()).clear();
+      runSubmitted();
+      assertTrue(holdsAt(SALES_MEMBER, path, PermissionType.READ));
+      sweep();
+      for (String node : List.of(path, path + "/below")) {
+        assertFalse(node, holdsAt(SALES_MEMBER, node, PermissionType.READ));
+        assertFalse(node, hasOwner(node));
+        assertTrue(node, holdsAt(MEMBER, node, PermissionType.READ));
+      }
+      assertEquals(List.of(), works());
+    }
+  }
+
+  /**
+   * A list written on the folder of a project is its members' again, and that of
+   * the requests with no project the fixed one. Mutation: leave the folder of no
+   * project and this test fails.
+   */
+  @Test
+  public void aListWrittenOnAProjectsFolderIsRewritten() throws Exception {
+    createRequest();
+    String projectFolder = idOf(driveRoot + "/processes-requests/" + projectId);
+    String home = publicFolderOf("requester");
+    taskId = IDS.incrementAndGet();
+    task(taskId, 0);
+    draftId = IDS.incrementAndGet();
+    addDraftFolder(driveRoot);
+    String file = draftFile("personal.docx");
+    service.recordRequest(new RequestEntity(taskId, 1L, REQUESTER_ID, false, false), 0, draftId);
+    service.createRequestFolder(taskId, 0, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+    runSubmitted();
+    String none = idOf(home + "/processes-requests/none");
+    listen();
+    Identity administrator = new Identity("root", List.of(new MembershipEntry("/platform/administrators", "*")));
+
+    for (String folder : List.of(projectFolder, none)) {
+      grantAs(administrator, folder);
+      assertTrue(holds(SALES_MEMBER, folder, PermissionType.READ));
+      assertEquals(ProjectSyncKind.PROJECT, works().get(0).getKind());
+      assertNull(works().get(0).getNodeId());
+
+      runSubmitted();
+      assertFalse(holds(SALES_MEMBER, folder, PermissionType.READ));
+      assertTrue(holds(administrator, folder, PermissionType.REMOVE));
+      assertEquals(folder.equals(projectFolder), holds(MEMBER, folder, PermissionType.READ));
+      assertEquals(List.of(), works());
+    }
+    assertTrue("the request is still its requester's", holds(REQUESTER, file, PermissionType.REMOVE));
+  }
+
+  /**
+   * The platform's writes, and those made elsewhere, record nothing: the
+   * creation of a request, a folder named as a project's, a file of the drive.
+   * Mutation: listen to the system's sessions, or trust the folder's name, and
+   * this test fails.
+   */
+  @Test
+  public void onlyAUsersWriteInAProjectsFolderIsFollowed() throws Exception {
+    listen();
+    String file = createRequest();
+    assertEquals(List.of(), works());
+    grant(file, Map.of("*:/spaces/sales", new String[] { PermissionType.READ }));
+    assertEquals(List.of(), works());
+
+    addNodes(driveRoot + "/workdraft", "processes-requests", String.valueOf(projectId), String.valueOf(taskId));
+    String named = idOf(driveRoot + "/workdraft/processes-requests/" + projectId + "/" + taskId);
+    String elsewhere = file(driveRoot, "elsewhere.docx");
+    for (String id : List.of(named, elsewhere)) {
+      grant(id, Map.of("mary", PermissionType.ALL));
+      grantAs(new Identity("mary"), id);
+      assertEquals(pathOf(id), List.of(), works());
+    }
+  }
+
+  /**
+   * A folder being created is its request's, by its place and its owner: its
+   * work makes it whole, in the project its task has just left too. Mutation:
+   * know the recorded folders only, or take a folder of another owner, and this
+   * test fails.
+   */
+  @Test
+  public void aFolderBeingCreatedIsToldFromAMembers() throws Exception {
+    createRequest();
+    String projectFolder = driveRoot + "/processes-requests/" + projectId;
+    String recorded = projectFolder + "/" + taskId;
+    assertWork(ProjectSyncKind.REPAIR, recorded);
+    moveNode(recorded, driveRoot + "/recorded");
+    addNodes(projectFolder, String.valueOf(taskId));
+    assertWork(ProjectSyncKind.PROJECT, recorded);
+
+    taskId = IDS.incrementAndGet();
+    task(taskId, projectId);
+    record(draftId);
+    String path = projectFolder + "/" + taskId;
+    storage.getOrCreateRequestFolder(idOf(projectFolder), taskId, "requester", null);
+    clearWorks();
+
+    assertWork(ProjectSyncKind.REPAIR, path);
+    storage.finishRequestFolder(idOf(path), "requester");
+    assertWork(ProjectSyncKind.REPAIR, path);
+    task(taskId, projectId + SALES);
+    assertWork(ProjectSyncKind.PROJECT, path);
+    service.taskMoved(taskId, projectId);
+    assertWork(ProjectSyncKind.REPAIR, path);
+    clearWorks();
+
+    task(taskId, projectId);
+    remove(path);
+    addNodes(projectFolder, String.valueOf(taskId));
+    own(path, "mary");
+    assertWork(ProjectSyncKind.PROJECT, path);
+    assertNull("a node that is gone", service.createWriteWork(projectFolder + "/gone"));
+  }
+
+  /**
+   * The folder of a request whose task is deleted is put back too, and not made
+   * again. Mutation: end the work of a request with no task and this test fails.
+   */
+  @Test
+  public void aListWrittenOnceTheTaskIsDeletedIsRemoved() throws Exception {
+    String file = createRequest();
+    String folder = idOf(driveRoot + "/processes-requests/" + projectId + "/" + taskId);
+    when(taskService.getTask(taskId)).thenThrow(new EntityNotFoundException(taskId, TaskDto.class));
+    listen();
+    grantAs(REQUESTER, file);
+    grantAs(REQUESTER, folder);
+
+    runSubmitted();
+
+    assertFalse(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertFalse(holds(SALES_MEMBER, folder, PermissionType.READ));
+    assertTrue(holds(MEMBER, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * A work that can't be recorded or submitted refuses nothing: the user's save
+   * is committed. Mutation: let the failure out and this test fails.
+   */
+  @Test
+  public void aWriteIsNeverRefused() throws Exception {
+    String file = createRequest();
+    listen();
+    renameTable("PROCESSES_PROJECT_SYNC", "PROCESSES_PROJECT_SYNC_OFF");
+    try {
+      grantAs(REQUESTER, file);
+    } finally {
+      renameTable("PROCESSES_PROJECT_SYNC_OFF", "PROCESSES_PROJECT_SYNC");
+    }
+    service.setInsertExecutor(insert -> {
+      throw new java.util.concurrent.RejectedExecutionException("full");
+    });
+    grantAs(REQUESTER, file);
+    service.setInsertExecutor(null);
+    grantAs(REQUESTER, file);
+
+    assertTrue(holds(SALES_MEMBER, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  private void assertWork(ProjectSyncKind kind, String path) throws Exception {
+    entityManager.clear();
+    ProjectSyncEntity work = projectSyncDAO.find(service.createWriteWork(path));
+    assertEquals(kind, work.getKind());
+    assertEquals(kind == ProjectSyncKind.PROJECT ? idOf(path) : null, work.getNodeId());
+    clearWorks();
+  }
+
+  private void listen() throws Exception {
+    writeListener = new RequestFolderWriteListener(service, repositoryService);
+    writeListener.start();
+  }
+
+  /** Gives the read of a node to the members of the other space, as Documents or WebDAV does. */
+  private void grantAs(Identity user, String id) throws Exception {
+    Session session = UserSessions.of(repository, WORKSPACE, user);
+    try {
+      ExtendedNode node = (ExtendedNode) ((ExtendedSession) session).getNodeByIdentifier(id);
+      if (node.canAddMixin("exo:privilegeable")) {
+        node.addMixin("exo:privilegeable");
+      }
+      node.setPermission("*:/spaces/sales", new String[] { PermissionType.READ });
+      session.save();
+    } finally {
+      session.logout();
+    }
+  }
+
+  private boolean hasOwner(String path) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      return ((Node) session.getItem(path)).hasProperty("exo:owner");
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
    * What lies in a project's folder is a request's, whatever its depth; a
    * folder a member named the same way is not. Mutation: answer on the path
    * alone, or on the first folder of that name only, and this test fails.
@@ -2922,6 +3379,7 @@ public class RequestFolderServiceRepositoryTest {
     service.writeLists(projectId);
 
     assertFalse(holds(SALES_MEMBER, folder, PermissionType.READ));
+    assertEquals(ProjectSyncKind.PROJECT, projectSyncDAO.find(service.createWriteWork(path)).getKind());
   }
 
   /**
@@ -2941,6 +3399,60 @@ public class RequestFolderServiceRepositoryTest {
 
     assertEquals("the folder found there is used", folder, idOf(path));
     assertTrue(service.isInProjectFolder(WORKSPACE, path));
+  }
+
+  /**
+   * A large save takes one place in the queue, and only its nodes that lie in the
+   * folder of a project are looked for again, one per request. Mutation: record
+   * each path, or let one that fails hold back the next, and this test fails.
+   */
+  @Test
+  public void aLargeCopyElsewhereTakesOnePlaceInTheQueue() throws Exception {
+    createRequest();
+    moveNode(driveRoot + "/processes-requests", driveRoot + "/renamed");
+    String renamed = driveRoot + "/renamed/" + projectId + "/" + taskId;
+    addNodes(driveRoot, "2026");
+    addNodes(driveRoot + "/renamed/" + projectId, "other");
+    Set<String> paths = new LinkedHashSet<>();
+    for (int i = 0; i < 1000; i++) {
+      paths.add(driveRoot + "/2026/" + i + ".docx");
+    }
+    paths.add(driveRoot + "/deleted/2025/a.docx");
+    paths.add(renamed + "/form.docx");
+    paths.add(renamed + "/form.docx/jcr:content");
+    paths.add(driveRoot + "/renamed/" + projectId + "/other/a");
+
+    assertEquals(Set.of(renamed, driveRoot + "/renamed/" + projectId + "/other"), service.findWrittenNodes(paths));
+
+    List<Runnable> queue = new ArrayList<>();
+    service.setInsertExecutor(queue::add);
+    service.nodesWritten(paths);
+    assertEquals(1, queue.size());
+    assertTrue("a save that can't be read names the request", getLogged(() -> {
+      doThrow(new IllegalStateException("down")).doCallRealMethod().when(projectFolderDAO).findByFolderIds(any());
+      queue.get(0).run();
+    }).contains(renamed));
+    service.setInsertExecutor(insert -> {
+      throw new java.util.concurrent.RejectedExecutionException("full");
+    });
+    assertTrue("a save left out names the request", getLogged(() -> service.nodesWritten(paths)).contains(renamed));
+
+    doThrow(new IllegalStateException("down")).doCallRealMethod().when(projectSyncDAO).create(any());
+    queue.get(0).run();
+    assertEquals("the one that fails holds back no other", 1, works().size());
+  }
+
+  private static String getLogged(Runnable action) {
+    Logger logger = (Logger) LoggerFactory.getLogger(RequestFolderService.class);
+    ListAppender<ILoggingEvent> logged = new ListAppender<>();
+    logged.start();
+    logger.addAppender(logged);
+    try {
+      action.run();
+    } finally {
+      logger.detachAppender(logged);
+    }
+    return logged.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining());
   }
 
   private void addNodes(String parentPath, String... names) throws Exception {
