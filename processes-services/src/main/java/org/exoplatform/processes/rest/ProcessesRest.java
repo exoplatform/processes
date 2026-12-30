@@ -55,6 +55,8 @@ import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
 import org.exoplatform.social.core.manager.IdentityManager;
 
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
+
 
 @Path("/v1/processes")
 @Tag(name = "/v1/processes", description = "Manages processes")
@@ -488,6 +490,9 @@ public class ProcessesRest implements ResourceContainer {
     } catch (ObjectNotFoundException e) {
       LOG.debug("User '{}' attempts to create a request on a not existing workflow", currentIdentityId, e);
       return Response.status(Response.Status.NOT_FOUND).entity(WORKFLOW_NOT_FOUND_MESSAGE).build();
+    } catch (SpaceSecurityRefusedException e) {
+      LOG.debug("A document of the request of user '{}' may not leave its space", currentIdentityId, e);
+      return Response.status(Response.Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (IllegalAccessException e) {
       LOG.debug("User '{}' isn't allowed to create a request", currentIdentityId, e);
       return Response.status(Response.Status.FORBIDDEN).entity("Not allowed to add a request to this workflow").build();

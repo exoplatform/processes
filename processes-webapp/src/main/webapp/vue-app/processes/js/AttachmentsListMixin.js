@@ -24,7 +24,11 @@
 export default {
   data: () => ({
     listRequest: 0,
+    // Counts the times the list was reset, destroyed or given another entity: what waited for its documents before is not done after
+    droppedReads: 0,
     isLoading: false,
+    // True from a refused submission, which may have changed the documents, until they are read again
+    outdated: false,
     uploadedAttachmentIds: [],
   }),
   created() {
@@ -36,8 +40,8 @@ export default {
     this.$root.$on('init-list-attachments', this.initList);
   },
   beforeDestroy() {
-    // A read still in flight is dropped, so that it subscribes to no document once the list is gone
-    this.listRequest++;
+    // A read still in flight subscribes to no document once the list is gone
+    this.dropRead();
     // A list re-mounted by its host (the process editor's change of layout) leaves no listener behind
     document.removeEventListener('attachment-added', this.onAttachmentAdded);
     document.removeEventListener('attachment-removed', this.onAttachmentRemoved);
@@ -102,13 +106,19 @@ export default {
     },
     /** @returns {void} once the list is emptied and its documents' subscriptions released */
     resetList() {
-      // A read still in flight belongs to the former opening: it is dropped, and so is the loading it shows
-      this.listRequest++;
-      this.isLoading = false;
+      // A read still in flight belongs to the former opening
+      this.dropRead();
       this.attachments = [];
       this.uploadedAttachmentIds = [];
       // The list stays mounted between the host's openings, which subscribe their own documents
       [...this.subscribedDocuments.keys()].forEach(docId => this.unsubscribeDocument(docId));
+    },
+    /** @returns {void} once the read in flight is ignored, the loading it shows ended and who waits for it released */
+    dropRead() {
+      this.listRequest++;
+      this.droppedReads++;
+      this.isLoading = false;
+      this.outdated = false;
     },
     /**
      * Lists the documents of the entity an opening names.
@@ -117,6 +127,10 @@ export default {
      * @returns {void}
      */
     initList(event) {
+      if (event.entityId !== this.entityIdVal || event.entityType !== this.entityTypeVal) {
+        // What waits for the documents of the former entity isn't for this one
+        this.dropRead();
+      }
       this.entityIdVal = event.entityId;
       this.entityTypeVal = event.entityType;
       this.preview = !!event.preview;
@@ -127,7 +141,7 @@ export default {
      * preview state it was asked with: a preview keeps the readable documents
      * only and follows no editor change, since they are another entity's.
      * attachmentsLoaded settles once the list is applied, which withEntity
-     * waits for.
+     * and upToDate wait for.
      *
      * @returns {void}
      */
@@ -137,7 +151,7 @@ export default {
         // Only the latest read is applied, with the preview state it was asked with
         const request = ++this.listRequest;
         const preview = this.preview;
-        // Not reactive: settled once the documents are listed, which withEntity waits for
+        // Not reactive: settled once the documents are listed
         this.attachmentsLoaded = this.$processesAttachmentService.getEntityAttachments(this.entityTypeVal, this.entityIdVal).then(attachments => {
           if (request !== this.listRequest) {
             return;
@@ -152,8 +166,43 @@ export default {
             attachments.forEach(attachment => this.subscribeDocument(attachment.id));
           }
           this.isLoading = false;
+          this.outdated = false;
+        }).catch(e => {
+          if (request === this.listRequest) {
+            this.isLoading = false;
+            throw e;
+          }
         });
       }
+    },
+    /**
+     * Reads the documents again after a refused submission: a copy may have
+     * taken a document's place, under another id.
+     *
+     * @returns {Promise} settled as upToDate
+     */
+    refreshList() {
+      this.outdated = !!(this.entityTypeVal && this.entityIdVal);
+      this.initEntityAttachmentsList();
+      return this.upToDate();
+    },
+    /**
+     * Waits for the documents to be the entity's, reading them again when the
+     * last read failed.
+     *
+     * @returns {Promise} resolved with true once they are, or with false when the
+     *          list was reset, destroyed or given another entity meanwhile, rejected when they can't be read
+     */
+    upToDate() {
+      if (!this.outdated) {
+        return Promise.resolve(true);
+      }
+      if (!this.isLoading) {
+        this.initEntityAttachmentsList();
+      }
+      // A read another one replaced settles without applying its list: the last one is waited for
+      const droppedReads = this.droppedReads;
+      return this.attachmentsLoaded.then(() => droppedReads === this.droppedReads && this.upToDate());
     },
   },
 };

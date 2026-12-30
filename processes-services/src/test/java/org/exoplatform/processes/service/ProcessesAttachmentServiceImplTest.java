@@ -3,6 +3,7 @@ package org.exoplatform.processes.service;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -24,6 +25,7 @@ import java.security.AccessControlException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -56,8 +58,14 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.model.ProcessPermission;
+import org.exoplatform.processes.model.RequestFile;
+import org.exoplatform.processes.model.RequestFiles;
 import org.exoplatform.processes.model.WorkFlow;
+import org.exoplatform.processes.storage.DraftCopyOriginStorage;
+import org.exoplatform.processes.storage.LinkedFile;
+import org.exoplatform.processes.storage.RequestFileReader;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.drives.DriveData;
@@ -82,6 +90,10 @@ import org.exoplatform.social.core.space.spi.SpaceService;
 import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
+
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesAttachmentServiceImplTest {
@@ -136,6 +148,21 @@ public class ProcessesAttachmentServiceImplTest {
   @Mock
   private Authenticator              authenticator;
 
+  @Mock
+  private RequestFileReader          requestFileReader;
+
+  private final SpaceSecurityService spaceSecurityService = mock(SpaceSecurityService.class);
+
+  private final KeptInsideRule       keptInsideRule       = spy(KeptInsideRuleTest.rule(spaceSecurityService));
+
+  private final DraftCopyOriginStorage origins            = mock(DraftCopyOriginStorage.class);
+
+  private final Map<String, Long>    recordedOrigins      = new HashMap<>();
+
+  private static final long          REQUEST_SPACE_ID     = 3;
+
+  private static final long          OTHER_SPACE_ID       = 4;
+
   private ProcessesAttachmentService processesAttachmentService;
 
   private static final long          REQUESTER_ID       = 5L;
@@ -182,7 +209,10 @@ public class ProcessesAttachmentServiceImplTest {
                                                                                     spaceService,
                                                                                     documentService,
                                                                                     linkManager,
-                                                                                    authenticator));
+                                                                                    authenticator,
+                                                                                    requestFileReader,
+                                                                                    keptInsideRule,
+                                                                                    origins));
     // The access a copy takes is pinned on a real repository by ProcessesAttachmentCopyRepositoryTest: here the copy
     // holds no list of its own
     ExtendedNode copy = mock(ExtendedNode.class);
@@ -589,47 +619,454 @@ public class ProcessesAttachmentServiceImplTest {
     assertEquals(IllegalAccessException.class, refusal.getClass());
     assertEquals(ObjectNotFoundException.class, notFound.getClass());
   }
+
   /**
-   * A request takes its draft's stored attachments, and the ids the client
-   * sends only tell which of them were uploaded: a picked file no id names, as
-   * when the draft was closed since, is copied. Mutation: select the ids the
-   * client sends, or move whatever the user may remove, and this test fails.
+   * A request takes its draft's stored attachments, the first attached first,
+   * and the ids the client sends only tell which of them were uploaded: a picked
+   * file no id names, as when the draft was closed since, is copied. Mutation:
+   * select the ids the client sends, keep the links' order, or move whatever the
+   * user may remove, and this test fails.
    */
   @Test
   public void selectRequestAttachmentsTakesTheDraftsStoredAttachmentsOnly() throws Exception {
     mockRequesterSessions();
     readableNode("picked", "/Users/r___/requester/Private/Documents", true);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("picked"));
+    readableNode("later", "/Users/r___/requester/Private/Documents", true);
     readableNode("foreign", "/Groups/spaces/secret/Documents", true);
+    draftLinks("picked", "later");
 
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    List.of("foreign"));
+    RequestFiles selected = select(List.of("foreign"));
 
-    assertEquals(Collections.singletonList("picked"), ids(selected));
-    assertTrue("a document picked from a drive is copied", selected.get(0).isEXoDrive());
+    assertEquals(List.of("picked", "later"), fileIds(selected));
+    assertEquals("title of picked", selected.getFiles().get(0).getTitle());
+    assertFalse("a document picked from a drive is copied", selected.getFiles().get(0).isMovable());
+    assertEquals(0, selected.getUnavailableCount());
   }
 
   /**
-   * A draft attachment the requester can't read through their own session
-   * refuses the request, even when the platform's session reads it.
-   * Mutation: skip it silently, or read it with the platform's session, and
-   * this test fails.
+   * A file the requester can't read, one that no longer exists, is in the
+   * recycle bin or is quarantined, and a shortcut to one of these are left out
+   * and counted, even when the process holds the file but for the reading, and
+   * the request keeps the others. Each stays among the draft's links to remove
+   * once the request exists. Mutation: refuse the request, skip one silently, or
+   * trust the process's files, and this test fails.
    */
   @Test
-  public void selectRequestAttachmentsRefusesAnAttachmentTheRequesterCantRead() throws Exception {
+  public void selectRequestAttachmentsLeavesOutWhatIsNoLongerAvailable() throws Exception {
     mockRequesterSessions();
     unreadableNode("secret", "/Groups/spaces/secret/Documents");
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("secret"));
+    file("missing", new LinkedFile(null, null, true, false, false, false, null));
+    when(systemSession.getNodeByIdentifier("missing")).thenThrow(new ItemNotFoundException("missing"));
+    systemNode("binned", "/Trash");
+    file("binned", new LinkedFile("binned", null, true, false, true, true, null));
+    systemNode("toSecret", "/Users/r___/requester/Private/Documents");
+    file("toSecret", new LinkedFile(null, "elsewhere", true, true, false, true, null));
+    systemNode("binnedForm", "/Trash");
+    file("binnedForm", new LinkedFile("form", null, true, false, true, false, null));
+    readableNode("kept", "/Users/r___/requester/Private/Documents", true);
+    links(WORKFLOW_ID, "workflow", "binnedForm");
+    draftLinks("secret", "missing", "binned", "toSecret", "binnedForm", "kept");
 
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of("kept"), fileIds(selected));
+    assertEquals(5, selected.getUnavailableCount());
+    assertEquals(List.of(), selected.getFailedNames());
+    assertEquals(Set.of("secret", "missing", "binned", "toSecret", "binnedForm", "kept"), selected.getLinkedIds());
+  }
+
+  /**
+   * A document that another space keeps inside refuses the request with eXIP
+   * 7.3.0.51's code, even after one of the request's own space that would be left
+   * out, which isn't logged then: no request was sent without it. Mutation:
+   * leave it out, or log the first as it is met, and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsRefusesADocumentKeptInAnotherSpace() throws Exception {
+    mockRequesterSessions();
+    keptNode("own", REQUEST_SPACE_ID);
+    keptNode("foreign", OTHER_SPACE_ID);
+    draftLinks("own", "foreign");
+    keepInside(REQUEST_SPACE_ID, OTHER_SPACE_ID);
+
+    SpaceSecurityRefusedException refusal = assertThrows(SpaceSecurityRefusedException.class, () -> select(List.of()));
+
+    assertEquals("documents.space.keptInside.copyMoveShortcut", refusal.getMessageCode());
+    verify(keptInsideRule).report(any(), eq("foreign"), eq("requester"));
+    verify(keptInsideRule, never()).report(any(), eq("own"), any());
+  }
+
+  /**
+   * One its own space keeps inside is left out for a requester who is no member
+   * of it, neither counted nor named, and so is a shortcut to it, logged as the
+   * document it leads to; the space's settings are read once. One they can't
+   * open is counted, and says nothing of its space. Mutation: count the first,
+   * decide each document apart, or decide before the read, and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsLeavesOutADocumentOfItsOwnSpace() throws Exception {
+    mockRequesterSessions();
+    keptNode("report", REQUEST_SPACE_ID);
+    readableNode("shortcut", "/Users/r___/requester/Private/Documents", true);
+    file("shortcut", new LinkedFile("report", "report", true, true, true, true, space(REQUEST_SPACE_ID)));
+    unreadableNode("secret", "/Groups/spaces/hr/Documents");
+    file("secret", new LinkedFile(null, null, true, true, false, false, space(REQUEST_SPACE_ID)));
+    readableNode("free", "/Users/r___/requester/Private/Documents", true);
+    draftLinks("report", "shortcut", "secret", "free");
+    keepInside(REQUEST_SPACE_ID);
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of("free"), fileIds(selected));
+    assertTrue(selected.isDocumentKeptInside());
+    assertEquals(1, selected.getUnavailableCount());
+    assertEquals(List.of(), selected.getFailedNames());
+    assertEquals(Set.of("report", "shortcut", "secret", "free"), selected.getLinkedIds());
+    verify(keptInsideRule, times(2)).report(any(), eq("report"), eq("requester"));
+    verify(spaceSecurityService, times(1)).getSettings(REQUEST_SPACE_ID);
+  }
+
+  /**
+   * A file in the draft's own folder still refuses the request when its space
+   * isn't the request's: the draft was saved before its process moved, or it
+   * holds the process's shortcut to another space. Mutation: trust the draft's
+   * folder and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsRefusesADraftsFileOfAnotherSpace() throws Exception {
+    mockRequesterSessions();
+    systemNode("former", DRIVE_HOME + "/workdraft/" + DRAFT_ID);
+    file("former", new LinkedFile("former", null, true, true, true, true, space(OTHER_SPACE_ID)));
+    draftLinks("former");
+    keepInside(OTHER_SPACE_ID);
+
+    assertThrows(SpaceSecurityRefusedException.class, () -> select(List.of()));
+
+    verify(keptInsideRule).report(any(), eq("former"), eq("requester"));
+  }
+
+  /**
+   * A document the process holds in its own space is counted when the requester
+   * can't open it, as any other file they can't open. Mutation: give it the
+   * space's text and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsCountsAKeptDocumentTheRequesterCantOpen() throws Exception {
+    mockRequesterSessions();
+    unreadableNode("form", "/Groups/spaces/hr/Documents");
+    file("form", new LinkedFile(null, null, true, true, false, false, space(REQUEST_SPACE_ID)));
+    links(WORKFLOW_ID, "workflow", "form");
+    draftLinks("form");
+    keepInside(REQUEST_SPACE_ID);
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of(), fileIds(selected));
+    assertEquals(1, selected.getUnavailableCount());
+    assertFalse(selected.isDocumentKeptInside());
+    verify(keptInsideRule, never()).report(any(), any(), any());
+  }
+
+  /**
+   * A member of the space takes its document, and anyone takes a file that
+   * already lies in the draft's folder: a second sending would otherwise leave
+   * out the files the first one brought. Mutation: decide the file of the
+   * draft's folder and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsTakesWhatStaysInItsSpace() throws Exception {
+    mockRequesterSessions();
+    keptNode("report", REQUEST_SPACE_ID);
+    systemNode("brought", DRIVE_HOME + "/workdraft/" + DRAFT_ID);
+    file("brought", new LinkedFile("brought", null, true, true, true, true, space(REQUEST_SPACE_ID)));
+    keepInside(REQUEST_SPACE_ID);
+    draftLinks("brought");
+    assertEquals(List.of("brought"), fileIds(select(List.of())));
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+    draftLinks("report", "brought");
+    when(spaceSecurityService.getCommittedMembers(REQUEST_SPACE_ID, List.of("requester"))).thenReturn(Set.of("requester"));
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of("report", "brought"), fileIds(selected));
+    assertFalse(selected.isDocumentKeptInside());
+    verify(keptInsideRule, never()).report(any(), any(), any());
+  }
+
+  /**
+   * A draft's copy is decided as the document it was copied from: one that its
+   * space keeps inside refuses the request of another space, although the copy
+   * lies in the request's own. Mutation: decide the copy by its place and this
+   * test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsRefusesACopyOfADocumentKeptInAnotherSpace() throws Exception {
+    mockRequesterSessions();
+    draftCopy("copy", OTHER_SPACE_ID);
+    draftLinks("copy");
+    keepInside(OTHER_SPACE_ID);
+
+    assertThrows(SpaceSecurityRefusedException.class, () -> select(List.of()));
+
+    verify(keptInsideRule).report(any(), eq("copy"), eq("requester"));
+  }
+
+  /**
+   * A copy of a document that the request's own space keeps inside is left out
+   * for a requester who is no member of it, who is told so unless they detached
+   * it, and taken for a member. Mutation: take it, count it, tell of one that is
+   * no longer linked, or leave it out for a member, and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsLeavesOutACopyOfADocumentOfItsOwnSpace() throws Exception {
+    mockRequesterSessions();
+    draftCopy("copy", REQUEST_SPACE_ID);
+    draftCopy("upload", 0);
+    draftLinks("copy", "upload");
+    keepInside(REQUEST_SPACE_ID);
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of("upload"), fileIds(selected));
+    assertTrue(selected.isDocumentKeptInside());
+    assertEquals(0, selected.getUnavailableCount());
+    verify(keptInsideRule).report(any(), eq("copy"), eq("requester"));
+
+    draftLinks("upload");
+    assertFalse("one its requester detached isn't told", select(List.of()).isDocumentKeptInside());
+    draftLinks("copy", "upload");
+
+    when(spaceSecurityService.getCommittedMembers(REQUEST_SPACE_ID, List.of("requester"))).thenReturn(Set.of("requester"));
+    selected = select(List.of());
+    assertEquals(List.of("copy", "upload"), fileIds(selected));
+    assertFalse(selected.isDocumentKeptInside());
+  }
+
+  /**
+   * A copy is taken when its document's space doesn't keep its documents inside,
+   * or no longer exists. Mutation: refuse a space that isn't found, or skip the
+   * setting, and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsTakesACopyThatNoSpaceKeeps() throws Exception {
+    mockRequesterSessions();
+    draftCopy("free", OTHER_SPACE_ID);
+    draftCopy("orphan", 99);
+    when(spaceService.getSpaceById("99")).thenReturn(null);
+    draftLinks("free", "orphan");
+    keepInside(REQUEST_SPACE_ID);
+    SpaceSecuritySettings open = mock(SpaceSecuritySettings.class);
+    when(spaceSecurityService.getSettings(OTHER_SPACE_ID)).thenReturn(open);
+
+    assertEquals(List.of("free", "orphan"), fileIds(select(List.of())));
+  }
+
+  /**
+   * A copy that its requester moved out of the draft's folder is still decided as
+   * its document: one of another space refuses the request, one of the request's
+   * own is left out, and one of no space that keeps it is decided by where it
+   * lies now. Mutation: read the record in the draft's folder only and this test
+   * fails.
+   */
+  @Test
+  public void selectRequestAttachmentsDecidesACopyMovedOutOfTheDraft() throws Exception {
+    mockRequesterSessions();
+    keepInside(REQUEST_SPACE_ID, OTHER_SPACE_ID);
+    draftCopy("copy", REQUEST_SPACE_ID);
+    moveOut("copy", null);
+    draftLinks("copy");
+    RequestFiles selected = select(List.of("copy"));
+    assertEquals(List.of(), fileIds(selected));
+    assertTrue(selected.isDocumentKeptInside());
+
+    draftCopy("copy", OTHER_SPACE_ID);
+    moveOut("copy", null);
+    assertThrows(SpaceSecurityRefusedException.class, () -> select(List.of("copy")));
+
+    draftCopy("copy", 0);
+    moveOut("copy", null);
+    assertEquals(List.of("copy"), fileIds(select(List.of("copy"))));
+    moveOut("copy", space(REQUEST_SPACE_ID));
+    assertTrue(select(List.of("copy")).isDocumentKeptInside());
+  }
+
+  /**
+   * A shortcut to a draft's copy is decided as the copy's document, wherever the
+   * copy lies: one of another space refuses the request, one of the request's own
+   * is left out. Mutation: read the shortcut's own record only and this test
+   * fails.
+   */
+  @Test
+  public void selectRequestAttachmentsDecidesAShortcutToACopy() throws Exception {
+    mockRequesterSessions();
+    keepInside(OTHER_SPACE_ID);
+    draftCopy("copy", OTHER_SPACE_ID);
+    systemNode("shortcut", "/Users/requester/Private");
+    file("shortcut", new LinkedFile("copy", "copy", true, true, true, true, space(REQUEST_SPACE_ID)));
+    draftLinks("shortcut");
+    assertThrows(SpaceSecurityRefusedException.class, () -> select(List.of()));
+
+    keepInside(REQUEST_SPACE_ID);
+    draftCopy("copy", REQUEST_SPACE_ID);
+    file("shortcut", new LinkedFile("copy", "copy", true, true, true, true, null));
+    RequestFiles selected = select(List.of());
+    assertEquals(List.of(), fileIds(selected));
+    assertTrue(selected.isDocumentKeptInside());
+  }
+
+  /**
+   * A process's shortcut in the draft's folder whose target is gone still exists:
+   * it is counted, and its requester isn't told of a document kept inside.
+   * Mutation: take an unavailable file for a deleted one and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsCountsAShortcutWhoseTargetIsGone() throws Exception {
+    mockRequesterSessions();
+    keepInside(REQUEST_SPACE_ID);
+    draftCopy("shortcut", REQUEST_SPACE_ID);
+    file("shortcut", new LinkedFile(null, "target", true, false, false, true, null));
+    draftLinks("shortcut");
+
+    RequestFiles selected = select(List.of());
+
+    assertFalse(selected.isDocumentKeptInside());
+    assertEquals(1, selected.getUnavailableCount());
+  }
+
+  /**
+   * A copy that a former sending deleted, its document being kept inside the
+   * request's space, gives that space's text again and isn't counted, whether or
+   * not the draft still links it. Another one that is gone is counted, and so is
+   * the first for a member. Mutation: look at the linked ones only, count it, or
+   * tell a member, and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsTellsAgainOfACopyLeftOutBefore() throws Exception {
+    mockRequesterSessions();
+    for (String id : List.of("deleted", "gone")) {
+      file(id, new LinkedFile(null, null, true, false, false, false, null));
+      when(systemSession.getNodeByIdentifier(id)).thenThrow(new ItemNotFoundException(id));
+    }
+    when(origins.getOrigins(DRAFT_ID)).thenReturn(Map.of("deleted", REQUEST_SPACE_ID, "gone", OTHER_SPACE_ID));
+    keepInside(REQUEST_SPACE_ID, OTHER_SPACE_ID);
+    draftLinks();
+    assertTrue(select(List.of()).isDocumentKeptInside());
+    draftLinks("deleted", "gone");
+
+    RequestFiles selected = select(List.of());
+
+    assertTrue(selected.isDocumentKeptInside());
+    assertEquals(1, selected.getUnavailableCount());
+
+    when(spaceSecurityService.getCommittedMembers(REQUEST_SPACE_ID, List.of("requester"))).thenReturn(Set.of("requester"));
+    selected = select(List.of());
+    assertFalse(selected.isDocumentKeptInside());
+    assertEquals(2, selected.getUnavailableCount());
+  }
+
+  /**
+   * A folder refuses the request before anything is written, even in the draft's
+   * folder: its copy would take what lies below it, whatever the user may read.
+   * One the user can't read is left out as a file is. Mutation: drop the check
+   * and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsRefusesAFolder() throws Exception {
+    mockRequesterSessions();
+    systemNode("folder", "/Groups/spaces/sales/Documents");
+    file("folder", new LinkedFile("folder", null, false, true, true, false, null));
+    systemNode("ownFolder", DRAFT_FOLDER);
+    file("ownFolder", new LinkedFile("folder", null, false, true, true, true, null));
+    systemNode("closedFolder", "/Groups/spaces/secret/Documents");
+    file("closedFolder", new LinkedFile(null, null, false, true, false, false, null));
+
+    for (String folder : List.of("folder", "ownFolder")) {
+      draftLinks(folder);
+      IllegalArgumentException refusal = assertThrows(folder, IllegalArgumentException.class, () -> select(List.of()));
+      assertEquals("attachment_is_not_a_document", refusal.getMessage());
+    }
+    draftLinks("closedFolder");
+    assertEquals(1, select(List.of()).getUnavailableCount());
+  }
+
+  /**
+   * A repository that can't be read refuses the request, nothing written: a file
+   * whose state isn't known is neither sent nor told to be gone. Mutation: skip
+   * the file and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsRefusesWhenAFileCantBeRead() throws Exception {
+    mockRequesterSessions();
+    readableNode("kept", "/Users/r___/requester/Private/Documents", true);
+    when(requestFileReader.read("unread", "requester")).thenThrow(new RepositoryException("down"));
+    draftLinks("kept", "unread");
+
+    assertThrows(IllegalStateException.class, () -> select(List.of()));
+  }
+
+  /**
+   * A shortcut sent with the file it leads to is neither taken nor counted,
+   * whichever was attached first, and whether or not the shortcut can be read.
+   * Of two shortcuts to one file the first attached is taken. The file keeps
+   * the shortcuts it stands for. Mutation: count them, look at the order, or
+   * take both, and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsTakesAFileOnceWithItsShortcuts() throws Exception {
+    mockRequesterSessions();
+    readableNode("original", "/Groups/spaces/sales/Documents", false);
+    for (String shortcut : List.of("before", "after")) {
+      systemNode(shortcut, "/Users/r___/requester/Private/Documents");
+      file(shortcut, new LinkedFile("original", "original", true, true, true, true, null));
+    }
+    draftLinks("before", "original", "after");
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of("original"), fileIds(selected));
+    assertEquals(List.of("before", "after"), selected.getFiles().get(0).getShortcuts().stream().map(RequestFile::getId).toList());
+    assertEquals(0, selected.getUnavailableCount());
+
+    draftLinks("before", "after");
+    selected = select(List.of());
+
+    assertEquals(List.of("before"), fileIds(selected));
+    assertEquals(List.of("after"), selected.getFiles().get(0).getShortcuts().stream().map(RequestFile::getId).toList());
+    assertEquals(0, selected.getUnavailableCount());
+  }
+
+  /**
+   * A shortcut the draft holds in its own folder is taken beside its original.
+   * Mutation: leave it out for its original and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsTakesAShortcutOfTheDraftFolderBesideItsOriginal() throws Exception {
+    mockRequesterSessions();
+    readableNode("original", "/Groups/spaces/sales/Documents", false);
+    systemNode("shortcut", DRAFT_FOLDER);
+    file("shortcut", new LinkedFile(null, "original", true, true, false, false, null));
+    draftLinks("original", "shortcut");
+
+    assertEquals(List.of("original", "shortcut"), fileIds(select(List.of())));
+  }
+
+  /**
+   * A shortcut whose original is attached too, but can't be sent, is counted as
+   * its original is: neither is in the request. Mutation: leave it out without a
+   * word and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsCountsAShortcutWhoseOriginalIsNotSent() throws Exception {
+    mockRequesterSessions();
+    unreadableNode("original", "/Groups/spaces/secret/Documents");
+    systemNode("shortcut", "/Users/r___/requester/Private/Documents");
+    file("shortcut", new LinkedFile(null, "original", true, true, false, true, null));
+    draftLinks("original", "shortcut");
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of(), fileIds(selected));
+    assertEquals(2, selected.getUnavailableCount());
   }
 
   /**
@@ -642,25 +1079,15 @@ public class ProcessesAttachmentServiceImplTest {
   public void selectRequestAttachmentsRefusesAUserWhoIsntTheCurrentOne() throws Exception {
     mockRequesterSessions();
     readableNode("picked", "/Users/r___/requester/Private/Documents", true);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("picked"));
+    draftLinks("picked");
 
     ConversationState otherUserState = mock(ConversationState.class);
     when(otherUserState.getIdentity()).thenReturn(new Identity("test"));
     CONVERSATION_STATE.when(ConversationState::getCurrent).thenReturn(otherUserState);
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
+    assertThrows(IllegalAccessException.class, () -> select(List.of()));
     CONVERSATION_STATE.when(ConversationState::getCurrent).thenReturn(null);
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
-    verify(requesterSession, never()).getNodeByIdentifier(any());
+    assertThrows(IllegalAccessException.class, () -> select(List.of()));
+    verify(requestFileReader, never()).read(any(), any());
   }
 
   /**
@@ -672,189 +1099,110 @@ public class ProcessesAttachmentServiceImplTest {
   public void selectRequestAttachmentsRefusesAnInactiveUser() throws Exception {
     mockRequesterSessions();
     readableNode("picked", "/Users/r___/requester/Private/Documents", true);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("picked"));
+    draftLinks("picked");
 
     when(userACL.getUserIdentity("requester")).thenReturn(null);
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
+    assertThrows(IllegalAccessException.class, () -> select(List.of()));
     when(identityManager.getIdentity(String.valueOf(REQUESTER_ID))).thenReturn(null);
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
-    verify(requesterSession, never()).getNodeByIdentifier(any());
+    assertThrows(IllegalAccessException.class, () -> select(List.of()));
+    verify(requestFileReader, never()).read(any(), any());
   }
 
   /**
-   * A client that names no uploaded file has every file outside the draft's
-   * folder copied. Mutation: read a missing list as every file and this test
-   * fails.
+   * A readable attachment may be moved only when it is named among the uploaded
+   * ones; a client that names none has every one copied. Mutation: ignore the
+   * uploaded ids, or read a missing list as every file, and this test fails.
    */
   @Test
-  public void selectRequestAttachmentsCopiesWhenNoUploadIsNamed() throws Exception {
-    mockRequesterSessions();
-    readableNode("unnamed", "/Users/r___/requester/Private/Documents", true);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("unnamed"));
-
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    null);
-
-    assertTrue(selected.get(0).isEXoDrive());
-  }
-
-  /**
-   * A readable attachment is moved only when it is named among the uploaded
-   * ones and the user may remove it; otherwise it is copied and stays where it
-   * is. Mutation: ignore the remove permission, or the uploaded ids, and this
-   * test fails.
-   */
-  @Test
-  public void selectRequestAttachmentsCopiesWhatTheUserMayNotMove() throws Exception {
+  public void selectRequestAttachmentsMovesOnlyWhatIsNamedAsUploaded() throws Exception {
     mockRequesterSessions();
     readableNode("uploaded", "/Users/r___/requester/Private/Documents", true);
     readableNode("picked", "/Users/r___/requester/Private/Documents", true);
-    readableNode("readOnly", "/Groups/spaces/sales/Documents", false);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID,
-                                                  DRAFT_ID,
-                                                  "workdraft")).thenReturn(attachments("uploaded", "picked", "readOnly"));
+    draftLinks("uploaded", "picked");
 
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    List.of("uploaded", "readOnly"));
+    List<RequestFile> selected = select(List.of("uploaded")).getFiles();
 
-    assertEquals(Arrays.asList("uploaded", "picked", "readOnly"), ids(selected));
-    assertFalse("an upload the user may remove is moved", selected.get(0).isEXoDrive());
-    assertTrue("a document picked from a drive is copied", selected.get(1).isEXoDrive());
-    assertTrue("a document the user may not remove is copied", selected.get(2).isEXoDrive());
+    assertTrue("an upload is moved", selected.get(0).isMovable());
+    assertFalse("a document picked from a drive is copied", selected.get(1).isMovable());
+    assertFalse(select(null).getFiles().get(0).isMovable());
   }
 
   /**
    * An attachment the processes placed in the draft's own folder, the copy of
-   * a process form, is kept and moved even when the user can't read it; one
-   * in another draft's folder is not trusted. Mutation: drop the folder
-   * exemption, or compare the folder loosely, and this test fails.
+   * a process form, is kept even when the user can't read it; one in another
+   * draft's folder is not trusted. Mutation: drop the folder exemption, or
+   * compare the folder loosely, and this test fails.
    */
   @Test
   public void selectRequestAttachmentsKeepsWhatTheProcessesPlacedInTheDraftFolder() throws Exception {
     mockRequesterSessions();
     unreadableNode("form", DRAFT_FOLDER);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("form"));
-
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    Collections.emptyList());
-
-    assertEquals(Collections.singletonList("form"), ids(selected));
-    assertFalse(selected.get(0).isEXoDrive());
-
     unreadableNode("otherForm", DRIVE_HOME + "/workdraft/51");
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("otherForm"));
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
+    draftLinks("form", "otherForm");
+
+    RequestFiles selected = select(List.of());
+
+    assertEquals(List.of("form"), fileIds(selected));
+    assertEquals(1, selected.getUnavailableCount());
   }
 
   /**
-   * A draft attachment the draft's process holds, such as a shortcut whose
-   * draft copy failed, is kept without the requester's read check and marked
-   * to be copied; one the process doesn't hold still refuses the request when
-   * the requester can't read it. Mutation: drop the exemption, apply it to
-   * every draft attachment, mark it to be moved, or read another process's
-   * attachment list, and this test fails.
+   * The draft of a process with no space has its folder in the requester's
+   * Public folder, where the files the processes placed are kept. Mutation:
+   * look in the spaces' drives only and this test fails.
+   */
+  @Test
+  public void selectRequestAttachmentsKeepsWhatIsInTheDraftFolderOfAPublicFolder() throws Exception {
+    mockRequesterSessions();
+    PROCESSES_UTILS.when(() -> ProcessesUtils.getProjectParentSpace(PROJECT_ID)).thenReturn(null);
+    DriveData personalDrive = new DriveData();
+    personalDrive.setHomePath("/Users/r___/requester/Private");
+    when(manageDriveService.getUserDrive("requester")).thenReturn(personalDrive);
+    unreadableNode("form", "/Users/r___/requester/Public/workdraft/" + DRAFT_ID);
+    draftLinks("form");
+
+    assertEquals(List.of("form"), fileIds(select(List.of())));
+  }
+
+  /**
+   * A draft attachment the draft's process holds is taken without the
+   * requester's read, and copied whatever the client says and the requester may
+   * do: it never leaves its place. Mutation: ask for the read, trust the
+   * uploaded ids, or read another process's links, and this test fails.
    */
   @Test
   public void selectRequestAttachmentsCopiesWhatTheProcessHoldsWithoutTheRequesterCheck() throws Exception {
     mockRequesterSessions();
-    unreadableNode("shortcut", "/Users/e___/editor/Private/Documents/Shared");
-    unreadableNode("foreign", "/Groups/spaces/secret/Documents");
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("shortcut"));
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shortcut"));
-
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    Collections.emptyList());
-
-    assertEquals(Collections.singletonList("shortcut"), ids(selected));
-    assertTrue(selected.get(0).isEXoDrive());
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shortcut",
-                                                                                                              "foreign"));
-    assertThrows(IllegalAccessException.class,
-                 () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                          DRAFT_ID,
-                                                                          WORKFLOW_ID,
-                                                                          PROJECT_ID,
-                                                                          Collections.emptyList()));
-  }
-
-  /**
-   * A draft attachment the draft's process holds is copied even when the
-   * requester may read and remove it, or when it sits in the draft's folder,
-   * so it never leaves where it is. Mutation: read-check it first and exempt
-   * only an unreadable one, look for the draft's folder first, or mark it to
-   * be moved, and this test fails.
-   */
-  @Test
-  public void selectRequestAttachmentsCopiesWhatTheProcessHoldsEvenWhenTheRequesterMayMoveIt() throws Exception {
-    mockRequesterSessions();
+    unreadableNode("form", "/Users/e___/editor/Private/Documents/Shared");
     readableNode("shared", "/Users/r___/requester/Private/Documents", true);
-    unreadableNode("inDraftFolder", DRAFT_FOLDER);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("shared",
-                                                                                                                 "inDraftFolder"));
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shared",
-                                                                                                              "inDraftFolder"));
+    links(WORKFLOW_ID, "workflow", "form", "shared");
+    draftLinks("form", "shared");
 
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    Collections.emptyList());
+    RequestFiles selected = select(List.of("form", "shared"));
 
-    assertEquals(Arrays.asList("shared", "inDraftFolder"), ids(selected));
-    assertTrue("a process attachment the requester may remove is copied", selected.get(0).isEXoDrive());
-    assertTrue("a process attachment in the draft's folder is copied", selected.get(1).isEXoDrive());
+    assertEquals(List.of("form", "shared"), fileIds(selected));
+    for (RequestFile file : selected.getFiles()) {
+      assertTrue(file.isProcessDocument());
+      assertFalse(file.isMovable());
+    }
+    assertNull("the name of a file the requester may not read isn't told", selected.getFiles().get(0).getTitle());
   }
 
   /**
-   * A request from a draft that holds a shortcut of its process is created and
-   * linked to that shortcut, which is neither moved nor copied: a shortcut
-   * isn't referenceable, so the platform's session can't resolve it by UUID.
-   * The selection goes through the move to the request as the request storage
-   * passes it. Mutation: drop the exemption and this test fails on the
-   * requester's read check.
+   * A shortcut picked from a drive is linked where it is, neither moved nor
+   * copied: a shortcut isn't referenceable, so the platform's session can't
+   * resolve it by UUID. Mutation: let the failed lookup drop it and this test
+   * fails.
    */
   @Test
-  public void requestFromADraftLinksAShortcutOfItsProcessInPlace() throws Exception {
+  public void moveLinksAShortcutInPlace() throws Exception {
     mockRequesterSessions();
     Workspace workspace = mockEntityFolder("task", TASK_ID);
-    unreadableNode("shortcut", "/Users/e___/editor/Private/Documents/Shared");
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(new UnsupportedRepositoryOperationException("not referenceable"));
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, WORKFLOW_ID, "workflow")).thenReturn(attachments("shortcut"));
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shortcut"));
+    Attachment shortcut = attachment("shortcut");
+    shortcut.setEXoDrive(true);
 
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    Collections.emptyList());
-    processesAttachmentService.moveAttachmentsToEntity(selected,
+    processesAttachmentService.moveAttachmentsToEntity(new ArrayList<>(List.of(shortcut)),
                                                        REQUESTER_ID,
                                                        DRAFT_ID,
                                                        "workdraft",
@@ -1000,16 +1348,10 @@ public class ProcessesAttachmentServiceImplTest {
     mockRequesterSessions();
     when(spaceService.getSpaceByGroupId("/spaces/old")).thenReturn(new Space());
     unreadableNode("oldForm", "/Groups/spaces/old/Documents/workdraft/" + DRAFT_ID);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("oldForm"));
+    draftLinks("oldForm");
 
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    Collections.emptyList());
+    assertEquals(List.of("oldForm"), fileIds(select(List.of())));
 
-    assertEquals(Collections.singletonList("oldForm"), ids(selected));
-    assertFalse(selected.get(0).isEXoDrive());
     List<String> otherFolders = Arrays.asList("/Groups/spaces/old/Documents/workdraft/51",
                                               "/Groups/spaces/old/Documents/task/" + DRAFT_ID,
                                               "/Groups/spaces/hr/Documents/sub/Documents/workdraft/" + DRAFT_ID,
@@ -1017,14 +1359,8 @@ public class ProcessesAttachmentServiceImplTest {
     for (int i = 0; i < otherFolders.size(); i++) {
       String id = "other" + i;
       unreadableNode(id, otherFolders.get(i));
-      when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments(id));
-      assertThrows(otherFolders.get(i),
-                   IllegalAccessException.class,
-                   () -> processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                            DRAFT_ID,
-                                                                            WORKFLOW_ID,
-                                                                            PROJECT_ID,
-                                                                            Collections.emptyList()));
+      draftLinks(id);
+      assertEquals(otherFolders.get(i), List.of(), fileIds(select(List.of())));
     }
     unreadableNode("oldProcessForm", "/Groups/spaces/old/Documents/workflow/" + WORKFLOW_ID);
     assertThrows(IllegalAccessException.class,
@@ -1036,8 +1372,8 @@ public class ProcessesAttachmentServiceImplTest {
 
   /**
    * A shortcut isn't referenceable, so only a lookup by identifier finds it:
-   * a readable shortcut is selected on a request and on a process update.
-   * Mutation: look either session's node up by UUID and this test fails.
+   * a readable shortcut is selected on a process update. Mutation: look either
+   * session's node up by UUID and this test fails.
    */
   @Test
   public void selectAttachmentsTakesAReadableShortcut() throws Exception {
@@ -1046,19 +1382,12 @@ public class ProcessesAttachmentServiceImplTest {
     UnsupportedRepositoryOperationException notReferenceable = new UnsupportedRepositoryOperationException("not referenceable");
     when(systemSession.getNodeByUUID("shortcut")).thenThrow(notReferenceable);
     when(requesterSession.getNodeByUUID("shortcut")).thenThrow(notReferenceable);
-    when(attachmentService.getAttachmentsByEntity(REQUESTER_ID, DRAFT_ID, "workdraft")).thenReturn(attachments("shortcut"));
 
-    List<Attachment> selected = processesAttachmentService.selectRequestAttachments(REQUESTER_ID,
-                                                                                    DRAFT_ID,
-                                                                                    WORKFLOW_ID,
-                                                                                    PROJECT_ID,
-                                                                                    Collections.emptyList());
     Attachment[] updated = processesAttachmentService.selectProcessAttachments(REQUESTER_ID,
                                                                                WORKFLOW_ID,
                                                                                PROJECT_ID,
                                                                                new Attachment[] { attachment("shortcut") });
 
-    assertEquals(Collections.singletonList("shortcut"), ids(selected));
     assertEquals(Collections.singletonList("shortcut"), ids(Arrays.asList(updated)));
   }
 
@@ -1241,11 +1570,75 @@ public class ProcessesAttachmentServiceImplTest {
       doThrow(new AccessControlException("no remove")).when(node).checkPermission(PermissionType.REMOVE);
     }
     when(requesterSession.getNodeByIdentifier(id)).thenReturn(node);
+    file(id, new LinkedFile("title of " + id, null, true, true, true, removable, null));
   }
 
   private void unreadableNode(String id, String parentPath) throws Exception {
     systemNode(id, parentPath);
     when(requesterSession.getNodeByIdentifier(id)).thenThrow(new AccessDeniedException("no read"));
+    file(id, new LinkedFile(null, null, true, true, false, false, null));
+  }
+
+  private void file(String id, LinkedFile file) throws Exception {
+    when(requestFileReader.read(id, "requester")).thenReturn(file);
+  }
+
+  /** Adds a file to the draft's folder, in the request's space, copied from a space, 0 for none */
+  private void draftCopy(String id, long originSpaceId) throws Exception {
+    systemNode(id, DRIVE_HOME + "/workdraft/" + DRAFT_ID);
+    file(id, new LinkedFile(id, null, true, true, true, true, space(REQUEST_SPACE_ID)));
+    when(requestFileReader.exists(id)).thenReturn(true);
+    recordedOrigins.put(id, originSpaceId);
+    when(origins.getOrigins(DRAFT_ID)).thenReturn(recordedOrigins);
+    if (originSpaceId > 0) {
+      when(spaceService.getSpaceById(String.valueOf(originSpaceId))).thenReturn(space(originSpaceId));
+    }
+  }
+
+  private void moveOut(String id, Space space) throws Exception {
+    systemNode(id, "/Users/requester/Private");
+    file(id, new LinkedFile(id, null, true, true, true, true, space));
+  }
+
+  /** A document the requester reads, in a space's drive */
+  private void keptNode(String id, long spaceId) throws Exception {
+    readableNode(id, "/Groups/spaces/space" + spaceId + "/Documents", false);
+    file(id, new LinkedFile("title of " + id, null, true, true, true, false, space(spaceId)));
+  }
+
+  /** Has these spaces, and no other, keep their documents inside; the requester is a member of none */
+  private void keepInside(long... spaceIds) throws Exception {
+    spaceService.getSpaceByGroupId(SPACE_GROUP).setId(String.valueOf(REQUEST_SPACE_ID));
+    for (long spaceId : spaceIds) {
+      SpaceSecuritySettings settings = mock(SpaceSecuritySettings.class);
+      when(spaceSecurityService.getSettings(spaceId)).thenReturn(settings);
+      when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    }
+  }
+
+  private static Space space(long id) {
+    Space space = new Space();
+    space.setId(String.valueOf(id));
+    return space;
+  }
+
+  private void draftLinks(String... ids) {
+    links(DRAFT_ID, "workdraft", ids);
+  }
+
+  /** Links files to an entity, listed as ecms lists them, the last attached first */
+  private void links(long entityId, String entityType, String... ids) {
+    List<AttachmentLink> links = new ArrayList<>(Arrays.stream(ids).map(id -> new AttachmentLink(1L, id, entityId, entityType)).toList());
+    Collections.reverse(links);
+    when(attachmentService.getEntityAttachmentLinks(entityId, entityType)).thenReturn(links);
+  }
+
+  private RequestFiles select(List<String> uploadedIds) throws Exception {
+    return processesAttachmentService.selectRequestAttachments(REQUESTER_ID, DRAFT_ID, WORKFLOW_ID, PROJECT_ID, uploadedIds);
+  }
+
+  private List<String> fileIds(RequestFiles files) {
+    return files.getFiles().stream().map(RequestFile::getId).toList();
   }
 
   private void systemNode(String id, String parentPath) throws Exception {

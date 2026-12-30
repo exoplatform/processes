@@ -7,9 +7,16 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.portal.config.UserACL;
+import org.exoplatform.processes.constant.KeptInsideDecision;
 import org.exoplatform.processes.Utils.ProcessesUtils;
+import org.exoplatform.processes.model.RequestFile;
+import org.exoplatform.processes.model.RequestFiles;
 import org.exoplatform.processes.model.WorkFlow;
+import org.exoplatform.processes.storage.DraftCopyOriginStorage;
+import org.exoplatform.processes.storage.LinkedFile;
+import org.exoplatform.processes.storage.RequestFileReader;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.EntityBuilder;
 import org.exoplatform.services.attachments.utils.Utils;
@@ -53,6 +60,8 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
+
 public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentService {
   private static final Log             LOG                  = ExoLogger.getLogger(ProcessesAttachmentServiceImpl.class);
 
@@ -83,6 +92,14 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   private final ProjectAccess          projectAccess;
 
   private final DriveRoots             driveRoots;
+
+  private final RequestFileReader      requestFileReader;
+
+  private final KeptInsideRule         keptInsideRule;
+
+  private final DraftCopyOriginStorage draftCopyOriginStorage;
+
+  private static final String          NOT_A_DOCUMENT       = "attachment_is_not_a_document";
 
   private static final String          PRIVATE_FOLDER       = "/Private";
 
@@ -119,7 +136,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                                         SpaceService spaceService,
                                         DocumentService documentService,
                                         LinkManager linkManager,
-                                        Authenticator authenticator) {
+                                        Authenticator authenticator,
+                                        RequestFileReader requestFileReader,
+                                        KeptInsideRule keptInsideRule,
+                                        DraftCopyOriginStorage draftCopyOriginStorage) {
     this.attachmentService = attachmentService;
     this.repositoryService = repositoryService;
     this.sessionProviderService = sessionProviderService;
@@ -132,6 +152,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     this.spaceService = spaceService;
     this.documentService = documentService;
     this.linkManager = linkManager;
+    this.requestFileReader = requestFileReader;
+    this.keptInsideRule = keptInsideRule;
+    this.draftCopyOriginStorage = draftCopyOriginStorage;
     this.projectAccess = new ProjectAccess(authenticator, false);
     this.driveRoots = new DriveRoots(manageDriveService, spaceService);
   }
@@ -184,10 +207,10 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    * resolves, gives that folder the processes' explicit permissions and hides
    * each moved or copied node. A copy takes the folder's access in place of
    * its source's. The copies replace their originals in
-   * {@code attachments}. Nothing is checked as the user here: a move or a link
-   * takes what {@code selectProcessAttachments} or
-   * {@code selectRequestAttachments} selected, or the document
-   * {@code createNewFormDocument} has just created, while a draft's first save
+   * {@code attachments}. Nothing is checked as the user here: a link takes
+   * what {@code selectProcessAttachments} selected, or the document
+   * {@code createNewFormDocument} has just created, the caller of a move has
+   * checked the user's right on each attachment, and a draft's first save
    * copies every attachment its process holds.
    *
    * @param attachments the attachments to move or copy
@@ -229,6 +252,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     }
     final Session session = jcrSession;
     final ProjectDto project = projectDto;
+    boolean toDraft = WORK_DRAFT_ENTITY_TYPE.equals(destEntityType);
     // The source entity folder a moved attachment left, removed once every attachment is processed
     AtomicReference<Node> sourceEntityFolder = new AtomicReference<>();
     AtomicBoolean done = new AtomicBoolean(true);
@@ -284,6 +308,8 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
             sourceEntityFolder.set(sourceEntityIdNode);
           }
         } else {
+          // Read before the copy: one whose origin can't be read isn't made
+          Space originSpace = toDraft ? requestFileReader.getSpace(attachmentNode) : null;
           session.save();
           Workspace workspace = session.getWorkspace();
           workspace.copy(attachmentNode.getPath(), destPath);
@@ -295,7 +321,13 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
             done.set(false);
             return;
           }
-          Attachment copyAttachment = attachmentService.getAttachmentById(copyNode.getUUID());
+          String copyId = copyNode.getUUID();
+          if (toDraft && !recordOrigin(destEntityId, copyId, originSpace)) {
+            deleteCopy(workspace.getName(), destPath);
+            done.set(false);
+            return;
+          }
+          Attachment copyAttachment = attachmentService.getAttachmentById(copyId);
           updatedAttachments.put(index, copyAttachment);
         }
       } catch (Exception e) {
@@ -379,21 +411,69 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   @Override
-  public List<Attachment> selectRequestAttachments(long userId,
-                                                   long draftId,
-                                                   long workflowId,
-                                                   long projectId,
-                                                   List<String> uploadedAttachmentIds) throws IllegalAccessException {
-    List<Attachment> draftAttachments = attachmentService.getAttachmentsByEntity(userId, draftId, WORK_DRAFT_ENTITY_TYPE);
-    Set<String> uploadedIds = uploadedAttachmentIds == null ? Collections.emptySet() : new HashSet<>(uploadedAttachmentIds);
-    Set<String> processIds = draftAttachments.isEmpty() ? Collections.emptySet() : getLinkedIds(userId, workflowId);
-    return selectAttachments(userId,
-                             draftAttachments,
-                             uploadedIds::contains,
-                             processIds,
-                             WORK_DRAFT_ENTITY_TYPE,
-                             draftId,
-                             projectId);
+  public RequestFiles selectRequestAttachments(long userId,
+                                               long draftId,
+                                               long workflowId,
+                                               long projectId,
+                                               List<String> uploadedAttachmentIds) throws IllegalAccessException {
+    List<String> linkedIds = getLinkIds(draftId, WORK_DRAFT_ENTITY_TYPE);
+    Map<String, RequestFile> files = new LinkedHashMap<>();
+    RequestFiles requestFiles = new RequestFiles(new ArrayList<>(), new LinkedHashSet<>(linkedIds));
+    Map<String, Long> origins = draftCopyOriginStorage.getOrigins(draftId);
+    if (linkedIds.isEmpty() && origins.isEmpty()) {
+      return requestFiles;
+    }
+    String userName = getCurrentUser(userId).getUserId();
+    Set<String> processIds = new HashSet<>(getLinkIds(workflowId, WORKFLOW_ENTITY_TYPE));
+    String draftFolderPath = getEntityFolderPath(projectId, WORK_DRAFT_ENTITY_TYPE, draftId);
+    // The files the shortcuts that lie outside the draft's folder lead to
+    Map<String, String> targetIds = new HashMap<>();
+    // The documents their space keeps inside, by link
+    Map<String, LinkedFile> keptInside = new LinkedHashMap<>();
+    Set<String> deletedCopyIds;
+    Map<Long, KeptInsideDecision> decisions = new HashMap<>();
+    Space requestSpace = ProcessesUtils.getProjectParentSpace(projectId);
+    try {
+      Session systemSession = Utils.getSystemSession(sessionProviderService, repositoryService);
+      for (String fileId : linkedIds) {
+        boolean ofProcess = processIds.contains(fileId);
+        boolean movable = !ofProcess && uploadedAttachmentIds != null && uploadedAttachmentIds.contains(fileId);
+        LinkedFile file = requestFileReader.read(fileId, userName);
+        boolean inDraftFolder = isInEntityFolder(systemSession, fileId, draftFolderPath, WORK_DRAFT_ENTITY_TYPE, draftId);
+        if (!inDraftFolder && file.targetId() != null) {
+          targetIds.put(fileId, file.targetId());
+        }
+        if (inDraftFolder || (file.available() && (ofProcess || file.readable()))) {
+          if (!file.document()) {
+            throw new IllegalArgumentException(NOT_A_DOCUMENT);
+          }
+          List<Space> spaces = getDecidingSpaces(file,
+                                                 DraftCopyOriginStorage.getSpaceId(origins, fileId, file.targetId()),
+                                                 inDraftFolder,
+                                                 requestSpace);
+          if (isLeftInItsSpace(file, fileId, spaces, requestSpace, userName, decisions)) {
+            if (file.readable()) {
+              keptInside.put(fileId, file);
+            }
+            // One of the process's own that the user can't open is counted, as any other file they can't open
+            continue;
+          }
+          files.put(fileId, new RequestFile(fileId, file.title(), ofProcess, movable));
+        }
+      }
+      deletedCopyIds = getDeletedCopyIds(origins, requestSpace, userName, decisions);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't check the attachments of the request draft " + draftId, e);
+    }
+    // Told once no document refuses the request
+    keptInside.forEach((fileId, file) -> reportKeptInside(requestSpace, file, fileId, userName));
+    requestFiles.setDocumentKeptInside(!keptInside.isEmpty() || !deletedCopyIds.isEmpty());
+    List<String> toldIds = linkedIds.stream()
+                                    .filter(fileId -> !keptInside.containsKey(fileId) && !deletedCopyIds.contains(fileId))
+                                    .toList();
+    keepOneFilePerTarget(draftId, toldIds, targetIds, files, requestFiles);
+    requestFiles.getFiles().addAll(files.values());
+    return requestFiles;
   }
 
   @Override
@@ -414,7 +494,6 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     return selectAttachments(userId,
                              attachmentsToLink,
                              attachmentId -> !drivePickIds.contains(attachmentId),
-                             Collections.emptySet(),
                              WORKFLOW_ENTITY_TYPE,
                              workflowId,
                              projectId).toArray(new Attachment[0]);
@@ -453,24 +532,150 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
   }
 
   /**
-   * Keeps an attachment whose id is in {@code copiedIds}, marked to be copied,
-   * then one in the entity's folder in the process space's drive, or for a
-   * draft in its folder at the root of the drive of any existing space, marked
-   * to be moved, and any other one only when the user's own session reads it:
-   * one that {@code movable} accepts and the user may remove is marked to be
-   * moved, and every other one to be copied. The platform's session moves or
-   * copies them afterwards, so the user's rights are checked here, before
+   * Records the space of a copy's source, before the draft links the copy.
+   *
+   * @return false when it can't be recorded: the copy would be taken for a file
+   *         of the draft's own
+   */
+  private boolean recordOrigin(long draftId, String copyId, Space originSpace) {
+    try {
+      draftCopyOriginStorage.save(draftId, copyId, originSpace);
+      return true;
+    } catch (RuntimeException e) {
+      LOG.error("The origin of the copy {} could not be recorded: the draft {} doesn't take it", copyId, draftId, e);
+      return false;
+    }
+  }
+
+  /**
+   * Finds the spaces that decide a file: the one of the document it was copied
+   * from, when recorded, wherever the copy lies now and even through a shortcut
+   * to it, and the one it lies in or leads to. The request's own space doesn't count for a file that lies in the
+   * draft's folder, since its drive holds every draft's file; that folder may
+   * lie in the space its process has left, or hold a shortcut to another space.
+   *
+   * @param originSpaceId the id of the space recorded for the file, 0 for none
+   */
+  private List<Space> getDecidingSpaces(LinkedFile file, long originSpaceId, boolean inDraftFolder, Space requestSpace) {
+    List<Space> spaces = new ArrayList<>();
+    // A space that no longer exists keeps nothing
+    Space originSpace = originSpaceId == 0 ? null : spaceService.getSpaceById(String.valueOf(originSpaceId));
+    if (originSpace != null) {
+      spaces.add(originSpace);
+    }
+    if (file.space() != null && !(inDraftFolder && KeptInsideRule.isSame(file.space(), requestSpace))) {
+      spaces.add(file.space());
+    }
+    return spaces;
+  }
+
+  /**
+   * Finds the draft's copies that a former sending deleted since the request's
+   * space keeps their documents from this requester, who is told so again.
+   *
+   * @return the identifiers of the copies that no longer exist, empty when the
+   *         requester may take the documents of the space
+   */
+  private Set<String> getDeletedCopyIds(Map<String, Long> origins,
+                                        Space requestSpace,
+                                        String userName,
+                                        Map<Long, KeptInsideDecision> decisions) throws RepositoryException {
+    Set<String> copyIds = new HashSet<>();
+    if (requestSpace == null) {
+      return copyIds;
+    }
+    for (Map.Entry<String, Long> origin : origins.entrySet()) {
+      if (origin.getValue() == requestSpace.getSpaceId()
+          && decide(requestSpace, requestSpace, userName, decisions) == KeptInsideDecision.LEFT_OUT
+          && !requestFileReader.exists(origin.getKey())) {
+        copyIds.add(origin.getKey());
+      }
+    }
+    return copyIds;
+  }
+
+  private KeptInsideDecision decide(Space space,
+                                    Space requestSpace,
+                                    String userName,
+                                    Map<Long, KeptInsideDecision> decisions) {
+    return decisions.computeIfAbsent(space.getSpaceId(), id -> keptInsideRule.decide(space, requestSpace, userName));
+  }
+
+  /**
+   * @param spaces the spaces that decide the document
+   * @param decisions the decisions already made for this request, by space
+   * @return true when the request is sent without the document
+   * @throws SpaceSecurityRefusedException when the document refuses the request
+   */
+  private boolean isLeftInItsSpace(LinkedFile file,
+                                   String fileId,
+                                   List<Space> spaces,
+                                   Space requestSpace,
+                                   String userName,
+                                   Map<Long, KeptInsideDecision> decisions) throws SpaceSecurityRefusedException {
+    boolean leftOut = false;
+    for (Space space : spaces) {
+      KeptInsideDecision decision = decide(space, requestSpace, userName, decisions);
+      if (decision == KeptInsideDecision.REFUSED) {
+        reportKeptInside(space, file, fileId, userName);
+        throw new SpaceSecurityRefusedException(KeptInsideRule.REFUSAL_CODE);
+      }
+      leftOut |= decision == KeptInsideDecision.LEFT_OUT;
+    }
+    return leftOut;
+  }
+
+  private void reportKeptInside(Space space, LinkedFile file, String fileId, String userName) {
+    keptInsideRule.report(space, file.targetId() == null ? fileId : file.targetId(), userName);
+  }
+
+  /**
+   * Leaves a shortcut out when the file it leads to is taken, or when a former
+   * shortcut to that file is, and counts the other files left out.
+   *
+   * @param draftId the draft's id
+   * @param linkedIds the ids of the draft's files, the first attached first, but
+   *          for the documents their space keeps inside
+   * @param targetIds the ids of the files the shortcuts lead to, by shortcut
+   * @param files the files to take, by id, whose shortcuts left out are removed
+   */
+  private void keepOneFilePerTarget(long draftId,
+                                    List<String> linkedIds,
+                                    Map<String, String> targetIds,
+                                    Map<String, RequestFile> files,
+                                    RequestFiles requestFiles) {
+    Map<String, RequestFile> firstShortcuts = new HashMap<>();
+    for (String fileId : linkedIds) {
+      String targetId = targetIds.get(fileId);
+      RequestFile file = files.get(fileId);
+      RequestFile original = targetId == null ? null : files.getOrDefault(targetId, firstShortcuts.get(targetId));
+      if (original != null) {
+        if (files.remove(fileId) != null) {
+          original.getShortcuts().add(file);
+        }
+      } else if (file == null) {
+        LOG.error("The file {} of the draft {} is no longer available: it is left out of its request", fileId, draftId);
+        requestFiles.addUnavailable();
+      } else if (targetId != null) {
+        firstShortcuts.put(targetId, file);
+      }
+    }
+  }
+
+  /**
+   * Keeps an attachment in the entity's folder in the process space's drive,
+   * marked to be moved, and any other one only when the user's own session
+   * reads it: one that {@code movable} accepts and the user may remove is marked
+   * to be moved, and every other one to be copied. The platform's session moves
+   * or copies them afterwards, so the user's rights are checked here, before
    * anything is written.
    *
    * @param movable tells whether an attachment, by its id, may be moved from
    *          where it lies
-   * @param copiedIds ids kept without the user's read check, and marked to be
-   *          copied
    */
   private List<Attachment> selectAttachments(long userId,
                                              List<Attachment> attachments,
                                              Predicate<String> movable,
-                                             Set<String> copiedIds,
                                              String entityType,
                                              long entityId,
                                              long projectId) throws IllegalAccessException {
@@ -489,10 +694,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
           continue;
         }
         String attachmentId = attachment.getId();
-        if (copiedIds.contains(attachmentId)) {
-          attachment.setEXoDrive(true);
-          selected.add(attachment);
-        } else if (isInEntityFolder(systemSession, attachmentId, entityFolderPath, entityType, entityId)) {
+        if (isInEntityFolder(systemSession, attachmentId, entityFolderPath, entityType, entityId)) {
           attachment.setEXoDrive(false);
           selected.add(attachment);
         } else {
@@ -614,7 +816,26 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
                       .collect(Collectors.toSet());
   }
 
+  /**
+   * Reads the ids of the files an entity links, one that no longer exists
+   * included.
+   *
+   * @return the ids, the first attached first
+   */
+  private List<String> getLinkIds(long entityId, String entityType) {
+    List<String> linkedIds = new ArrayList<>(attachmentService.getEntityAttachmentLinks(entityId, entityType)
+                                                              .stream()
+                                                              .map(AttachmentLink::attachmentId)
+                                                              .toList());
+    Collections.reverse(linkedIds);
+    return linkedIds;
+  }
+
   private SessionProvider getUserSessionProvider(long userId) throws IllegalAccessException {
+    return Utils.getUserSessionProvider(repositoryService, getCurrentUser(userId));
+  }
+
+  private Identity getCurrentUser(long userId) throws IllegalAccessException {
     org.exoplatform.social.core.identity.model.Identity userIdentity = identityManager.getIdentity(String.valueOf(userId));
     Identity aclIdentity = userIdentity == null ? null : userACL.getUserIdentity(userIdentity.getRemoteId());
     if (aclIdentity == null) {
@@ -625,7 +846,7 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
     if (conversationState == null || !aclIdentity.getUserId().equals(conversationState.getIdentity().getUserId())) {
       throw new IllegalAccessException("User " + userId + " isn't the current user");
     }
-    return Utils.getUserSessionProvider(repositoryService, aclIdentity);
+    return aclIdentity;
   }
 
   /**
@@ -656,7 +877,9 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
       return false;
     }
     return folder.getPath().equals(entityFolderPath)
-        || (WORK_DRAFT_ENTITY_TYPE.equals(entityType) && isEntityFolderInASpaceDrive(folder, entityType, entityId));
+        || (WORK_DRAFT_ENTITY_TYPE.equals(entityType)
+            && (isEntityFolderInASpaceDrive(folder, entityType, entityId)
+                || isEntityFolderInAPublicFolder(folder, entityType, entityId)));
   }
 
   /**
@@ -668,14 +891,32 @@ public class ProcessesAttachmentServiceImpl implements ProcessesAttachmentServic
    *         drive of an existing space
    */
   private boolean isEntityFolderInASpaceDrive(Node folder, String entityType, long entityId) throws RepositoryException {
+    String rootPath = getEntityFolderRoot(folder, entityType, entityId);
+    return rootPath != null && driveRoots.isSpaceDrive(rootPath);
+  }
+
+  /**
+   * The draft of a process with no space has its folder in a user's Public
+   * folder.
+   *
+   * @return true when the folder is the entity's folder at the root of a user's
+   *         Public folder
+   */
+  private boolean isEntityFolderInAPublicFolder(Node folder, String entityType, long entityId) throws RepositoryException {
+    String rootPath = getEntityFolderRoot(folder, entityType, entityId);
+    return rootPath != null && driveRoots.isPublicFolder(rootPath);
+  }
+
+  /**
+   * @return the path of the folder that holds the entity type's folder, null
+   *         when the folder isn't named as the entity's
+   */
+  private static String getEntityFolderRoot(Node folder, String entityType, long entityId) throws RepositoryException {
     if (!String.valueOf(entityId).equals(folder.getName())) {
-      return false;
+      return null;
     }
     Node entityTypeFolder = folder.getParent();
-    if (!entityType.equals(entityTypeFolder.getName())) {
-      return false;
-    }
-    return driveRoots.isSpaceDrive(entityTypeFolder.getParent().getPath());
+    return entityType.equals(entityTypeFolder.getName()) ? entityTypeFolder.getParent().getPath() : null;
   }
 
   /**

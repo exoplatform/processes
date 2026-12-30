@@ -79,7 +79,7 @@ export function getEntityAttachments(entityType, entityId) {
     credentials: 'include',
     method: 'GET',
   }).then((resp) => {
-    if (resp || resp.ok) {
+    if (resp?.ok) {
       return resp.json();
     } else {
       throw new Error('Error getting entity\'s linked attachments');

@@ -42,6 +42,7 @@ import io.meeds.common.ContainerTransactional;
 
 import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.container.xml.InitParams;
+import org.exoplatform.processes.constant.KeptInsideDecision;
 import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.constant.ProjectSyncKind;
 import org.exoplatform.processes.dao.ProjectFolderDAO;
@@ -52,7 +53,12 @@ import org.exoplatform.processes.dao.WorkFlowDAO;
 import org.exoplatform.processes.entity.ProjectFolderEntity;
 import org.exoplatform.processes.entity.ProjectSyncEntity;
 import org.exoplatform.processes.entity.RequestEntity;
+import org.exoplatform.processes.model.RequestFile;
+import org.exoplatform.processes.model.RequestFiles;
+import org.exoplatform.processes.storage.DraftCopyOriginStorage;
+import org.exoplatform.processes.storage.LinkedFile;
 import org.exoplatform.processes.storage.ProjectDrive;
+import org.exoplatform.processes.storage.RequestFileReader;
 import org.exoplatform.processes.storage.RequestFolderStorage;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentLink;
@@ -75,6 +81,8 @@ import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.exception.EntityNotFoundException;
 import org.exoplatform.task.service.ProjectService;
 import org.exoplatform.task.service.TaskService;
+
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 /**
  * Keeps the files of each request in a folder that follows its task project. A
@@ -104,42 +112,48 @@ public class RequestFolderService {
 
   private static final int           RESTORE_PAGE_SIZE      = 200;
 
-  private final RequestFolderStorage requestFolderStorage;
+  private final RequestFolderStorage   requestFolderStorage;
 
-  private final RequestDAO           requestDAO;
+  private final RequestDAO             requestDAO;
 
-  private final WorkFlowDAO          workFlowDAO;
+  private final WorkFlowDAO            workFlowDAO;
 
-  private final ProjectSyncDAO       projectSyncDAO;
+  private final ProjectSyncDAO         projectSyncDAO;
 
-  private final ProjectLockDAO       projectLockDAO;
+  private final ProjectLockDAO         projectLockDAO;
 
-  private final ProjectFolderDAO     projectFolderDAO;
+  private final ProjectFolderDAO       projectFolderDAO;
 
-  private final AttachmentService    attachmentService;
+  private final AttachmentService      attachmentService;
 
-  private final ManageDriveService   manageDriveService;
+  private final ManageDriveService     manageDriveService;
 
-  private final RepositoryService    repositoryService;
+  private final RepositoryService      repositoryService;
 
-  private final ProjectService       projectService;
+  private final ProjectService         projectService;
 
-  private final TaskService          taskService;
+  private final TaskService            taskService;
 
-  private final SpaceService         spaceService;
+  private final SpaceService           spaceService;
 
-  private final IdentityManager      identityManager;
+  private final IdentityManager        identityManager;
 
-  private final TrashService         trashService;
+  private final TrashService           trashService;
 
-  private final ProjectAccess        projectAccess;
+  private final RequestFileReader      requestFileReader;
+
+  private final KeptInsideRule         keptInsideRule;
+
+  private final DraftCopyOriginStorage draftCopyOriginStorage;
+
+  private final ProjectAccess          projectAccess;
 
   /** The access to the files being sent, which no work writes again */
-  private final ProjectAccess        draftAccess;
+  private final ProjectAccess          draftAccess;
 
-  private final DriveRoots           driveRoots;
+  private final DriveRoots             driveRoots;
 
-  private final long                 leaseMillis;
+  private final long                   leaseMillis;
 
   private LongSupplier               clock                  = System::currentTimeMillis;
 
@@ -172,6 +186,9 @@ public class RequestFolderService {
                               IdentityManager identityManager,
                               TrashService trashService,
                               Authenticator authenticator,
+                              RequestFileReader requestFileReader,
+                              KeptInsideRule keptInsideRule,
+                              DraftCopyOriginStorage draftCopyOriginStorage,
                               InitParams params) {
     this.requestFolderStorage = requestFolderStorage;
     this.requestDAO = requestDAO;
@@ -187,6 +204,9 @@ public class RequestFolderService {
     this.spaceService = spaceService;
     this.identityManager = identityManager;
     this.trashService = trashService;
+    this.requestFileReader = requestFileReader;
+    this.keptInsideRule = keptInsideRule;
+    this.draftCopyOriginStorage = draftCopyOriginStorage;
     this.projectAccess = new ProjectAccess(authenticator, true);
     this.draftAccess = new ProjectAccess(authenticator, false);
     this.driveRoots = new DriveRoots(manageDriveService, spaceService);
@@ -392,40 +412,144 @@ public class RequestFolderService {
   /**
    * Brings the files a submission selected into the folder of its draft, before
    * its task exists, so that a request depends on no file that lies elsewhere.
-   * A file that can't be brought is left out, its original untouched.
+   * Each one is read again right before. One that can't be brought is left out,
+   * its original untouched, and told to the requester, unless the draft no
+   * longer links it. A document outside the draft's folder that its space keeps
+   * inside since the selection is decided as there: one of another space refuses
+   * the request, whose task doesn't exist yet, and the draft keeps every file.
+   * A file already in the draft's folder isn't decided again: a setting or a
+   * membership that changes since the selection doesn't count for it. The
+   * draft's copies the selection left out are deleted last, and any other file
+   * left out that lies in its folder is unlinked: a work would give the request
+   * any linked file its draft's folder holds.
    *
    * @param draftId the draft's id
    * @param projectId the id of the process's project
-   * @param requesterId the requester's identity id
-   * @param attachments the files selected, those to copy marked as picked from
-   *          a drive
+   * @param requesterId the identity id of the requester, the current user
+   * @param requestFiles the files selected, given those left out here
    * @return the files that lie in the draft's folder, in the same order
+   * @throws SpaceSecurityRefusedException when a document would leave the space
+   *           that keeps it inside
+   * @throws IllegalStateException when the place of a file left out can't be read
    */
-  public List<Attachment> bringFiles(long draftId, long projectId, long requesterId, List<Attachment> attachments) {
-    if (attachments == null || attachments.isEmpty()) {
+  public List<Attachment> bringFiles(long draftId,
+                                     long projectId,
+                                     long requesterId,
+                                     RequestFiles requestFiles) throws SpaceSecurityRefusedException {
+    if (requestFiles == null) {
       return List.of();
     }
+    List<Attachment> attachments = requestFiles.getFiles().isEmpty() ? List.of()
+                                                                     : bringSelectedFiles(draftId,
+                                                                                          projectId,
+                                                                                          requesterId,
+                                                                                          requestFiles);
+    removeLeftOutFiles(draftId, requestFiles, attachments);
+    return attachments;
+  }
+
+  private List<Attachment> bringSelectedFiles(long draftId,
+                                              long projectId,
+                                              long requesterId,
+                                              RequestFiles requestFiles) throws SpaceSecurityRefusedException {
     String folderId = null;
     try {
-      folderId = getDraftFolder(draftId, projectId, requesterId, attachments);
+      folderId = getDraftFolder(draftId, projectId, requesterId, requestFiles.getFiles());
     } catch (Exception e) {
       LOG.error("The folder of the draft {} can't be written: no file is brought into it", draftId, e);
     }
+    String requester = getUserName(requesterId);
     String copySuffix = getCopySuffix(requesterId);
-    List<Attachment> files = new ArrayList<>();
-    for (Attachment attachment : attachments) {
-      try {
-        if (getDraftRoot(attachment.getId(), draftId) != null
-            || (folderId != null && bringFile(draftId, folderId, attachment, copySuffix))) {
-          files.add(attachment);
-          continue;
-        }
-      } catch (Exception e) {
-        LOG.debug("The file {} can't be brought into the folder of the draft {}", attachment.getId(), draftId, e);
+    List<Attachment> attachments = new ArrayList<>();
+    for (RequestFile file : requestFiles.getFiles()) {
+      String broughtId = bringFileOrItsShortcut(draftId,
+                                                projectId,
+                                                folderId,
+                                                file,
+                                                requestFiles,
+                                                requester,
+                                                copySuffix);
+      if (broughtId != null) {
+        Attachment attachment = new Attachment();
+        attachment.setId(broughtId);
+        attachments.add(attachment);
       }
-      LOG.error("The file {} of the draft {} is left out of its request", attachment.getId(), draftId);
     }
-    return files;
+    return attachments;
+  }
+
+  /**
+   * Takes the files left out away from a draft's folder, whose linked files a
+   * work would give to the request. The draft's copies are deleted, their
+   * documents being kept inside their space, where each stays: only the copy is
+   * lost when its requester has become a member since the selection. The record
+   * of each stays with the draft: a second sending tells its requester again.
+   * Any other file there, such as a shortcut to a copy, and a copy that can't be
+   * deleted, is only unlinked from the draft: a second sending may not tell of
+   * it. A file that lies elsewhere keeps its link.
+   *
+   * @throws IllegalStateException when the place of a file can't be read: the
+   *           request is refused before its task exists
+   */
+  private void removeLeftOutFiles(long draftId, RequestFiles requestFiles, List<Attachment> attachments) {
+    Set<String> leftOutIds = new LinkedHashSet<>(requestFiles.getLinkedIds());
+    requestFiles.getFiles().forEach(file -> leftOutIds.remove(file.getId()));
+    attachments.forEach(attachment -> leftOutIds.remove(attachment.getId()));
+    if (leftOutIds.isEmpty()) {
+      return;
+    }
+    // All read first: a place that can't be read unlinks none
+    leftOutIds.removeIf(fileId -> !liesInDraftFolder(draftId, fileId));
+    Set<String> copyIds = draftCopyOriginStorage.getOrigins(draftId).keySet();
+    for (String fileId : leftOutIds) {
+      if (!copyIds.contains(fileId) || !deleteLeftOutCopy(draftId, fileId)) {
+        attachmentService.removeEntityAttachmentLink(draftId, WORK_DRAFT_ENTITY_TYPE, fileId);
+      }
+    }
+  }
+
+  private boolean liesInDraftFolder(long draftId, String fileId) {
+    try {
+      return getDraftRoot(fileId, draftId) != null;
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't read where the file " + fileId + " left out of the draft " + draftId + " lies", e);
+    }
+  }
+
+  private boolean deleteLeftOutCopy(long draftId, String copyId) {
+    try {
+      requestFolderStorage.removeFile(copyId);
+      return true;
+    } catch (Exception e) {
+      LOG.error("The copy {} left out of its request stays in the folder of the draft {}", copyId, draftId, e);
+      return false;
+    }
+  }
+
+  /**
+   * Removes from a draft, once its request exists, the links of the files the
+   * request was sent without. Until then a submission that is refused loses
+   * none, but for those that lay in the draft's folder. A link that can't be
+   * removed changes nothing: no work takes a file that lies outside the draft's
+   * folder.
+   *
+   * @param draftId the draft's id
+   * @param requestFiles the files selected, or null
+   * @param attachments the files brought
+   */
+  public void removeLeftOutLinks(long draftId, RequestFiles requestFiles, List<Attachment> attachments) {
+    if (requestFiles == null) {
+      return;
+    }
+    Set<String> leftOutIds = new LinkedHashSet<>(requestFiles.getLinkedIds());
+    attachments.forEach(attachment -> leftOutIds.remove(attachment.getId()));
+    for (String fileId : leftOutIds) {
+      try {
+        attachmentService.removeEntityAttachmentLink(draftId, WORK_DRAFT_ENTITY_TYPE, fileId);
+      } catch (RuntimeException e) {
+        LOG.warn("The file {} left out of its request stays linked to the draft {}", fileId, draftId, e);
+      }
+    }
   }
 
   /**
@@ -1102,62 +1226,224 @@ public class RequestFolderService {
 
   /**
    * Finds the folder of a draft, in the drive its files are already in or in
-   * its project's, and writes its access list whole.
+   * its project's. When the project's space keeps its documents inside, it is
+   * always in that space's drive: the files may be in the one of a space the
+   * process has left. The access list of each folder that holds a file of the
+   * draft is written whole.
    */
   private String getDraftFolder(long draftId,
                                 long projectId,
                                 long requesterId,
-                                List<Attachment> attachments) throws RepositoryException {
-    String root = null;
-    for (Attachment attachment : attachments) {
-      root = root == null ? getDraftRoot(attachment.getId(), draftId) : root;
+                                List<RequestFile> files) throws RepositoryException {
+    Set<String> roots = new LinkedHashSet<>();
+    for (RequestFile file : files) {
+      String root = getDraftRoot(file.getId(), draftId);
+      if (root != null) {
+        roots.add(root);
+      }
     }
-    if (root == null) {
-      root = getDrive(projectId, requesterId, draftAccess).rootPath();
-    }
-    String folderId = requestFolderStorage.getOrCreateDraftFolder(root, draftId);
-    Map<String, String[]> permissions = draftAccess.getPermissions(getProject(projectId), getSpace(projectId));
+    Space space = getSpace(projectId);
+    boolean inProjectDrive = roots.isEmpty() || (space != null && keptInsideRule.isKeptInside(space));
+    String folderRoot = inProjectDrive ? getDrive(projectId, requesterId, draftAccess).rootPath() : roots.iterator().next();
+    roots.add(folderRoot);
+    Map<String, String[]> permissions = draftAccess.getPermissions(getProject(projectId), space);
     permissions.put(getUserName(requesterId), PermissionType.ALL);
-    requestFolderStorage.writeDraftFolderPermissions(folderId, permissions);
+    String folderId = null;
+    for (String root : roots) {
+      String rootFolderId = requestFolderStorage.getOrCreateDraftFolder(root, draftId);
+      requestFolderStorage.writeDraftFolderPermissions(rootFolderId, permissions);
+      folderId = root.equals(folderRoot) ? rootFolderId : folderId;
+    }
     return folderId;
   }
 
   /**
-   * Moves a file into the draft's folder, or puts a copy in its place on the
-   * draft.
+   * Brings a file, or the first of its shortcuts that can be when the file was
+   * detached or became unavailable meanwhile. When the platform fails to bring
+   * it, its shortcuts are left out with it, the requester being told its name.
    *
-   * @return false when the draft no longer links it
+   * @return the identifier of the file in the draft's folder, null when it is
+   *         left out
    */
-  private boolean bringFile(long draftId, String folderId, Attachment attachment, String copySuffix) throws RepositoryException {
-    String fileId = attachment.getId();
-    if (!getLinkedIds(draftId, WORK_DRAFT_ENTITY_TYPE).contains(fileId)) {
-      return false;
+  private String bringFileOrItsShortcut(long draftId,
+                                        long projectId,
+                                        String folderId,
+                                        RequestFile selectedFile,
+                                        RequestFiles requestFiles,
+                                        String requester,
+                                        String copySuffix) throws SpaceSecurityRefusedException {
+    List<RequestFile> files = new ArrayList<>(selectedFile.getShortcuts());
+    files.add(0, selectedFile);
+    for (int i = 0; i < files.size(); i++) {
+      RequestFile file = files.get(i);
+      try {
+        if (!getLinkedIds(draftId, WORK_DRAFT_ENTITY_TYPE).contains(file.getId())) {
+          LOG.debug("The file {} was detached from the draft {} while it was sent", file.getId(), draftId);
+          continue;
+        }
+        if (getDraftRoot(file.getId(), draftId) != null) {
+          return file.getId();
+        }
+        LinkedFile linkedFile = requestFileReader.read(file.getId(), requester);
+        if (!linkedFile.available() || !(file.isProcessDocument() || linkedFile.readable())) {
+          LOG.error("The file {} of the draft {} is no longer available: it is left out of its request", file.getId(), draftId);
+          requestFiles.addUnavailable();
+          continue;
+        }
+        // Its space may have begun to keep it inside, or the requester have left that space, since the selection
+        Space originSpace = getOriginSpace(draftId, file.getId(), linkedFile.targetId());
+        Space keeper = getKeeper(originSpace, linkedFile.space(), projectId, requester);
+        KeptInsideDecision decision = keeper == null ? KeptInsideDecision.TAKEN
+                                                     : keptInsideRule.decide(keeper, getSpace(projectId), requester);
+        if (decision == KeptInsideDecision.LEFT_OUT && !linkedFile.readable()) {
+          LOG.error("The file {} of the draft {} can't be opened by its requester: it is left out of its request",
+                    file.getId(),
+                    draftId);
+          requestFiles.addUnavailable();
+          continue;
+        }
+        if (decision != KeptInsideDecision.TAKEN) {
+          keptInsideRule.report(keeper,
+                                linkedFile.targetId() == null ? file.getId() : linkedFile.targetId(),
+                                requester);
+          if (decision == KeptInsideDecision.REFUSED) {
+            throw new SpaceSecurityRefusedException(KeptInsideRule.REFUSAL_CODE);
+          }
+          requestFiles.setDocumentKeptInside(true);
+          continue;
+        }
+        if (!linkedFile.document()) {
+          throw new IllegalStateException("The node " + file.getId() + " isn't a file");
+        }
+        if (folderId == null) {
+          throw new IllegalStateException("The draft " + draftId + " has no folder");
+        }
+        List<String> shortcutIds = files.subList(i + 1, files.size()).stream().map(RequestFile::getId).toList();
+        String broughtId = bringFile(draftId, folderId, file, linkedFile, originSpace, shortcutIds, copySuffix);
+        if (broughtId != null) {
+          return broughtId;
+        }
+      } catch (SpaceSecurityRefusedException e) {
+        throw e;
+      } catch (Exception e) {
+        if (isInDraftFolder(file.getId(), draftId)) {
+          LOG.warn("The file {} was moved into the folder of the draft {}, but not all its properties were written",
+                   file.getId(),
+                   draftId,
+                   e);
+          return file.getId();
+        }
+        LOG.error("The file {} of the draft {} can't be brought: it is left out of its request", file.getId(), draftId, e);
+        requestFiles.addFailed(file);
+        return null;
+      }
     }
-    String broughtId = fileId;
-    if (attachment.isEXoDrive()) {
-      broughtId = requestFolderStorage.copyFile(fileId, folderId, copySuffix);
+    return null;
+  }
+
+  /**
+   * @return the space of the document that a file, or the one a shortcut leads
+   *         to, was copied from for this draft, null when none is recorded or it
+   *         no longer exists
+   */
+  private Space getOriginSpace(long draftId, String fileId, String targetId) {
+    long spaceId = DraftCopyOriginStorage.getSpaceId(draftCopyOriginStorage.getOrigins(draftId), fileId, targetId);
+    return spaceId == 0 ? null : spaceService.getSpaceById(String.valueOf(spaceId));
+  }
+
+  /**
+   * @param originSpace the space of the document the file was copied from, or
+   *          null
+   * @param fileSpace the space the file lies in or leads to, or null
+   * @return the space that keeps the file from the request, one that refuses it
+   *         first, or null when it is taken
+   */
+  private Space getKeeper(Space originSpace, Space fileSpace, long projectId, String requester) {
+    Space keeper = null;
+    for (Space space : Stream.of(originSpace, fileSpace).filter(Objects::nonNull).toList()) {
+      KeptInsideDecision decision = keptInsideRule.decide(space, getSpace(projectId), requester);
+      if (decision == KeptInsideDecision.REFUSED) {
+        return space;
+      }
+      keeper = decision == KeptInsideDecision.LEFT_OUT ? space : keeper;
+    }
+    return keeper;
+  }
+
+  /**
+   * Moves a file into the draft's folder, or puts a copy in its place on the
+   * draft. A shortcut gives a copy of the file it leads to, but for one the
+   * process holds, which stays a shortcut. The space of its source is recorded
+   * first: a file whose record can't be saved isn't brought.
+   *
+   * @param originSpace the space of the document the file, or the one a shortcut
+   *          leads to, was itself copied from, which stays the recorded one, or
+   *          null
+   * @param shortcutIds the shortcuts a copy stands for, whose links to the draft
+   *          are removed with its original's
+   * @return the identifier of the file in the draft's folder, null when the
+   *         draft no longer links it
+   */
+  private String bringFile(long draftId,
+                           String folderId,
+                           RequestFile file,
+                           LinkedFile linkedFile,
+                           Space originSpace,
+                           List<String> shortcutIds,
+                           String copySuffix) throws RepositoryException {
+    String broughtId;
+    if (file.isMovable() && linkedFile.targetId() == null && linkedFile.removable()) {
+      draftCopyOriginStorage.save(draftId, file.getId(), originSpace);
+      broughtId = requestFolderStorage.moveFile(file.getId(), folderId);
+    } else {
+      String sourceId = file.isProcessDocument() || linkedFile.targetId() == null ? file.getId() : linkedFile.targetId();
+      broughtId = requestFolderStorage.copyFile(sourceId, folderId, copySuffix);
       boolean replaced = false;
       try {
-        replaced = attachmentService.replaceEntityAttachmentLink(draftId, WORK_DRAFT_ENTITY_TYPE, fileId, broughtId, List.of());
+        draftCopyOriginStorage.save(draftId, broughtId, originSpace == null ? linkedFile.space() : originSpace);
+        replaced = attachmentService.replaceEntityAttachmentLink(draftId,
+                                                                 WORK_DRAFT_ENTITY_TYPE,
+                                                                 file.getId(),
+                                                                 broughtId,
+                                                                 shortcutIds);
       } finally {
         if (!replaced) {
-          requestFolderStorage.removeFile(broughtId);
+          removeCopy(draftId, broughtId);
         }
       }
       if (!replaced) {
-        return false;
+        return null;
       }
-      attachment.setId(broughtId);
-      attachment.setEXoDrive(false);
-    } else {
-      requestFolderStorage.moveFile(fileId, folderId);
     }
     try {
       requestFolderStorage.putBackOnInheritance(broughtId);
     } catch (RepositoryException e) {
       LOG.warn("The file {} keeps an access list of its own until it is moved into its request's folder", broughtId, e);
     }
-    return true;
+    return broughtId;
+  }
+
+  private void removeCopy(long draftId, String copyId) {
+    try {
+      requestFolderStorage.removeFile(copyId);
+    } catch (Exception e) {
+      LOG.warn("The copy {} stays in its draft's folder, linked to nothing", copyId, e);
+      return;
+    }
+    try {
+      draftCopyOriginStorage.remove(draftId, copyId);
+    } catch (Exception e) {
+      LOG.warn("The copy {} of the draft {} was removed, but its record stays", copyId, draftId, e);
+    }
+  }
+
+  private boolean isInDraftFolder(String fileId, long draftId) {
+    try {
+      return getDraftRoot(fileId, draftId) != null;
+    } catch (Exception e) {
+      LOG.debug("The place of the file {} can't be read", fileId, e);
+      return false;
+    }
   }
 
   private Set<String> getLinkedIds(long entityId, String entityType) {

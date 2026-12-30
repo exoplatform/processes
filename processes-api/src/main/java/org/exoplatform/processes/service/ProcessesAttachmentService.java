@@ -1,5 +1,6 @@
 package org.exoplatform.processes.service;
 
+import org.exoplatform.processes.model.RequestFiles;
 import org.exoplatform.services.attachments.model.Attachment;
 
 import java.util.List;
@@ -37,8 +38,8 @@ public interface ProcessesAttachmentService {
 
     /**
      * Move attachments from source entity to a dest entity, with the
-     * platform's rights: the caller passes only attachments selected by
-     * {@link #selectRequestAttachments(long, long, long, long, List)}
+     * platform's rights: the caller has checked the user's right on each
+     * attachment
      *
      * @param attachments list of attachment
      * @param userId user identity id
@@ -69,20 +70,30 @@ public interface ProcessesAttachmentService {
     void copyAttachmentsToEntity(Long userId, Long sourceEntityId, String sourceEntityType, Long destEntityId, String destEntityType, Long projectId);
 
     /**
-     * Selects the attachments a request created from a draft takes: the
-     * attachments stored on the draft, never a list the client sends. An
-     * attachment the process's attachment list returns, which lists a shortcut
-     * and its target once, is kept without the user's read check and copied,
-     * never moved: the draft copy hands the process's
-     * attachments to every requester, and leaves the original id on the draft
-     * when a copy fails. Any other attachment in the draft's folder,
-     * {@code workdraft/<draftId>} at the root of the drive of an existing
-     * space, where the processes place the draft's copies of the process
-     * attachments, is kept and moved.
-     * Any other one must be readable by the user, and is moved only when the
-     * client names it among the uploaded ones and the user may remove it,
-     * otherwise copied: one picked from a drive stays there, whether or not the
-     * draft was closed since. Nothing is written.
+     * Selects the files a request created from a draft takes: those the draft
+     * links, never a list the client sends. A file in the draft's own folder,
+     * {@code workdraft/<draftId>} at the root of the drive of an existing space
+     * or of a user's Public folder, is taken as it is, unless a space keeps its
+     * document inside, as told below. Any other one is left out
+     * and counted when it no longer exists, is in the recycle bin or is
+     * quarantined, or when the user may not read it; a shortcut is, too, when
+     * the file it leads to is in one of these cases. The user's right to read
+     * isn't asked for a file the process holds, which is meant for every
+     * requester. A shortcut outside the draft's folder is taken neither beside
+     * the file it leads to nor beside a former shortcut to it, and isn't
+     * counted. A file is to be moved only when the client names it among the
+     * uploaded ones and the user may remove it, otherwise copied: one picked
+     * from a drive stays there, and so does one the process holds. A folder
+     * refuses the request: a copy would take every node below it, whatever the
+     * user may read. A document that its space keeps inside (eXIP 7.3.0.51)
+     * refuses a request whose files go to another space, and is left out, told
+     * apart from the files counted, when they go to its own space and the user
+     * can open it but isn't a member of it. A copy made for the draft is decided
+     * by the space recorded for its document, wherever the copy lies, and so is a
+     * shortcut to it; a file in the draft's own folder isn't decided by the space
+     * it lies in, a shortcut's target's, when that is the request's. A copy that a
+     * former sending left out and deleted is told again, even when the draft no
+     * longer links it. Nothing is written.
      *
      * @param userId identity id of the user creating the request, the current
      *          user
@@ -92,17 +103,21 @@ public interface ProcessesAttachmentService {
      * @param uploadedAttachmentIds ids of the files the client says were
      *          uploaded, or created from the form, since the form was opened,
      *          read only to choose between a move and a copy; may be null
-     * @return the attachments to move or copy, a copy being marked by
-     *         {@link Attachment#isEXoDrive()}
-     * @throws IllegalAccessException when the user can't read one of the
-     *           draft's attachments the process doesn't hold, or isn't the
-     *           current user while the draft has one
+     * @return the files to take, and the count of those left out
+     * @throws IllegalAccessException when the user isn't the current user while
+     *           the draft has a file, or, as a SpaceSecurityRefusedException whose
+     *           message is the refusal's code, when a document would leave the
+     *           space that keeps it inside
+     * @throws IllegalArgumentException when the draft links a node that is not a
+     *           document, a folder for instance, or a shortcut to one
+     * @throws IllegalStateException when the repository or its recycle bin can't
+     *           be read
      */
-    List<Attachment> selectRequestAttachments(long userId,
-                                              long draftId,
-                                              long workflowId,
-                                              long projectId,
-                                              List<String> uploadedAttachmentIds) throws IllegalAccessException;
+    RequestFiles selectRequestAttachments(long userId,
+                                          long draftId,
+                                          long workflowId,
+                                          long projectId,
+                                          List<String> uploadedAttachmentIds) throws IllegalAccessException;
 
     /**
      * Selects, among the attachments sent for a process, the ones to link to

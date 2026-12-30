@@ -61,13 +61,30 @@ export default {
         return Promise.resolve();
       }
       this.detaching.push(attachment.id);
+      const outdated = this.outdated;
+      return this.upToDate()
+        .then(current => {
+          if (!current) {
+            return;
+          }
+          if (outdated && !this.attachments.some(listed => listed.id === attachment.id)) {
+            // The new list shows the document under another id: its card is the one to detach
+            return;
+          }
+          return this.detachListed(attachment);
+        })
+        .catch(() => this.$root.$emit('show-alert', {type: 'error', message: this.$t('processes.work.attachment.detach.error')}))
+        .finally(() => this.detaching.splice(this.detaching.indexOf(attachment.id), 1));
+    },
+    /**
+     * @param {Object} attachment a document of the list
+     * @returns {Promise} resolved once it is detached and the lists of the page told
+     */
+    detachListed(attachment) {
       const detached = this.editMode && this.entityId
         ? this.$processesAttachmentService.removeEntityAttachment(this.entityType, this.entityId, attachment.id)
         : Promise.resolve();
-      return detached
-        .then(() => document.dispatchEvent(new CustomEvent('attachment-removed', {detail: attachment})))
-        .catch(() => this.$root.$emit('show-alert', {type: 'error', message: this.$t('processes.work.attachment.detach.error')}))
-        .finally(() => this.detaching.splice(this.detaching.indexOf(attachment.id), 1));
+      return detached.then(() => document.dispatchEvent(new CustomEvent('attachment-removed', {detail: attachment})));
     },
     /**
      * Opens the drawer that adds a document to the entity, once it exists.
@@ -91,12 +108,21 @@ export default {
     /**
      * Runs an action once the attachments have an entity: at once when there
      * is one or nothing prepares it, else after prepareEntity resolved, the
-     * new entity reached the props and its documents were listed.
+     * new entity reached the props and its documents were listed. Documents a
+     * refused submission may have changed are read again first, and the action
+     * is dropped when the list is reset, destroyed or given another entity
+     * meanwhile.
      *
      * @param {Function} action the action
      * @returns {void}
      */
     withEntity(action) {
+      if (this.outdated) {
+        this.upToDate()
+          .then(current => current && action())
+          .catch(() => this.$root.$emit('show-alert', {type: 'error', message: this.$t('processes.work.attachments.read.error')}));
+        return;
+      }
       if (this.entityId || !this.prepareEntity) {
         action();
         return;

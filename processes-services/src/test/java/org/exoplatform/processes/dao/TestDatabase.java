@@ -50,7 +50,9 @@ public final class TestDatabase implements AutoCloseable {
 
   private static final String       REAL_URL  = System.getProperty("processes.it.url", "");
 
-  private static final List<String> TABLES    = List.of("PROCESSES_PROJECT_SYNC",
+  private static final List<String> TABLES    = List.of("PROCESSES_DRAFT_COPY_ORIGINS",
+                                                        "PROCESSES_WORK",
+                                                        "PROCESSES_PROJECT_SYNC",
                                                         "PROCESSES_PROJECT_FOLDER",
                                                         "PROCESSES_PROJECT",
                                                         "PROCESSES_REQUEST",

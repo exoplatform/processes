@@ -173,8 +173,10 @@ public interface ProcessesStorage {
    * @throws IllegalArgumentException
    * @throws IllegalArgumentException also when the request already exists: see
    *           {@link #updateRequest(Work, boolean)}
+   * @throws IllegalAccessException when a document of the draft would leave the
+   *           space that keeps it inside: no task is created
    */
-  Work saveWork(Work work, long userId) throws IllegalArgumentException;
+  Work saveWork(Work work, long userId) throws IllegalAccessException;
 
   /**
    * Creates a new request's task, its request record and its process's
@@ -186,8 +188,10 @@ public interface ProcessesStorage {
    * @return the request, its id being its task's
    * @throws IllegalStateException when the record cannot be saved, the task
    *           being removed
+   * @throws IllegalAccessException when a document of the draft would leave the
+   *           space that keeps it inside: no task is created
    */
-  Work createRequest(Work work, long userId);
+  Work createRequest(Work work, long userId) throws IllegalAccessException;
 
   /**
    * Ends a new request's creation once its values are written: moves its

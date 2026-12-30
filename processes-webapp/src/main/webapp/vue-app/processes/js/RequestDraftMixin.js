@@ -228,8 +228,9 @@ export default {
     },
     /**
      * Keeps the drawer as it was before a refused submit: its draft is named
-     * again by its id, and the refused field is marked. A refusal of a submit
-     * from an earlier opening changes nothing in the current one.
+     * again by its id, its files are read again, since the submit may have put
+     * a copy in the place of some, and the refused field is marked. A refusal
+     * of a submit from an earlier opening changes nothing in the current one.
      *
      * @param {Object} refusal the refusal's code and field key, and the request sent
      * @returns {void}
@@ -243,8 +244,13 @@ export default {
       if (this.work.draftId) {
         this.work.id = this.work.draftId;
         this.work.draftId = null;
+        this.$refs.messageRow?.refreshFiles().catch(this.tellUnreadFiles);
       }
       this.markRefused(refusal);
+    },
+    /** @returns {void} once the user is told that the request's files can't be read, so that it can't be sent */
+    tellUnreadFiles() {
+      this.$root.$emit('show-alert', {type: 'error', message: this.$t('processes.work.attachments.read.error')});
     },
     /**
      * @param {Object} refusal the refusal's code and field key
@@ -267,7 +273,8 @@ export default {
     /**
      * Sends the request once the sections' check passed and the draft save
      * in flight, if any, is answered; the draft is named by its id. A submit
-     * whose drawer was opened again meanwhile, on any request, is not sent.
+     * whose drawer was opened again meanwhile, on any request, is not sent, nor
+     * is one whose files can't be read again after a refused submit.
      *
      * @returns {Promise} settled once the request is sent or the check failed
      */
@@ -278,6 +285,12 @@ export default {
       const openKey = this.openKey;
       const sections = this.requestSections();
       return this.draftChain.catch(() => null)
+        .then(() => this.$refs.messageRow?.filesUpToDate().catch(e => {
+          if (openKey === this.openKey) {
+            this.tellUnreadFiles();
+          }
+          throw e;
+        }))
         .then(() => (sections ? sections.validate() : true))
         .then(valid => {
           if (openKey !== this.openKey) {
@@ -301,7 +314,7 @@ export default {
           this.$root.$emit('add-work', this.work);
         })
         .catch(() => {
-          // A section whose check failed to answer stops the submit as a failed check does
+          // Files that can't be read, or a section whose check failed to answer, stop the submit as a failed check does
           if (openKey === this.openKey) {
             this.saving = false;
             this.settleSubmit(false, {code: 'processes.request.sectionsInvalid', fieldKey: null});

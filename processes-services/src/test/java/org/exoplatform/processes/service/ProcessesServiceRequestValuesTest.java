@@ -92,7 +92,7 @@ public class ProcessesServiceRequestValuesTest {
    * may request on, and a storage that creates request 100.
    */
   @Before
-  public void setUp() {
+  public void setUp() throws IllegalAccessException {
     processesService = new ProcessesServiceImpl(processesStorage,
                                                 null,
                                                 identityManager,

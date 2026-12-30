@@ -66,6 +66,8 @@ import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
+
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class ProcessesRestTest {
 
@@ -474,6 +476,28 @@ public class ProcessesRestTest {
     when(processesService.getWorks(1L, workFilter, 0, 10)).thenThrow(RuntimeException.class);
     Response response3 = processesRest.getWorks(1L, "", null, true, "ToDo", "test", 0, 10);
     assertEquals(Response.Status.INTERNAL_SERVER_ERROR.getStatusCode(), response3.getStatus());
+  }
+
+  /**
+   * A request refused by a document its space keeps inside answers 403 with the
+   * code its client shows, never the generic text. Mutation: drop the catch and
+   * this test fails.
+   */
+  @Test
+  public void aRequestADocumentRefusesAnswersItsCode() throws Exception {
+    WorkFlowEntity workFlowEntity = new WorkFlowEntity();
+    workFlowEntity.setId(5L);
+    WorkEntity workEntity = new WorkEntity();
+    workEntity.setWorkFlow(workFlowEntity);
+    Work work = mock(Work.class);
+    REST_UTILS.when(() -> RestUtils.getCurrentUserIdentityId(identityManager)).thenReturn(1L);
+    ENTITY_BUILDER.when(() -> EntityBuilder.toNewWork(processesService, workEntity)).thenReturn(work);
+    when(processesService.createWork(work, 1L)).thenThrow(new SpaceSecurityRefusedException("documents.space.keptInside.copyMoveShortcut"));
+
+    Response response = processesRest.createWork(workEntity);
+
+    assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+    assertEquals("documents.space.keptInside.copyMoveShortcut", response.getEntity());
   }
 
   @Test

@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import javax.ws.rs.core.Response;
 import javax.ws.rs.ext.RuntimeDelegate;
@@ -34,6 +35,8 @@ import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.constant.ProjectMode;
 import org.exoplatform.processes.model.ProcessesFilter;
+import org.exoplatform.processes.model.RequestFile;
+import org.exoplatform.processes.model.RequestFiles;
 import org.exoplatform.processes.model.WorkFlowLabel;
 import org.exoplatform.processes.model.Work;
 import org.exoplatform.processes.model.WorkFlow;
@@ -191,6 +194,30 @@ public class EntityBuilderTest {
     assertEquals(false, EntityBuilder.toWorkEntity(null, work, null).isCanDecide());
     work.setCanDecide(true);
     assertEquals(true, EntityBuilder.toWorkEntity(null, work, null).isCanDecide());
+  }
+
+  /**
+   * The creation's answer names the files that failed and counts those no longer
+   * available, and a client that sends these fields sets nothing. Mutation: drop
+   * either field, or read them from the body, and this test fails.
+   */
+  @Test
+  public void aCreatedRequestTellsTheFilesItWasSentWithout() {
+    RequestFiles files = new RequestFiles(List.of(), Set.of());
+    files.addFailed(new RequestFile("1", "form.docx", false, false));
+    files.addFailed(new RequestFile("2", null, true, false));
+    files.addUnavailable();
+    Work work = new Work();
+    work.setRequestFiles(files);
+
+    WorkEntity answer = EntityBuilder.toWorkEntity(null, work, null);
+
+    assertEquals(List.of("form.docx"), answer.getLeftOutAttachmentNames());
+    assertEquals(2, answer.getUnavailableAttachmentsCount());
+    assertNull(answer.getAttachmentRefusalCode());
+    files.setDocumentKeptInside(true);
+    assertEquals("documents.space.keptInside.copyMoveShortcut", EntityBuilder.toWorkEntity(null, work, null).getAttachmentRefusalCode());
+    assertNull(EntityBuilder.toNewWork(null, answer).getRequestFiles());
   }
 
   /**

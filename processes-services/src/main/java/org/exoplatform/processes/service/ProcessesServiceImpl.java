@@ -1346,11 +1346,12 @@ public class ProcessesServiceImpl implements ProcessesService {
         throw new IllegalArgumentException("processes.request.draftMismatch");
       }
       // The request takes its draft's stored attachments, never the ones the client names
-      work.setAttachments(processesAttachmentService.selectRequestAttachments(userId,
-                                                                              work.getDraftId(),
-                                                                              workFlow.getId(),
-                                                                              workFlow.getProjectId(),
-                                                                              work.getUploadedAttachmentIds()));
+      work.setAttachments(List.of());
+      work.setRequestFiles(processesAttachmentService.selectRequestAttachments(userId,
+                                                                               work.getDraftId(),
+                                                                               workFlow.getId(),
+                                                                               workFlow.getProjectId(),
+                                                                               work.getUploadedAttachmentIds()));
     }
     // The fixed rule names the request from its stored process, whatever title
     // the client sent; set once, never re-computed

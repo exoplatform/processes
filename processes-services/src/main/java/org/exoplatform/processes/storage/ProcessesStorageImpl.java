@@ -1028,7 +1028,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public Work saveWork(Work work, long userId) throws IllegalArgumentException {
+  public Work saveWork(Work work, long userId) throws IllegalAccessException {
     if (work == null) {
       throw new IllegalArgumentException("work argument is null");
     }
@@ -1048,7 +1048,7 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * {@inheritDoc}
    */
   @Override
-  public Work createRequest(Work work, long userId) {
+  public Work createRequest(Work work, long userId) throws IllegalAccessException {
     Identity identity = identityManager.getIdentity(userId);
     if (identity == null) {
       throw new IllegalArgumentException("identity is not exist");
@@ -1102,11 +1102,16 @@ public class ProcessesStorageImpl implements ProcessesStorage {
    * @param identity the requester's identity
    * @param userId the requester's identity id
    * @return the created task
+   * @throws IllegalAccessException when a document of the draft would leave the
+   *           space that keeps it inside
    */
-  private TaskDto createRequestTask(Work work, Identity identity, long userId) {
+  private TaskDto createRequestTask(Work work, Identity identity, long userId) throws IllegalAccessException {
     if (work.getDraftId() != null) {
       // Before the task exists: a stop leaves a whole draft and no request
-      work.setAttachments(requestFolderService.bringFiles(work.getDraftId(), work.getProjectId(), userId, work.getAttachments()));
+      work.setAttachments(requestFolderService.bringFiles(work.getDraftId(),
+                                                          work.getProjectId(),
+                                                          userId,
+                                                          work.getRequestFiles()));
     }
     TaskDto taskDto = createWorkTask(work, identity);
     recordRequest(taskDto, work, userId);
@@ -1127,12 +1132,14 @@ public class ProcessesStorageImpl implements ProcessesStorage {
     ProjectDto projectDto = taskDto.getStatus().getProject();
     if (work.getDraftId() != null) {
       requestFolderService.createRequestFolder(taskDto.getId(), projectDto.getId(), work.getDraftId(), userId, work.getAttachments());
+      requestFolderService.removeLeftOutLinks(work.getDraftId(), work.getRequestFiles(), work.getAttachments());
       deleteWorkDraftById(work.getDraftId());
       ProcessesUtils.broadcast(listenerService, ProcessesEvents.REQUEST_DRAFT_DELETED, work.getDraftId(), work.getWorkFlowId());
     }
     Work newWork = EntityMapper.taskToWork(taskDto);
     newWork.setCreatorId(userId);
     newWork.setWorkFlowId(work.getWorkFlowId());
+    newWork.setRequestFiles(work.getRequestFiles());
     ProcessesUtils.broadcast(listenerService, "exo.process.request.created", newWork, projectDto);
     return newWork;
   }

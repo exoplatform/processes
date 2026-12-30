@@ -38,6 +38,7 @@ import org.exoplatform.processes.model.WorkFlow;
 import org.exoplatform.processes.rest.model.WorkEntity;
 import org.exoplatform.processes.rest.model.WorkFlowEntity;
 import org.exoplatform.processes.service.ProcessTranslationService;
+import org.exoplatform.processes.service.KeptInsideRule;
 import org.exoplatform.processes.service.ProcessesService;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -495,6 +496,11 @@ public class EntityBuilder {
     workEntity.setArchived(work.isArchived());
     workEntity.setCanDecide(work.isCanDecide());
     workEntity.setAttachments(work.getAttachments());
+    if (work.getRequestFiles() != null) {
+      workEntity.setLeftOutAttachmentNames(work.getRequestFiles().getFailedNames());
+      workEntity.setUnavailableAttachmentsCount(work.getRequestFiles().getUnavailableCount());
+      workEntity.setAttachmentRefusalCode(work.getRequestFiles().isDocumentKeptInside() ? KeptInsideRule.REFUSAL_CODE : null);
+    }
 
     try {
       workEntity.setDescription(HTMLSanitizer.sanitize(work.getDescription()));
