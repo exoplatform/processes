@@ -76,6 +76,7 @@ import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.container.component.RequestLifeCycle;
+import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.processes.constant.ProjectSyncKind;
 import org.exoplatform.processes.dao.ProjectFolderDAO;
 import org.exoplatform.processes.dao.ProjectLockDAO;
@@ -202,6 +203,8 @@ public class RequestFolderServiceRepositoryTest {
 
   private final TaskService                 taskService          = mock(TaskService.class);
 
+  private final PublicDocumentAccessService publicLinks          = mock(PublicDocumentAccessService.class);
+
   private final Map<String, Set<String>>    links                = new TreeMap<>();
 
   private final List<Runnable>              submitted            = new ArrayList<>();
@@ -306,6 +309,7 @@ public class RequestFolderServiceRepositoryTest {
                                        reader(),
                                        keptInsideRule,
                                        origins,
+                                       publicLinks,
                                        null);
     ConversationState.setCurrent(new ConversationState(REQUESTER));
     service.setExecutor(submitted::add);
@@ -1908,6 +1912,83 @@ public class RequestFolderServiceRepositoryTest {
     sweep();
     assertFalse(holds(new Identity("former"), file, PermissionType.READ));
     assertTrue(holds(MEMBER, file, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * The upgrade removes the shortcuts and the public links given on a request's
+   * folder and files, those of other files being left. Mutation: leave the
+   * folder's, or remove any shortcut, and this test fails.
+   */
+  @Test
+  public void whatWasSharedOfAnExistingRequestIsRemoved() throws Exception {
+    String file = legacyRequest(driveRoot);
+    String folder = idOf(driveRoot + "/task/" + taskId);
+    String other = file(driveRoot, "other.docx");
+    shortcut("to-file", file);
+    shortcut("to-file-again", file);
+    shortcut("to-folder", folder);
+    shortcut("to-other", other);
+
+    restructure(projectId);
+    runSubmitted();
+
+    assertFalse(exists(driveRoot + "/to-file"));
+    assertFalse(exists(driveRoot + "/to-file-again"));
+    assertFalse(exists(driveRoot + "/to-folder"));
+    assertTrue(isShortcut(driveRoot + "/to-other"));
+    verify(publicLinks).removeDocumentPublicAccess(file);
+    verify(publicLinks).removeDocumentPublicAccess(folder);
+    verify(publicLinks, never()).removeDocumentPublicAccess(other);
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * A task that lists a shortcut in place of its request's file lists the file
+   * once the shortcut is removed. Mutation: remove the shortcut only and this
+   * test fails.
+   */
+  @Test
+  public void aTaskKeepsTheFileItListedByAShortcut() throws Exception {
+    String file = legacyRequest(driveRoot);
+    String listed = shortcut("listed", file);
+    String kept = file(driveRoot, "kept.docx");
+    links("task", taskId).addAll(List.of(listed, kept));
+    shortcut("not-listed", file);
+
+    restructure(projectId);
+    runSubmitted();
+
+    assertEquals(Set.of(file, kept), links("task", taskId));
+    assertFalse(exists(driveRoot + "/listed"));
+    assertFalse(exists(driveRoot + "/not-listed"));
+  }
+
+  /**
+   * A removal that fails is tried again, on a folder already in its place.
+   * Mutation: remove only when the folder moves, or end the work on the
+   * failure, and this test fails.
+   */
+  @Test
+  public void aStoppedRemovalIsFinished() throws Exception {
+    String file = legacyRequest(driveRoot);
+    shortcut("to-file", file);
+    doThrow(new IllegalStateException("down")).doNothing().when(publicLinks).removeDocumentPublicAccess(file);
+    doThrow(new RepositoryException("down")).doCallRealMethod().when(storage).removeShortcut(anyString());
+
+    restructure(projectId);
+    runSubmitted();
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
+    assertTrue(isShortcut(driveRoot + "/to-file"));
+    assertEquals(1, works().get(0).getAttempts());
+
+    sweep();
+    assertFalse(exists(driveRoot + "/to-file"));
+    assertEquals(2, works().get(0).getAttempts());
+
+    sweep();
+    verify(publicLinks, times(2)).removeDocumentPublicAccess(file);
     assertEquals(List.of(), works());
   }
 

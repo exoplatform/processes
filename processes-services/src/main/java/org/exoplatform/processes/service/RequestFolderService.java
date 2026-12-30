@@ -45,6 +45,7 @@ import io.meeds.common.ContainerTransactional;
 
 import org.exoplatform.container.component.RequestLifeCycle;
 import org.exoplatform.container.xml.InitParams;
+import org.exoplatform.documents.service.PublicDocumentAccessService;
 import org.exoplatform.processes.constant.KeptInsideDecision;
 import org.exoplatform.processes.Utils.ProcessesUtils;
 import org.exoplatform.processes.constant.ProjectSyncKind;
@@ -149,6 +150,8 @@ public class RequestFolderService {
 
   private final DraftCopyOriginStorage draftCopyOriginStorage;
 
+  private final PublicDocumentAccessService publicDocumentAccessService;
+
   private final ProjectAccess          projectAccess;
 
   /** The access to the files being sent, which no work writes again */
@@ -195,6 +198,7 @@ public class RequestFolderService {
                               RequestFileReader requestFileReader,
                               KeptInsideRule keptInsideRule,
                               DraftCopyOriginStorage draftCopyOriginStorage,
+                              PublicDocumentAccessService publicDocumentAccessService,
                               InitParams params) {
     this.requestFolderStorage = requestFolderStorage;
     this.requestDAO = requestDAO;
@@ -213,6 +217,7 @@ public class RequestFolderService {
     this.requestFileReader = requestFileReader;
     this.keptInsideRule = keptInsideRule;
     this.draftCopyOriginStorage = draftCopyOriginStorage;
+    this.publicDocumentAccessService = publicDocumentAccessService;
     this.projectAccess = new ProjectAccess(authenticator, true);
     this.draftAccess = new ProjectAccess(authenticator, false);
     this.driveRoots = new DriveRoots(manageDriveService, spaceService);
@@ -880,6 +885,27 @@ public class RequestFolderService {
     if (folderId != null) {
       // One in the recycle bin has its own work once restored
       moveToItsProject(request, folderId);
+      removeSharing(taskId, folderId);
+    }
+  }
+
+  /**
+   * Removes the shortcuts and the public links given on a request's folder and
+   * on the files it holds, wherever it lies. A run that stops leaves what the
+   * next one finds.
+   */
+  private void removeSharing(long taskId, String folderId) throws RepositoryException {
+    Set<String> linkedIds = getLinkedIds(taskId, TASK_ENTITY_TYPE);
+    for (String documentId : requestFolderStorage.getDocumentsFrom(folderId)) {
+      for (String shortcutId : requestFolderStorage.findShortcuts(documentId)) {
+        if (linkedIds.contains(shortcutId)) {
+          // A task whose project has members of several spaces may list a shortcut in place of the file
+          attachmentService.addEntityAttachmentLink(taskId, TASK_ENTITY_TYPE, documentId);
+          attachmentService.removeEntityAttachmentLink(taskId, TASK_ENTITY_TYPE, shortcutId);
+        }
+        requestFolderStorage.removeShortcut(shortcutId);
+      }
+      publicDocumentAccessService.removeDocumentPublicAccess(documentId);
     }
   }
 

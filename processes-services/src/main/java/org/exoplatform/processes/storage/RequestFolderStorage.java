@@ -532,10 +532,14 @@ public class RequestFolderStorage {
   }
 
   private List<String> findNodes(String nodeType, String pathPattern) throws RepositoryException {
+    return findNodesBy(nodeType, "jcr:path LIKE '" + pathPattern.replace("'", "''") + "'");
+  }
+
+  private List<String> findNodesBy(String nodeType, String condition) throws RepositoryException {
     List<String> nodeIds = new ArrayList<>();
     Session session = getSystemSession();
     try {
-      String statement = "SELECT * FROM " + nodeType + " WHERE jcr:path LIKE '" + pathPattern.replace("'", "''") + "'";
+      String statement = "SELECT * FROM " + nodeType + " WHERE " + condition;
       NodeIterator nodes = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
       while (nodes.hasNext()) {
         nodeIds.add(((ExtendedNode) nodes.nextNode()).getIdentifier());
@@ -727,6 +731,52 @@ public class RequestFolderStorage {
   }
 
   /**
+   * Lists a request's folder, the folders and the files below it: what a
+   * document can be shared by.
+   *
+   * @param folderId the folder's identifier
+   * @return the identifiers, none when the folder no longer exists
+   */
+  public List<String> getDocumentsFrom(String folderId) throws RepositoryException {
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      addDocuments(getNode(session, folderId), nodeIds);
+      return nodeIds;
+    } catch (ItemNotFoundException e) {
+      return List.of();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * @param targetId the identifier of a file or of a folder
+   * @return the identifiers of the shortcuts that lead to it, in any drive
+   */
+  public List<String> findShortcuts(String targetId) throws RepositoryException {
+    return findNodesBy(NodetypeConstant.EXO_SYMLINK, "exo:uuid = '" + targetId + "'");
+  }
+
+  /**
+   * Removes a shortcut, what it leads to being left untouched. One already gone
+   * is not an error.
+   *
+   * @param shortcutId the shortcut's identifier
+   */
+  public void removeShortcut(String shortcutId) throws RepositoryException {
+    Session session = getSystemSession();
+    try {
+      getNode(session, shortcutId).remove();
+      session.save();
+    } catch (ItemNotFoundException e) {
+      LOG.debug("The shortcut {} no longer exists", shortcutId);
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
    * @param nodeId a node's identifier
    * @return the identifiers of the nodes that hold it, none when it no longer
    *         exists
@@ -745,6 +795,17 @@ public class RequestFolderStorage {
       return List.of();
     } finally {
       session.logout();
+    }
+  }
+
+  private void addDocuments(Node node, List<String> nodeIds) throws RepositoryException {
+    nodeIds.add(((ExtendedNode) node).getIdentifier());
+    NodeIterator children = node.getNodes();
+    while (children.hasNext()) {
+      Node child = children.nextNode();
+      if (!child.isNodeType(NodetypeConstant.NT_RESOURCE)) {
+        addDocuments(child, nodeIds);
+      }
     }
   }
 
