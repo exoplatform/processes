@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongSupplier;
@@ -33,8 +34,10 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import javax.jcr.Node;
+import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 
+import org.apache.commons.lang3.math.NumberUtils;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -154,6 +157,9 @@ public class RequestFolderService {
   private final DriveRoots             driveRoots;
 
   private final long                   leaseMillis;
+
+  /** Folders read as a project's, which they stay: a list of files asks for the same one each time */
+  private final Set<String>          knownProjectFolderIds  = ConcurrentHashMap.newKeySet();
 
   private LongSupplier               clock                  = System::currentTimeMillis;
 
@@ -982,8 +988,9 @@ public class RequestFolderService {
   /**
    * Writes the access list of a project's folders whole, wherever they are,
    * from the members read under the project's lock: the last writer writes the
-   * latest. A member owns the files they added, which they would keep once gone:
-   * these owners are removed too.
+   * latest. What gives a file to someone the project doesn't is removed too: a
+   * list written on it around the platform's refusal, and its owner, the member
+   * who added it.
    *
    * @param projectId the project's id
    */
@@ -997,8 +1004,77 @@ public class RequestFolderService {
     Map<String, String[]> permissions = projectAccess.getPermissions(project, getSpace(projectId));
     for (ProjectFolderEntity folder : projectFolderDAO.findByProjectId(projectId)) {
       requestFolderStorage.writeProjectFolderPermissions(folder.getFolderId(), permissions);
-      requestFolderStorage.removeOwnersBelowRequestFolders(folder.getFolderId());
+      putBackOnProjectList(folder.getFolderId());
     }
+  }
+
+  /**
+   * Has everything below the folder of a project read its list. The folder of a
+   * request is finished as its creation does, its requester made its owner; the
+   * one of a request being created is left to its own work.
+   */
+  private void putBackOnProjectList(String projectFolderId) throws RepositoryException {
+    for (String nodeId : requestFolderStorage.getChildrenWithOwnList(projectFolderId)) {
+      Long taskId = requestDAO.findTaskIdsByFolderIds(List.of(nodeId)).stream().findFirst().orElse(null);
+      if (taskId == null) {
+        if (!isBeingCreated(nodeId)) {
+          requestFolderStorage.putChildBackOnInheritance(nodeId, projectFolderId);
+        }
+        continue;
+      }
+      Identity requester = identityManager.getIdentity(String.valueOf(requestDAO.find(taskId).getCreatorId()));
+      if (requester == null || isDeleted(requester)) {
+        requestFolderStorage.removeOwnList(nodeId, projectFolderId);
+      } else {
+        requestFolderStorage.finishRequestFolder(nodeId, requester.getRemoteId());
+      }
+    }
+    requestFolderStorage.removeOwnAccessBelowRequestFolders(projectFolderId);
+  }
+
+  /**
+   * @param nodeId the identifier of a node right under a project's folder that
+   *          no request has recorded as its folder
+   * @return true when it has the name of a request whose folder isn't recorded
+   *         yet and whose creation has its work
+   */
+  private boolean isBeingCreated(String nodeId) throws RepositoryException {
+    String path = requestFolderStorage.getPath(nodeId);
+    String name = path == null ? "" : path.substring(path.lastIndexOf('/') + 1);
+    if (!NumberUtils.isDigits(name)) {
+      return false;
+    }
+    long taskId = NumberUtils.toLong(name);
+    return requestDAO.findFolderId(taskId) == null && projectSyncDAO.hasCreation(taskId);
+  }
+
+  /**
+   * Tells whether a document is one of a request, that its project alone gives
+   * access to: it lies in the folder of a project, or is that folder.
+   *
+   * @param workspace the document's workspace
+   * @param path the document's path; for one in the recycle bin, the path it
+   *          was removed from
+   * @return true too when a folder named as a project's is no longer on its
+   *         path: whose it was can't be told
+   * @throws RepositoryException when it can't be read
+   */
+  @ContainerTransactional
+  public boolean isInProjectFolder(String workspace, String path) throws RepositoryException {
+    List<String> folderIds;
+    try {
+      folderIds = requestFolderStorage.getFoldersNamedAsProjects(workspace, path);
+    } catch (PathNotFoundException e) {
+      LOG.debug("The folder that held {} is no longer there", path, e);
+      return true;
+    }
+    if (folderIds.isEmpty()) {
+      return false;
+    }
+    if (folderIds.stream().noneMatch(knownProjectFolderIds::contains)) {
+      projectFolderDAO.findByFolderIds(folderIds).stream().map(ProjectFolderEntity::getFolderId).forEach(knownProjectFolderIds::add);
+    }
+    return folderIds.stream().anyMatch(knownProjectFolderIds::contains);
   }
 
   /**

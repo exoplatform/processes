@@ -28,6 +28,7 @@ import javax.jcr.ItemExistsException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
+import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.query.Query;
@@ -426,37 +427,122 @@ public class RequestFolderStorage {
   public void putNodesAsideBackOnInheritance(String projectFolderId, long taskId) throws RepositoryException {
     String projectPath = getPath(projectFolderId) + "/";
     for (String nodeId : getNodesAside(projectFolderId, taskId)) {
-      removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, projectPath);
-      removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE, projectPath);
+      putChildBackOnInheritance(nodeId, projectFolderId);
       putChildrenBackOnInheritance(nodeId, projectPath);
     }
   }
 
   /**
-   * Removes the owners of the nodes below the request folders of a project: a
-   * node belongs to whoever added it, who holds every right on it. The request
-   * folders, one level up, keep their requesters.
+   * Removes the lists and the owners that the nodes below the request folders
+   * of a project hold of their own: a list gives the node to whom the project
+   * doesn't, and a node belongs to whoever added it, who holds every right on
+   * it. The lists go first, so that what remains after a stop is never the
+   * share. The request folders, one level up, keep their requesters.
    *
    * @param projectFolderId the identifier of the project's folder
    */
-  public void removeOwnersBelowRequestFolders(String projectFolderId) throws RepositoryException {
+  public void removeOwnAccessBelowRequestFolders(String projectFolderId) throws RepositoryException {
     String projectPath = getPath(projectFolderId);
     if (projectPath == null) {
       return;
     }
+    for (String mixin : List.of(NodetypeConstant.EXO_PRIVILEGEABLE, NodetypeConstant.EXO_OWNEABLE)) {
+      for (String nodeId : findNodes(mixin, projectPath + "/%/%")) {
+        removeMixin(nodeId, mixin, projectPath + "/");
+      }
+    }
+  }
+
+  /**
+   * Finds the nodes right under the folder of a project that hold an access
+   * list of their own, its request folders among them.
+   *
+   * @param projectFolderId the identifier of the project's folder
+   * @return their identifiers, none when the folder no longer exists
+   */
+  public List<String> getChildrenWithOwnList(String projectFolderId) throws RepositoryException {
     List<String> nodeIds = new ArrayList<>();
     Session session = getSystemSession();
     try {
-      String statement = "SELECT * FROM exo:owneable WHERE jcr:path LIKE '" + projectPath.replace("'", "''") + "/%/%'";
+      NodeIterator children = getNode(session, projectFolderId).getNodes();
+      while (children.hasNext()) {
+        ExtendedNode child = (ExtendedNode) children.nextNode();
+        if (child.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+          nodeIds.add(child.getIdentifier());
+        }
+      }
+      return nodeIds;
+    } catch (ItemNotFoundException e) {
+      return List.of();
+    } finally {
+      session.logout();
+    }
+  }
+
+  /**
+   * Removes the list a node right under the folder of a project holds of its
+   * own, whose owner stays.
+   *
+   * @param nodeId the node's identifier
+   * @param projectFolderId the identifier of the project's folder
+   */
+  public void removeOwnList(String nodeId, String projectFolderId) throws RepositoryException {
+    removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE, getPath(projectFolderId) + "/");
+  }
+
+  /**
+   * Puts back a node right under the folder of a project that is no request's
+   * folder. Its owner goes first: at that level, what remains after a stop is
+   * found again by its list only.
+   *
+   * @param nodeId the node's identifier
+   * @param projectFolderId the identifier of the project's folder
+   */
+  public void putChildBackOnInheritance(String nodeId, String projectFolderId) throws RepositoryException {
+    String projectPath = getPath(projectFolderId) + "/";
+    removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, projectPath);
+    removeMixin(nodeId, NodetypeConstant.EXO_PRIVILEGEABLE, projectPath);
+  }
+
+  /**
+   * Finds the nodes a path goes through that are named as a project's folder
+   * is, without telling whether they are one.
+   *
+   * @param workspace the workspace of the path
+   * @param path the path of a node, which may no longer be there
+   * @return their identifiers, none for a path that lies in no such folder
+   * @throws PathNotFoundException when one of them is no longer there
+   */
+  public List<String> getFoldersNamedAsProjects(String workspace, String path) throws RepositoryException {
+    String container = "/" + REQUESTS_FOLDER + "/";
+    if (!path.contains(container) || !getWorkspace().equals(workspace)) {
+      return List.of();
+    }
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      for (int index = path.indexOf(container); index >= 0; index = path.indexOf(container, index + 1)) {
+        int end = path.indexOf('/', index + container.length());
+        nodeIds.add(((ExtendedNode) session.getItem(end < 0 ? path : path.substring(0, end))).getIdentifier());
+      }
+      return nodeIds;
+    } finally {
+      session.logout();
+    }
+  }
+
+  private List<String> findNodes(String nodeType, String pathPattern) throws RepositoryException {
+    List<String> nodeIds = new ArrayList<>();
+    Session session = getSystemSession();
+    try {
+      String statement = "SELECT * FROM " + nodeType + " WHERE jcr:path LIKE '" + pathPattern.replace("'", "''") + "'";
       NodeIterator nodes = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL).execute().getNodes();
       while (nodes.hasNext()) {
         nodeIds.add(((ExtendedNode) nodes.nextNode()).getIdentifier());
       }
+      return nodeIds;
     } finally {
       session.logout();
-    }
-    for (String nodeId : nodeIds) {
-      removeMixin(nodeId, NodetypeConstant.EXO_OWNEABLE, projectPath + "/");
     }
   }
 

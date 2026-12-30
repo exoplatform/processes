@@ -2123,7 +2123,7 @@ public class RequestFolderServiceRepositoryTest {
     moveTask(projectId + SALES);
     runSubmitted();
     String added = addedByPaul(driveRoot + "/processes-requests/" + (projectId + SALES) + "/" + taskId);
-    doThrow(new RepositoryException("down")).when(storage).removeOwnersBelowRequestFolders(firstFolder);
+    doThrow(new RepositoryException("down")).when(storage).removeOwnAccessBelowRequestFolders(firstFolder);
 
     service.spaceChanged(ProjectSyncKind.LEAVE, "/spaces/hr", "paul");
     runSubmitted();
@@ -2442,6 +2442,142 @@ public class RequestFolderServiceRepositoryTest {
     assertFalse(holds(new Identity("paul"), added, PermissionType.READ));
     assertTrue(holds(MEMBER, added, PermissionType.READ));
     assertTrue(holds(REQUESTER, added, PermissionType.REMOVE));
+  }
+
+  /**
+   * A list written around the platform's refusal, on a file, on the folder of
+   * its request or on a node beside it, goes at the project's next change of
+   * members. Mutation: leave the lists of the files, or those right under the
+   * project's folder, and this test fails.
+   */
+  @Test
+  public void aShareFoundOnARequestsFilesIsRemoved() throws Exception {
+    String file = createRequest();
+    String projectFolder = driveRoot + "/processes-requests/" + projectId;
+    String requestFolder = idOf(projectFolder + "/" + taskId);
+    String beside = file(projectFolder, "beside.docx");
+    Map<String, String[]> outsiders = Map.of("*:/spaces/sales",
+                                             new String[] { PermissionType.READ },
+                                             "requester",
+                                             PermissionType.ALL);
+    for (String id : List.of(file, requestFolder, beside)) {
+      grant(id, outsiders);
+      assertTrue(holds(SALES_MEMBER, id, PermissionType.READ));
+    }
+
+    service.projectMembersChanged(projectId);
+    runSubmitted();
+
+    for (String id : List.of(file, requestFolder, beside)) {
+      assertFalse(pathOf(id), holds(SALES_MEMBER, id, PermissionType.READ));
+      assertTrue(pathOf(id), holds(MEMBER, id, PermissionType.READ));
+    }
+    assertTrue("the request is still its requester's", holds(REQUESTER, file, PermissionType.REMOVE));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * The folder of a request being created keeps the list its requester takes it
+   * with, until its own work ends. Mutation: put it back as any other node and
+   * this test fails.
+   */
+  @Test
+  public void aFolderBeingCreatedIsLeftToItsWork() throws Exception {
+    createRequest();
+    String projectFolder = idOf(driveRoot + "/processes-requests/" + projectId);
+    taskId = IDS.incrementAndGet();
+    task(taskId, projectId);
+    record(draftId);
+    String folder = storage.getOrCreateRequestFolder(projectFolder, taskId, "requester", null);
+
+    service.writeLists(projectId);
+
+    assertTrue(holds(REQUESTER, folder, PermissionType.ADD_NODE));
+    assertFalse("until its work", holds(MEMBER, folder, PermissionType.READ));
+    expireLeases();
+    sweep();
+    assertTrue(holds(REQUESTER, folder, PermissionType.REMOVE));
+    assertTrue(holds(MEMBER, folder, PermissionType.READ));
+  }
+
+  /**
+   * The folder of a request whose requester was deleted loses its list, and no
+   * other folder waits for it. Mutation: read the requester's name and this
+   * test fails.
+   */
+  @Test
+  public void aShareIsRemovedOnceTheRequesterIsDeleted() throws Exception {
+    publicFolderOf("requester");
+    createRequest();
+    String folder = idOf(driveRoot + "/processes-requests/" + projectId + "/" + taskId);
+    grant(folder, Map.of("*:/spaces/sales", new String[] { PermissionType.READ }));
+    removeRequester();
+
+    service.projectMembersChanged(projectId);
+    runSubmitted();
+
+    assertFalse(holds(SALES_MEMBER, folder, PermissionType.READ));
+    assertTrue(holds(MEMBER, folder, PermissionType.READ));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * What lies in a project's folder is a request's, whatever its depth; a
+   * folder a member named the same way is not. Mutation: answer on the path
+   * alone, or on the first folder of that name only, and this test fails.
+   */
+  @Test
+  public void aRequestsFileIsToldByItsProjectsFolder() throws Exception {
+    createRequest();
+    String folder = "/processes-requests/" + projectId;
+    addNodes(driveRoot + "/workdraft", "processes-requests", String.valueOf(projectId));
+
+    assertTrue(service.isInProjectFolder(WORKSPACE, driveRoot + folder + "/" + taskId + "/form.docx"));
+    assertTrue(service.isInProjectFolder(WORKSPACE, driveRoot + folder));
+    assertFalse(service.isInProjectFolder("another", driveRoot + folder + "/" + taskId + "/form.docx"));
+    assertFalse(service.isInProjectFolder(WORKSPACE, driveRoot + "/processes-requests"));
+    assertFalse("a member's folder", service.isInProjectFolder(WORKSPACE, driveRoot + "/workdraft" + folder + "/a.docx"));
+    assertTrue("a file no longer there",
+               service.isInProjectFolder(WORKSPACE, driveRoot + folder + "/" + taskId + "/processes-requests/1/a.docx"));
+    assertTrue("a project's folder no longer there",
+               service.isInProjectFolder(WORKSPACE, driveRoot + "/processes-requests/0/1/a.docx"));
+
+    String memberFolder = driveRoot + "/workdraft" + folder;
+    addNodes(memberFolder, "processes-requests");
+    moveNode(driveRoot + folder, memberFolder + folder);
+    assertTrue("a project's folder moved below a member's",
+               service.isInProjectFolder(WORKSPACE, memberFolder + folder + "/" + taskId + "/form.docx"));
+  }
+
+  /**
+   * The folder of the requests whose task has no project is one too. Mutation:
+   * tell the folders by the ids of the projects and this test fails.
+   */
+  @Test
+  public void theFileOfARequestWithNoProjectIsToldToo() throws Exception {
+    task(taskId, 0);
+    String home = publicFolderOf("requester");
+    String file = draftFile("form.docx");
+    service.recordRequest(new RequestEntity(taskId, 1L, REQUESTER_ID, false, false), 0, draftId);
+    service.createRequestFolder(taskId, 0, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+    runSubmitted();
+
+    String path = home + "/processes-requests/none/" + taskId;
+    assertTrue(exists(path));
+    assertTrue(service.isInProjectFolder(WORKSPACE, path + "/form.docx"));
+  }
+
+  private void addNodes(String parentPath, String... names) throws Exception {
+    Session session = repository.getSystemSession(WORKSPACE);
+    try {
+      Node node = (Node) session.getItem(parentPath);
+      for (String name : names) {
+        node = node.addNode(name, "nt:folder");
+      }
+      session.save();
+    } finally {
+      session.logout();
+    }
   }
 
   private String createRequest() throws Exception {
