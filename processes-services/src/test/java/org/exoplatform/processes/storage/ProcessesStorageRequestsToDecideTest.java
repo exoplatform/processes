@@ -111,6 +111,7 @@ public class ProcessesStorageRequestsToDecideTest {
                                                 null,
                                                 null,
                                                 null,
+                                                null,
                                                 null);
     entityManager.getTransaction().begin();
     managedColumn = column("Managed");

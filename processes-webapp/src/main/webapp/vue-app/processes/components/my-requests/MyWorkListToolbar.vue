@@ -39,8 +39,8 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
         <v-btn
           v-if="archivableCount"
           id="myRequestsArchiveAllButton"
-          :aria-label="$t('processes.myRequests.archiveAll.finished.hint')"
-          :title="$t('processes.myRequests.archiveAll.finished.hint')"
+          :aria-label="$t('processes.myRequests.archiveAll.closed.hint')"
+          :title="$t('processes.myRequests.archiveAll.closed.hint')"
           class="my-requests-archive-all px-0"
           small
           icon

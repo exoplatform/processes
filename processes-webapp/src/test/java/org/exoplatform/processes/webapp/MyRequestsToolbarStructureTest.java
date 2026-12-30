@@ -47,7 +47,7 @@ class MyRequestsToolbarStructureTest {
 
   private static final Path   LOCALES    = Path.of("src/main/resources/locale/portlet");
 
-  private static final String HINT_KEY   = "processes.myRequests.archiveAll.finished.hint";
+  private static final String HINT_KEY   = "processes.myRequests.archiveAll.closed.hint";
 
   private static final String ARCHIVE_ID = "myRequestsArchiveAllButton";
 

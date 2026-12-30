@@ -79,10 +79,16 @@ public class ProcessesToolDefinitionUpgradeTest {
   private static final String FORMS_DIGEST       = "757e20e45e52d23ed8cbc915a2778cd8660dbe451496a70bd23e665e018c0f64";
 
   /**
-   * The text EXO-94923 ships, the request created in the board's first
-   * column: the next change of this tool lists it.
+   * The text EXO-94923 shipped, the request created in the board's first
+   * column: the text naming the people who handle it (EXO-98504) replaces it.
    */
-  private static final String CURRENT_DIGEST     = "e012bfc50f85a9c8891283a9041764304a43a6e3da61293c5bc13f0a6ba2c375";
+  private static final String APPROVER_DIGEST    = "e012bfc50f85a9c8891283a9041764304a43a6e3da61293c5bc13f0a6ba2c375";
+
+  /**
+   * The text EXO-98504 ships, the details written for the people who handle
+   * the request: the next change of this tool lists it.
+   */
+  private static final String CURRENT_DIGEST     = "f7664bf06004c89346c27f34a0e767b11f588998e4560fb630409b9a2b1cd8aa";
 
   /** The tool EXO-95692 gives a pending filter. */
   private static final String MY_REQUESTS                    = "get_my_requests";
@@ -156,6 +162,7 @@ public class ProcessesToolDefinitionUpgradeTest {
     assertTrue(replaced.toString(), replaced.contains(FORM_ID_DIGEST));
     assertTrue(replaced.toString(), replaced.contains(BOARD_FORMS_DIGEST));
     assertTrue(replaced.toString(), replaced.contains(FORMS_DIGEST));
+    assertTrue(replaced.toString(), replaced.contains(APPROVER_DIGEST));
 
     JsonNode definition = definition();
     ObjectNode text = JsonMapper.shared().createObjectNode();
@@ -187,6 +194,8 @@ public class ProcessesToolDefinitionUpgradeTest {
     assertTrue(replaced.contains("cc8572a9ba96c239b46d4e61260eee2cc5427a17b6c8f8939fd9ecf2c348ff8a"));
     // the text without the for_me option (EXO-98464)
     assertTrue(replaced.contains("a94d5e6d9c80803fd6a96e7aa5a331150b6971d7b8e2865b5555a3ce0def5fa0"));
+    // the text calling them pending a decision (EXO-98504)
+    assertTrue(replaced.contains("b1094ea4df14a5efc93bc5900628bf34bf07e0360fc35c2990f715de675a8915"));
   }
 
   /**

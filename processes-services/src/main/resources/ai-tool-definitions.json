@@ -72,7 +72,7 @@
     {
       "name": "submit_work_request",
       "title": "Submit a new work request",
-      "description": "Submits a new work request under a process type, on behalf of the current user. The request is created in the first column of the process's task board, and the platform names it '<process> - <yyyy/MM/dd> - <requester>'. Get 'process_id' from list_processes. A process with documents to fill is not submitted here: its requester fills them in the Process app, and this tool refuses it with processes.request.documentToFill, creating nothing. Prepare what you can for it (the description, the form values), then give the user the process's 'requestUrl' from list_processes to finish and submit there. A request may carry forms: the process's own and those of its board. Before submitting, read them: get_form_places with the place {kind 'task', place_type 'processes.process', place_id the process id} lists every form the request carries, then get_form with each form_id, place_type 'processes.process' and place_id the process id gives its fields. Send their values in 'form_values', filling every required field of every form, and put any other details the approver needs into the 'description'. A refusal names a code, followed by ':' and the field's form id and ':' and its key when it is about one field (such as forms.value.required:<formId>:<key>), or ':' and the key alone: fix that field of that form and submit again. In a call limited to a space, 'form_values' is refused.",
+      "description": "Submits a new work request under a process type, on behalf of the current user. The request is created in the first column of the process's task board, and the platform names it '<process> - <yyyy/MM/dd> - <requester>'. Get 'process_id' from list_processes. A process with documents to fill is not submitted here: its requester fills them in the Process app, and this tool refuses it with processes.request.documentToFill, creating nothing. Prepare what you can for it (the description, the form values), then give the user the process's 'requestUrl' from list_processes to finish and submit there. A request may carry forms: the process's own and those of its board. Before submitting, read them: get_form_places with the place {kind 'task', place_type 'processes.process', place_id the process id} lists every form the request carries, then get_form with each form_id, place_type 'processes.process' and place_id the process id gives its fields. Send their values in 'form_values', filling every required field of every form, and put any other details the people who handle it need into the 'description'. A refusal names a code, followed by ':' and the field's form id and ':' and its key when it is about one field (such as forms.value.required:<formId>:<key>), or ':' and the key alone: fix that field of that form and submit again. In a call limited to a space, 'form_values' is refused.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -86,7 +86,7 @@
           },
           "description": {
             "type": "string",
-            "description": "Optional free-text description / details of the request for the approver."
+            "description": "Optional free-text description / details of the request for the people who handle it."
           },
           "form_values": {
             "type": "object",
@@ -139,8 +139,8 @@
     },
     {
       "name": "get_pending_approvals",
-      "title": "List pending requests I can decide",
-      "description": "Lists the requests still pending a decision in the task projects the current user manages, or, for a processes administrator, in every project. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most the 100 most recent requests. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when no request is pending there.",
+      "title": "List the requests I can handle",
+      "description": "Lists the requests still to handle in the task projects the current user manages, or, for a processes administrator, in every project. A request is pending while its task is not completed, whatever column of the board it sits in ('status' names that column). It reads at most the 100 most recent requests. Some need a decision, others are work to do: never say that one waits for an approval. To respond to one, use the eXo Task tools on the returned 'taskId': call update_task_status to move it to the board's column that words the outcome, complete_task to close it as decided, and add_task_comment to leave a note. Returns an empty list when no request is pending there.",
       "input_schema": {
         "type": "object",
         "properties": {

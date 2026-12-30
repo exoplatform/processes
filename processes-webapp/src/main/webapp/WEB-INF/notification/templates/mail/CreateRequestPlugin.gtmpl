@@ -77,7 +77,7 @@
                                                                 </tr>
                                                             </table>
 <div dir="${io.meeds.portal.mail.util.EmailLayout.dir(_ctx.language)}" style="margin: 20px 0 8px 0;">
-                                                                            <%=io.meeds.portal.mail.util.EmailLayout.actionLink(_ctx.appRes("Notification.label.openRequest"), "$REQUEST_URL", true)%>
+                                                                            <%=io.meeds.portal.mail.util.EmailLayout.actionLink(_ctx.appRes("Notification.label.openTheRequest"), "$REQUEST_URL", true)%>
                                                                         </div>
                                                         </td>
                                                     </tr>
