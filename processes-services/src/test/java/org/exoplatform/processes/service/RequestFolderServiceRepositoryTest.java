@@ -24,10 +24,12 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -211,9 +213,9 @@ public class RequestFolderServiceRepositoryTest {
 
   private final List<List<Long>>            retried              = new ArrayList<>();
 
-  private final ProjectSyncDAO              projectSyncDAO       = new ProjectSyncDAO();
+  private final ProjectSyncDAO              projectSyncDAO       = spy(new ProjectSyncDAO());
 
-  private final ProjectFolderDAO            projectFolderDAO     = new ProjectFolderDAO();
+  private final ProjectFolderDAO            projectFolderDAO     = spy(new ProjectFolderDAO());
 
   private final ProjectLockDAO              projectLockDAO       = spy(new ProjectLockDAO());
 
@@ -1730,6 +1732,28 @@ public class RequestFolderServiceRepositoryTest {
   }
 
   /**
+   * A deleted folder isn't put back while the recycle bin can't be read: the
+   * write fails, to be tried again, and the folder stays in the bin. Mutation:
+   * take a folder for being out of a bin that can't be read and this test fails.
+   */
+  @Test
+  public void aDeletedFolderStaysInABinThatCantBeRead() throws Exception {
+    createRequest();
+    String folder = idOf(driveRoot + "/processes-requests/" + projectId);
+    String bin = "/drive" + projectId + "/spaces/bin/" + projectId;
+    moveNode(pathOf(folder), bin);
+    Node home = trash.getTrashHomeNode();
+    when(trash.getTrashHomeNode()).thenReturn(null);
+
+    assertThrows(RepositoryException.class, () -> service.writeLists(projectId));
+    assertEquals(bin, pathOf(folder));
+
+    when(trash.getTrashHomeNode()).thenReturn(home);
+    service.writeLists(projectId);
+    assertEquals(bin, pathOf(folder));
+  }
+
+  /**
    * A task that is no request's records nothing; a request with no folder
    * says so, unless its folder is still being made. Mutation: record a work for
    * any task, or write it while the creation runs, and this test fails.
@@ -1966,9 +1990,32 @@ public class RequestFolderServiceRepositoryTest {
   }
 
   /**
-   * A removal that fails is tried again, on a folder already in its place.
-   * Mutation: remove only when the folder moves, or end the work on the
-   * failure, and this test fails.
+   * A file moved out of its request's folder while the upgrade removes what was
+   * shared keeps its shortcut and its public link. Mutation: look for the files
+   * once only and this test fails.
+   */
+  @Test
+  public void aFileMovedOutMeanwhileKeepsWhatWasShared() throws Exception {
+    String file = legacyRequest(driveRoot);
+    String folder = idOf(driveRoot + "/task/" + taskId);
+    shortcut("to-file", file);
+    doAnswer(invocation -> {
+      moveNode(pathOf(file), driveRoot + "/moved-out.docx");
+      return null;
+    }).when(publicLinks).removeDocumentPublicAccess(folder);
+
+    restructure(projectId);
+    runSubmitted();
+
+    assertEquals(driveRoot + "/moved-out.docx", pathOf(file));
+    assertTrue(isShortcut(driveRoot + "/to-file"));
+    verify(publicLinks, never()).removeDocumentPublicAccess(file);
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * A removal that fails is tried again before the folder moves. Mutation: end
+   * the work on the failure and this test fails.
    */
   @Test
   public void aStoppedRemovalIsFinished() throws Exception {
@@ -1976,18 +2023,56 @@ public class RequestFolderServiceRepositoryTest {
     shortcut("to-file", file);
     doThrow(new IllegalStateException("down")).doNothing().when(publicLinks).removeDocumentPublicAccess(file);
     doThrow(new RepositoryException("down")).doCallRealMethod().when(storage).removeShortcut(anyString());
+    doThrow(new RepositoryException("down")).doCallRealMethod().when(storage).getAncestors(file);
 
     restructure(projectId);
     runSubmitted();
-    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
     assertTrue(isShortcut(driveRoot + "/to-file"));
     assertEquals(1, works().get(0).getAttempts());
 
     sweep();
-    assertFalse(exists(driveRoot + "/to-file"));
+    assertEquals(driveRoot + "/task/" + taskId + "/form.docx", pathOf(file));
+    assertTrue(isShortcut(driveRoot + "/to-file"));
     assertEquals(2, works().get(0).getAttempts());
 
     sweep();
+    assertFalse(exists(driveRoot + "/to-file"));
+    assertEquals(3, works().get(0).getAttempts());
+
+    sweep();
+    verify(publicLinks, times(2)).removeDocumentPublicAccess(file);
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(file));
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * What was shared of a request is removed too when its process leaves the
+   * project meanwhile, whichever work moves its folder. Mutation: remove it in
+   * the project's work only, or once the folder has moved, and this test fails.
+   */
+  @Test
+  public void whatWasSharedIsRemovedWhenTheProcessLeavesTheProject() throws Exception {
+    long firstTask = taskId;
+    String file = legacyRequest(driveRoot);
+    shortcut("to-file", file);
+    taskId = IDS.incrementAndGet();
+    task(taskId, projectId);
+    String movedFile = legacyRequest(driveRoot);
+    shortcut("to-moved-file", movedFile);
+    doThrow(new IllegalStateException("down")).doNothing().when(publicLinks).removeDocumentPublicAccess(file);
+
+    moveTask(projectId + SALES);
+    runSubmitted();
+    assertFalse(exists(driveRoot + "/to-moved-file"));
+    verify(publicLinks).removeDocumentPublicAccess(movedFile);
+
+    restructure(projectId);
+    runSubmitted();
+    task(firstTask, projectId + SALES);
+    when(workFlowDAO.findWorkFlowIdsByProjectId(projectId)).thenReturn(List.of());
+    sweep();
+
+    assertFalse(exists(driveRoot + "/to-file"));
     verify(publicLinks, times(2)).removeDocumentPublicAccess(file);
     assertEquals(List.of(), works());
   }
@@ -2631,6 +2716,91 @@ public class RequestFolderServiceRepositoryTest {
   }
 
   /**
+   * A member who renames the folder that holds the projects' ones takes no
+   * request's file out of the rule. Mutation: look for the name of that folder,
+   * or leave it where it is at the next request, and this test fails.
+   */
+  @Test
+  public void theFilesBelowARenamedFolderAreStillTheRequests() throws Exception {
+    assertRenamedFolderIsPutBack("/processes-requests");
+  }
+
+  /**
+   * So does the folder of the project. What a member made in its place is
+   * renamed. Mutation: take what lies at its path and this test fails.
+   */
+  @Test
+  public void theFilesBelowARenamedProjectFolderAreStillTheRequests() throws Exception {
+    assertRenamedFolderIsPutBack("/processes-requests/" + projectId);
+  }
+
+  /**
+   * When the work that puts the folder back can't be recorded, the request's own
+   * work stays and records it again. Mutation: only log the failure and this
+   * test fails.
+   */
+  @Test
+  public void aFolderWhoseWorkIsNotRecordedIsPutBackLater() throws Exception {
+    String path = pathOf(createRequest());
+    String file = idOf(path);
+    moveNode(driveRoot + "/processes-requests", driveRoot + "/renamed");
+    taskId = IDS.incrementAndGet();
+    task(taskId, projectId);
+    addNodes(driveRoot + "/workdraft", String.valueOf(draftId));
+    String newFile = draftFile("form.docx");
+    record(draftId);
+    doThrow(new IllegalStateException("down")).doCallRealMethod()
+                                              .when(projectSyncDAO)
+                                              .create(argThat((ProjectSyncEntity work) -> work.getKind() == ProjectSyncKind.PROJECT));
+
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(newFile, false)));
+    assertEquals(List.of(ProjectSyncKind.REPAIR), works().stream().map(ProjectSyncEntity::getKind).toList());
+
+    sweep();
+    runSubmitted();
+    assertEquals(path, pathOf(file));
+    assertEquals(driveRoot + "/processes-requests/" + projectId + "/" + taskId + "/form.docx", pathOf(newFile));
+    assertEquals(List.of(), works());
+  }
+
+  private void assertRenamedFolderIsPutBack(String renamed) throws Exception {
+    createRequest();
+    String path = driveRoot + "/processes-requests/" + projectId;
+    String folder = idOf(path);
+    String request = "/" + taskId + "/form.docx";
+    String file = idOf(path + request);
+    Session session = UserSessions.of(repository, WORKSPACE, MEMBER);
+    try {
+      session.getWorkspace().move(driveRoot + renamed, driveRoot + "/renamed");
+    } finally {
+      session.logout();
+    }
+    assertTrue(service.isInProjectFolder(WORKSPACE, pathOf(file)));
+    grant(folder, Map.of("*:/spaces/sales", new String[] { PermissionType.READ }));
+    if (!exists(driveRoot + "/processes-requests")) {
+      addNodes(driveRoot, "processes-requests");
+    }
+    addNodes(driveRoot + "/processes-requests", String.valueOf(projectId));
+
+    taskId = IDS.incrementAndGet();
+    task(taskId, projectId);
+    addNodes(driveRoot + "/workdraft", String.valueOf(draftId));
+    String newFile = draftFile("form.docx");
+    record(draftId);
+    service.createRequestFolder(taskId, projectId, draftId, REQUESTER_ID, List.of(attachment(newFile, false)));
+    assertTrue("the submission doesn't wait for it", pathOf(folder).startsWith(driveRoot + "/renamed"));
+    assertTrue(pathOf(newFile).startsWith(pathOf(folder) + "/"));
+    runSubmitted();
+
+    assertEquals(folder, idOf(path));
+    assertEquals(path + request, pathOf(file));
+    assertTrue(exists(path + "/" + taskId + "/form.docx"));
+    assertTrue(service.isInProjectFolder(WORKSPACE, path + request));
+    assertTrue(holds(MEMBER, file, PermissionType.READ));
+    assertFalse(holds(SALES_MEMBER, file, PermissionType.READ));
+  }
+
+  /**
    * The folder of the requests whose task has no project is one too. Mutation:
    * tell the folders by the ids of the projects and this test fails.
    */
@@ -2646,6 +2816,131 @@ public class RequestFolderServiceRepositoryTest {
     String path = home + "/processes-requests/none/" + taskId;
     assertTrue(exists(path));
     assertTrue(service.isInProjectFolder(WORKSPACE, path + "/form.docx"));
+  }
+
+  /**
+   * The folder of a project in a user's Public folder is put back by the work on
+   * its members too, and stays where it is once that user is deleted, whose home
+   * isn't asked for. Mutation: look for the drives of the spaces only, or for
+   * that of a deleted user, and this test fails.
+   */
+  @Test
+  public void aFolderMovedInAPersonalDriveIsPutBack() throws Exception {
+    task(taskId, 0);
+    String home = publicFolderOf("requester");
+    String file = draftFile("form.docx");
+    service.recordRequest(new RequestEntity(taskId, 1L, REQUESTER_ID, false, false), 0, draftId);
+    service.createRequestFolder(taskId, 0, draftId, REQUESTER_ID, List.of(attachment(file, false)));
+    runSubmitted();
+    String path = home + "/processes-requests/none";
+    String folder = idOf(path);
+    moveNode(home + "/processes-requests", home + "/renamed");
+
+    service.projectMembersChanged(0);
+    runSubmitted();
+    assertEquals(path, pathOf(folder));
+
+    moveNode(home + "/processes-requests", home + "/again");
+    requester.setDeleted(true);
+    clearInvocations(manageDriveService);
+    service.projectMembersChanged(0);
+    runSubmitted();
+    assertEquals(home + "/again/none", pathOf(folder));
+    verify(manageDriveService, never()).getUserDrive(anyString());
+    assertEquals(List.of(), works());
+  }
+
+  /**
+   * A list of files in a folder named by a year reads once that it is no
+   * project's. Mutation: read it for each file and this test fails.
+   */
+  @Test
+  public void anOrdinaryFolderIsReadOncePerList() throws Exception {
+    addNodes(driveRoot, "2026");
+    long now = System.nanoTime();
+    service.setNanoClock(() -> now);
+    for (int i = 0; i < 5; i++) {
+      assertFalse(service.isInProjectFolder(WORKSPACE, driveRoot + "/2026/" + i + ".docx"));
+    }
+    verify(projectFolderDAO, times(1)).findByFolderIds(any());
+
+  }
+
+  /** Mutation: keep the answer longer, or not as long, and this test fails. */
+  @Test
+  public void anotherServersFolderIsToldTwoSecondsLater() throws Exception {
+    addNodes(driveRoot, "2026");
+    long[] now = { System.nanoTime() };
+    service.setNanoClock(() -> now[0]);
+    assertFalse(service.isInProjectFolder(WORKSPACE, driveRoot + "/2026/1.docx"));
+
+    projectFolderDAO.record(new ProjectFolderEntity(projectId, "another", idOf(driveRoot + "/2026"), WORKSPACE), null);
+    now[0] += 2_000_000_000L;
+    assertFalse(service.isInProjectFolder(WORKSPACE, driveRoot + "/2026/1.docx"));
+    now[0]++;
+    assertTrue(service.isInProjectFolder(WORKSPACE, driveRoot + "/2026/1.docx"));
+  }
+
+  /**
+   * A folder made the project's while a reader is told it isn't is not kept as
+   * read. Mutation: don't look for what was recorded meanwhile and this test
+   * fails.
+   */
+  @Test
+  public void aFolderRecordedDuringAReadIsToldNext() throws Exception {
+    addNodes(driveRoot, "processes-requests", String.valueOf(projectId));
+    String path = driveRoot + "/processes-requests/" + projectId;
+    long now = System.nanoTime();
+    service.setNanoClock(() -> now);
+    doAnswer(call -> {
+      Object read = call.callRealMethod();
+      createRequest();
+      return read;
+    }).doCallRealMethod().when(projectFolderDAO).findByFolderIds(any());
+
+    assertFalse(service.isInProjectFolder(WORKSPACE, path));
+    assertTrue(service.isInProjectFolder(WORKSPACE, path));
+  }
+
+  /**
+   * A folder named by a request's id after a 0 is not that request's, which is
+   * being created: it reads the project's list again. Mutation: read its name as
+   * a number and this test fails.
+   */
+  @Test
+  public void aFolderNamedByAnIdAfterAZeroIsNoRequests() throws Exception {
+    createRequest();
+    taskId = IDS.incrementAndGet();
+    task(taskId, projectId);
+    addNodes(driveRoot + "/workdraft", String.valueOf(draftId));
+    record(draftId);
+    String path = driveRoot + "/processes-requests/" + projectId + "/0" + taskId;
+    addNodes(driveRoot + "/processes-requests/" + projectId, "0" + taskId);
+    String folder = idOf(path);
+    grant(folder, Map.of("*:/spaces/sales", new String[] { PermissionType.READ }));
+
+    service.writeLists(projectId);
+
+    assertFalse(holds(SALES_MEMBER, folder, PermissionType.READ));
+  }
+
+  /**
+   * A folder that becomes the project's is told at once, even just after it was
+   * read as no project's. Mutation: keep that answer and this test fails.
+   */
+  @Test
+  public void aFolderMadeAProjectsIsToldAtOnce() throws Exception {
+    addNodes(driveRoot, "processes-requests", String.valueOf(projectId));
+    String path = driveRoot + "/processes-requests/" + projectId;
+    String folder = idOf(path);
+    long now = System.nanoTime();
+    service.setNanoClock(() -> now);
+    assertFalse(service.isInProjectFolder(WORKSPACE, path));
+
+    createRequest();
+
+    assertEquals("the folder found there is used", folder, idOf(path));
+    assertTrue(service.isInProjectFolder(WORKSPACE, path));
   }
 
   private void addNodes(String parentPath, String... names) throws Exception {
@@ -2913,10 +3208,12 @@ public class RequestFolderServiceRepositoryTest {
     drive.setName(".spaces.hr");
     drive.setHomePath(driveRoot);
     when(manageDriveService.getGroupDrive("/spaces/hr")).thenReturn(drive);
+    when(manageDriveService.getDriveByName(".spaces.hr")).thenReturn(drive);
     DriveData sales = new DriveData();
     sales.setName(".spaces.sales");
     sales.setHomePath("/drive" + projectId + "/spaces/sales");
     when(manageDriveService.getGroupDrive("/spaces/sales")).thenReturn(sales);
+    when(manageDriveService.getDriveByName(".spaces.sales")).thenReturn(sales);
     DriveData template = new DriveData();
     template.setHomePath("/drive" + projectId + "${groupId}");
     when(manageDriveService.getGroupDriveTemplate()).thenReturn(template);

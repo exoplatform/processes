@@ -29,6 +29,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -37,7 +38,6 @@ import javax.jcr.Node;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 
-import org.apache.commons.lang3.math.NumberUtils;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -98,6 +98,10 @@ import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 public class RequestFolderService {
 
   private static final Log           LOG                    = ExoLogger.getLogger(RequestFolderService.class);
+
+  private static final long          OTHER_FOLDER_NANOS     = 2_000_000_000L;
+
+  private static final int           MAX_OTHER_FOLDERS      = 10_000;
 
   private static final String        TASK_ENTITY_TYPE       = "task";
 
@@ -164,7 +168,20 @@ public class RequestFolderService {
   /** Folders read as a project's, which they stay: a list of files asks for the same one each time */
   private final Set<String>          knownProjectFolderIds  = ConcurrentHashMap.newKeySet();
 
+  /**
+   * Folders read as no project's, with the time each was: a list of files asks
+   * for them again for each file. Kept for as long as a list takes, since any of
+   * them may become a project's on another server.
+   */
+  private final Map<String, Long>    otherFolderIds         = new ConcurrentHashMap<>();
+
+  /** How many folders this server recorded as a project's */
+  private final AtomicLong           recordedFolders        = new AtomicLong();
+
   private LongSupplier               clock                  = System::currentTimeMillis;
+
+  /** Never set back, unlike the time of day */
+  private LongSupplier               nanoClock              = System::nanoTime;
 
   /** Runs the works after a commit; until it is given, the job runs them */
   private volatile Executor          executor;
@@ -769,6 +786,9 @@ public class RequestFolderService {
       // While its creation runs, which may have read the project the task left, the move waits
       return requestDAO.findFolderId(taskId) != null;
     }
+    if (RequestEntity.getLegacyProjectId(requestDAO.findFolderId(taskId)) != null) {
+      removeSharing(taskId, folderId);
+    }
     return moveToItsProject(request, folderId);
   }
 
@@ -883,20 +903,27 @@ public class RequestFolderService {
     }
     String folderId = findFolder(taskId, projectId, request.getCreatorId());
     if (folderId != null) {
+      // Before the move, which replaces the record that finds the request again when its process leaves the project
+      removeSharing(taskId, folderId);
       // One in the recycle bin has its own work once restored
       moveToItsProject(request, folderId);
-      removeSharing(taskId, folderId);
     }
   }
 
   /**
    * Removes the shortcuts and the public links given on a request's folder and
    * on the files it holds, wherever it lies. A run that stops leaves what the
-   * next one finds.
+   * next one finds. Each document is looked for again at its turn: one moved
+   * out of the folder meanwhile keeps what was shared of it. It runs before the
+   * folder moves under its project's: a link or a shortcut made between the two
+   * stays, the link serving nothing and the shortcut giving no access.
    */
   private void removeSharing(long taskId, String folderId) throws RepositoryException {
     Set<String> linkedIds = getLinkedIds(taskId, TASK_ENTITY_TYPE);
     for (String documentId : requestFolderStorage.getDocumentsFrom(folderId)) {
+      if (!documentId.equals(folderId) && !requestFolderStorage.getAncestors(documentId).contains(folderId)) {
+        continue;
+      }
       for (String shortcutId : requestFolderStorage.findShortcuts(documentId)) {
         if (linkedIds.contains(shortcutId)) {
           // A task whose project has members of several spaces may list a shortcut in place of the file
@@ -1016,21 +1043,42 @@ public class RequestFolderService {
    * from the members read under the project's lock: the last writer writes the
    * latest. What gives a file to someone the project doesn't is removed too: a
    * list written on it around the platform's refusal, and its owner, the member
-   * who added it.
+   * who added it. A folder a user moved is put back in its place first.
    *
    * @param projectId the project's id
    */
   @ContainerTransactional(atomic = true)
   public void writeLists(long projectId) throws RepositoryException {
     projectLockDAO.lock(projectId);
+    List<ProjectFolderEntity> folders = projectFolderDAO.findByProjectId(projectId);
+    for (ProjectFolderEntity folder : folders) {
+      putInPlace(folder);
+    }
     ProjectDto project = getProject(projectId);
     if (project == null) {
       return;
     }
     Map<String, String[]> permissions = projectAccess.getPermissions(project, getSpace(projectId));
-    for (ProjectFolderEntity folder : projectFolderDAO.findByProjectId(projectId)) {
+    for (ProjectFolderEntity folder : folders) {
       requestFolderStorage.writeProjectFolderPermissions(folder.getFolderId(), permissions);
       putBackOnProjectList(folder.getFolderId());
+    }
+  }
+
+  private void putInPlace(ProjectFolderEntity folder) throws RepositoryException {
+    String path = requestFolderStorage.getPath(folder.getFolderId());
+    // Asking for the drive of a deleted user would make their home again
+    if (path == null || isInBin(path) || isDriveDeleted(folder.getDrive())) {
+      return;
+    }
+    ProjectDrive drive;
+    try {
+      drive = driveRoots.getDrive(folder.getDrive());
+    } catch (Exception e) {
+      throw new RepositoryException("The drive " + folder.getDrive() + " can't be read", e);
+    }
+    if (drive != null) {
+      requestFolderStorage.putProjectFolderBack(drive, folder.getProjectId(), folder.getFolderId());
     }
   }
 
@@ -1067,11 +1115,12 @@ public class RequestFolderService {
   private boolean isBeingCreated(String nodeId) throws RepositoryException {
     String path = requestFolderStorage.getPath(nodeId);
     String name = path == null ? "" : path.substring(path.lastIndexOf('/') + 1);
-    if (!NumberUtils.isDigits(name)) {
-      return false;
-    }
-    long taskId = NumberUtils.toLong(name);
-    return requestDAO.findFolderId(taskId) == null && projectSyncDAO.hasCreation(taskId);
+    long taskId = RequestFolderStorage.getId(name);
+    return taskId > 0 && requestDAO.findFolderId(taskId) == null && projectSyncDAO.hasCreation(taskId);
+  }
+
+  void setNanoClock(LongSupplier nanoClock) {
+    this.nanoClock = nanoClock;
   }
 
   /**
@@ -1082,14 +1131,15 @@ public class RequestFolderService {
    * @param path the document's path; for one in the recycle bin, the path it
    *          was removed from
    * @return true too when a folder named as a project's is no longer on its
-   *         path: whose it was can't be told
+   *         path: whose it was can't be told. A folder that another server has
+   *         just made a project's is told two seconds later at most
    * @throws RepositoryException when it can't be read
    */
   @ContainerTransactional
   public boolean isInProjectFolder(String workspace, String path) throws RepositoryException {
     List<String> folderIds;
     try {
-      folderIds = requestFolderStorage.getFoldersNamedAsProjects(workspace, path);
+      folderIds = requestFolderStorage.getPossibleProjectFolders(workspace, path);
     } catch (PathNotFoundException e) {
       LOG.debug("The folder that held {} is no longer there", path, e);
       return true;
@@ -1097,10 +1147,31 @@ public class RequestFolderService {
     if (folderIds.isEmpty()) {
       return false;
     }
-    if (folderIds.stream().noneMatch(knownProjectFolderIds::contains)) {
-      projectFolderDAO.findByFolderIds(folderIds).stream().map(ProjectFolderEntity::getFolderId).forEach(knownProjectFolderIds::add);
+    if (folderIds.stream().anyMatch(knownProjectFolderIds::contains)) {
+      return true;
     }
-    return folderIds.stream().anyMatch(knownProjectFolderIds::contains);
+    long now = nanoClock.getAsLong();
+    List<String> unreadIds = folderIds.stream().filter(id -> !isOtherFolder(id, now)).toList();
+    if (unreadIds.isEmpty()) {
+      return false;
+    }
+    long recorded = recordedFolders.get();
+    List<String> projectFolderIds = projectFolderDAO.findByFolderIds(unreadIds).stream().map(ProjectFolderEntity::getFolderId).toList();
+    knownProjectFolderIds.addAll(projectFolderIds);
+    if (otherFolderIds.size() > MAX_OTHER_FOLDERS) {
+      otherFolderIds.clear();
+    }
+    unreadIds.stream().filter(id -> !projectFolderIds.contains(id)).forEach(id -> otherFolderIds.put(id, now));
+    if (recordedFolders.get() != recorded) {
+      // One of them may have become a project's since it was read
+      otherFolderIds.keySet().removeAll(unreadIds);
+    }
+    return !projectFolderIds.isEmpty();
+  }
+
+  private boolean isOtherFolder(String folderId, long now) {
+    Long readTime = otherFolderIds.get(folderId);
+    return readTime != null && now - readTime <= OTHER_FOLDER_NANOS;
   }
 
   /**
@@ -1210,8 +1281,14 @@ public class RequestFolderService {
   }
 
   private boolean isInBin(String path) throws RepositoryException {
-    Node bin = path == null ? null : trashService.getTrashHomeNode();
-    return bin != null && path.startsWith(bin.getPath() + "/");
+    if (path == null) {
+      return false;
+    }
+    Node bin = trashService.getTrashHomeNode();
+    if (bin == null) {
+      throw new RepositoryException("The recycle bin can't be read");
+    }
+    return path.startsWith(bin.getPath() + "/");
   }
 
   /**
@@ -1613,11 +1690,21 @@ public class RequestFolderService {
 
   /**
    * Finds the folder of a project in a drive, made and recorded when missing.
+   * The one recorded is used wherever it is, as long as it exists out of the
+   * recycle bin: its requests would otherwise no longer be known as the
+   * project's. When a user moved it, a work of its own puts it back, since this
+   * may run on a submission's thread, which waits for no lock. A work that can't
+   * be recorded fails the caller's, which is run again.
    */
   private String getProjectFolder(long projectId, ProjectDrive drive) throws RepositoryException {
     projectLockDAO.createIfMissing(projectId);
     ProjectFolderEntity recorded = projectFolderDAO.findCommitted(projectId, drive.name());
     String recordedId = recorded == null ? null : recorded.getFolderId();
+    String path = recordedId == null ? null : requestFolderStorage.getPath(recordedId);
+    if (path != null && !isInBin(path) && !RequestFolderStorage.isInPlace(drive, projectId, path)) {
+      projectMembersChanged(projectId);
+      return recordedId;
+    }
     String folderId = requestFolderStorage.getOrCreateProjectFolder(drive,
                                                                     projectId,
                                                                     recordedId,
@@ -1626,6 +1713,8 @@ public class RequestFolderService {
     if (!folderId.equals(recordedId)) {
       String workspace = repositoryService.getCurrentRepository().getConfiguration().getDefaultWorkspaceName();
       projectFolderDAO.record(new ProjectFolderEntity(projectId, drive.name(), folderId, workspace), recordedId);
+      recordedFolders.incrementAndGet();
+      otherFolderIds.remove(folderId);
     }
     return folderId;
   }

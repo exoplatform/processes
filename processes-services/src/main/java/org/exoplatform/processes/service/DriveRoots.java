@@ -71,6 +71,22 @@ class DriveRoots {
     return null;
   }
 
+  /**
+   * @param name the name of a project's drive, as {@link ProjectDrive} has it,
+   *          its space or its user still existing
+   * @return the drive, or null when the platform has none of that name
+   */
+  ProjectDrive getDrive(String name) throws Exception {
+    int userIndex = name.lastIndexOf('/') + 1;
+    if (userIndex > 0) {
+      String user = name.substring(userIndex);
+      DriveData drive = manageDriveService.getUserDrive(user);
+      return drive == null ? null : getPublicDrive(user, drive);
+    }
+    DriveData drive = manageDriveService.getDriveByName(name);
+    return drive == null ? null : new ProjectDrive(name, drive.getHomePath());
+  }
+
   static ProjectDrive getPublicDrive(String user, DriveData drive) {
     // A personal drive has one name for every user
     return new ProjectDrive(drive.getName() + "/" + user, drive.getHomePath().replace(PRIVATE_FOLDER, PUBLIC_FOLDER));

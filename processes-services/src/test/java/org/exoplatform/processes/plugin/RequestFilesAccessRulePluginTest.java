@@ -26,6 +26,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.InputStream;
+import java.util.List;
 
 import javax.jcr.RepositoryException;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -60,6 +61,23 @@ class RequestFilesAccessRulePluginTest {
 
     assertEquals("documents.request.projectMembersOnly", plugin.getRefusalCode("collaboration", FILE));
     assertNull(plugin.getRefusalCode("collaboration", FILE.replace("/7/", "/8/")));
+  }
+
+  /**
+   * Users can rename the folders that hold those of the requests. Mutation:
+   * look for the name of one of them and this test fails.
+   */
+  @Test
+  void aRequestsFileBelowARenamedFolderIsRefused() throws Exception {
+    when(requestFolderService.isInProjectFolder(any(), any())).thenReturn(true);
+
+    for (String path : List.of("/Groups/spaces/hr/renamed/7/12/form.docx",
+                               "/Groups/spaces/hr/renamed/12/form.docx",
+                               "/Groups/spaces/hr/renamed/none/12/form.docx",
+                               "/Groups/spaces/hr/renamed/7",
+                               "/Groups/spaces/hr/renamed/7[2]")) {
+      assertEquals("documents.request.projectMembersOnly", plugin.getRefusalCode("collaboration", path), path);
+    }
   }
 
   /** Mutation: ask the service for every path and this test fails. */

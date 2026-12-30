@@ -30,15 +30,13 @@ public class RequestFilesAccessRulePlugin extends DocumentAccessRulePlugin {
   /** The code of the refusal, which is the key of its label in Documents */
   public static final String  REFUSAL_CODE = "documents.request.projectMembersOnly";
 
-  private static final String FOLDER_NAME  = "/" + RequestFolderStorage.REQUESTS_FOLDER + "/";
-
   /**
    * {@inheritDoc} The path is told first, so that no other document costs a
    * read.
    */
   @Override
   public String getRefusalCode(String workspace, String path) throws Exception {
-    return path.contains(FOLDER_NAME) && getRequestFolderService().isInProjectFolder(workspace, path) ? REFUSAL_CODE : null;
+    return RequestFolderStorage.mayBeInProjectFolder(path) && getRequestFolderService().isInProjectFolder(workspace, path) ? REFUSAL_CODE : null;
   }
 
   /** Read at its first use: the documents' service is built before Processes' */
