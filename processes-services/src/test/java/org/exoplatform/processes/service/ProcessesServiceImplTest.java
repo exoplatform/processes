@@ -1803,25 +1803,29 @@ public class ProcessesServiceImplTest {
   public void theManagedProjectsAreThoseNamingTheUserOrTheirMembershipsAsManager() throws Exception {
     ProjectDto byMembership = new ProjectDto();
     byMembership.setId(PROCESS_PROJECT_ID);
-    ProjectDto byId = mock(ProjectDto.class);
-    when(byId.getId()).thenReturn(OTHER_PROJECT_ID);
-    when(byId.isMemberOfProjectSpaces(any())).thenReturn(true);
-    ProjectDto outsideTheirSpaces = mock(ProjectDto.class);
-    when(outsideTheirSpaces.getId()).thenReturn(30L);
+    long foundTwiceId = 40L;
+    ProjectDto foundTwice = new ProjectDto();
+    foundTwice.setId(foundTwiceId);
+    Set<String> managersOfTheirSpace = Set.of("manager", "manager:" + PROCESS_SPACE_GROUP);
+    // The project 30 names the user by id in a space they are no member of
+    when(projectService.getManagersOfProjectsNamingUser("manager", true)).thenReturn(Map.of(foundTwiceId,
+                                                                                            managersOfTheirSpace,
+                                                                                            OTHER_PROJECT_ID,
+                                                                                            managersOfTheirSpace,
+                                                                                            30L,
+                                                                                            Set.of("manager",
+                                                                                                   "manager:/spaces/left")));
     List<Set<String>> searched = new ArrayList<>();
     when(projectService.findProjects(any(ProjectQuery.class), anyInt(), anyInt())).thenAnswer(invocation -> {
-      Set<String> managers = searchedManagers(invocation.getArgument(0));
-      searched.add(managers);
-      return managers.equals(Set.of("manager")) ? List.of(byId, outsideTheirSpaces) : List.of(byMembership, byId);
+      searched.add(searchedManagers(invocation.getArgument(0)));
+      return List.of(byMembership, foundTwice);
     });
 
     List<Long> projectIds = pendingProjectIds(PROJECT_MANAGER_ID);
 
-    assertEquals(2, projectIds.size());
-    assertEquals(Set.of(PROCESS_PROJECT_ID, OTHER_PROJECT_ID), Set.copyOf(projectIds));
-    assertEquals(2, searched.size());
-    assertTrue(searched.contains(Set.of("manager")));
-    assertTrue(searched.contains(Set.of("manager:" + PROCESS_SPACE_GROUP, "*:" + PROCESS_SPACE_GROUP)));
+    assertEquals(3, projectIds.size());
+    assertEquals(Set.of(PROCESS_PROJECT_ID, OTHER_PROJECT_ID, foundTwiceId), Set.copyOf(projectIds));
+    assertEquals(List.of(Set.of("manager:" + PROCESS_SPACE_GROUP, "*:" + PROCESS_SPACE_GROUP)), searched);
     assertThrows(IllegalAccessException.class, () -> processesService.getPendingRequests(DISABLED_USER_ID, 100));
   }
 
@@ -1852,7 +1856,8 @@ public class ProcessesServiceImplTest {
 
     searched.clear();
     assertEquals(List.of(), processesService.getPendingRequests(NON_MEMBER_ID, 100));
-    assertEquals(List.of(Set.of("nonmember")), searched);
+    assertEquals(List.of(), searched);
+    verify(projectService).getManagersOfProjectsNamingUser("nonmember", true);
     // With no project to manage nothing is read, where no project list would read them all
     verify(processesStorage, never()).getPendingRequests(any(), anyInt());
   }
@@ -1917,6 +1922,7 @@ public class ProcessesServiceImplTest {
     assertEquals(List.of(request), processesService.getPendingRequests(PROCESSES_ADMIN_ID, 100));
     assertEquals(List.of(request), processesService.getPendingRequests(PLATFORM_ADMIN_ID, 100));
     verify(projectService, never()).findProjects(any(ProjectQuery.class), anyInt(), anyInt());
+    verify(projectService, never()).getManagersOfProjectsNamingUser(any(), anyBoolean());
   }
 
   @SuppressWarnings("unchecked")
