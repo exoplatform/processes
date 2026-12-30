@@ -23,6 +23,7 @@ const REQUEST_SAVE_ERROR_CODES = [
   'processes.request.formValuesInvalid',
   'processes.request.formValuesUnsupported',
   'processes.request.draftMismatch',
+  'attachment_is_not_a_document',
   'processes.project.noStatus',
   'processes.project.notFound',
 ];

@@ -96,6 +96,21 @@ class RequestLeftOutFilesStructureTest {
   }
 
   /**
+   * A request refused for a folder says so: the form doesn't list a folder, which its requester couldn't find.
+   * Mutation: drop the code, or its label.
+   *
+   * @throws IOException when a file can't be read
+   */
+  @Test
+  void aRequestRefusedForAFolderSaysSo() throws IOException {
+    assertTrue(read("js/RequestSaveMixin.js").contains("  'attachment_is_not_a_document',\n"));
+    Properties labels = new Properties();
+    labels.load(Files.newBufferedReader(LABELS, StandardCharsets.UTF_8));
+    assertEquals("A folder is attached to this request, and a folder can't be sent. Delete this draft and start a new request",
+                 labels.getProperty("processes.request.saveError.attachment_is_not_a_document"));
+  }
+
+  /**
    * A refused submission has the files read again, and neither a new submission nor a detach goes on before that
    * read succeeds. Mutation: drop the read, or one of the two waits.
    *
