@@ -1864,9 +1864,9 @@ public class ProcessesServiceImplTest {
 
   /**
    * A request read alone, or answered by a completion, an edit, a cancel or an
-   * archive, says whether the user decides it; a task no process created never
-   * does, even to the manager of its project. Mutation: drop the flag from any
-   * of these answers, or set it on a plain task, and this test fails.
+   * archive, says whether the user decides it; a task no process created is not
+   * answered as a request. Mutation: drop the flag from any of these answers, or
+   * answer a plain task, and this test fails.
    *
    * @throws Exception never, the mocks throw nothing
    */
@@ -1882,7 +1882,9 @@ public class ProcessesServiceImplTest {
 
     assertTrue(processesService.getWorkById(PROJECT_MANAGER_ID, WORK_ID).isCanDecide());
     assertFalse(processesService.getWorkById(CREATOR_ID, WORK_ID).isCanDecide());
-    assertFalse(processesService.getWorkById(PROJECT_MANAGER_ID, PLAIN_TASK_ID).isCanDecide());
+    // A task that is no request is not read as one, even by its creator (EXO-97360)
+    assertNull(processesService.getWorkById(PROJECT_MANAGER_ID, PLAIN_TASK_ID));
+    assertNull(processesService.getWorkById(CREATOR_ID, PLAIN_TASK_ID));
 
     when(processesStorage.updateWorkCompleted(WORK_ID, true)).thenReturn(storedWork(WORK_ID, PROCESS_PROJECT_ID));
     assertTrue(processesService.updateWorkCompleted(WORK_ID, true, PROJECT_MANAGER_ID).isCanDecide());

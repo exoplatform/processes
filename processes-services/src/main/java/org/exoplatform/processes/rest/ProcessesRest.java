@@ -1360,6 +1360,9 @@ public class ProcessesRest implements ResourceContainer {
         return Response.status(Response.Status.BAD_REQUEST).build();
       }
       Work work = processesService.getWorkById(currentIdentityId, workId);
+      if (work == null) {
+        return Response.status(Response.Status.NOT_FOUND).build();
+      }
       return Response.ok(EntityBuilder.toWorkEntity(processesService, work, expand, getLocale())).build();
     } catch (EntityNotFoundException e) {
       return Response.status(Response.Status.NOT_FOUND).build();

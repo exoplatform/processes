@@ -586,11 +586,11 @@ public interface ProcessesService {
   List<WorkStatus> getAvailableWorkStatuses(long userIdentityId) throws IllegalAccessException;
 
   /**
-   * Retrieves a Work by its given id
+   * Retrieves one of the user's own requests by its id
    *
    * @param userIdentityId user identity id
    * @param workId Work id
-   * @return {@link Work}
+   * @return the request, or null when the task of that id is not a request
    */
   Work getWorkById(long userIdentityId, Long workId);
 

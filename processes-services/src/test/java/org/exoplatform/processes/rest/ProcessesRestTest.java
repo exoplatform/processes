@@ -844,6 +844,8 @@ public class ProcessesRestTest {
     ENTITY_BUILDER.when(() -> EntityBuilder.toWorkEntity(processesService, work, "workFlow")).thenReturn(workEntity);
     Response response2 = processesRest.getWorkById(1L, "");
     assertEquals(Response.Status.OK.getStatusCode(), response2.getStatus());
+    when(processesService.getWorkById(1L, 2L)).thenReturn(null);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), processesRest.getWorkById(2L, "").getStatus());
     doThrow(new EntityNotFoundException()).when(processesService).getWorkById(1L, 1L);
     Response response3 = processesRest.getWorkById(1L, "");
     assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response3.getStatus());
