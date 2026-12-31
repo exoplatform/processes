@@ -66,6 +66,57 @@
         </module>
     </portlet>
 
+    <!-- One of the user's requests, opened over any page -->
+    <module>
+        <name>requestDetailsDrawer</name>
+        <script>
+            <minify>false</minify>
+            <path>/js/requestDetailsDrawer.bundle.js</path>
+        </script>
+        <depends>
+            <module>taskCommentsDrawer</module>
+        </depends>
+        <depends>
+            <module>commons-editor</module>
+            <as>editor</as>
+        </depends>
+        <depends>
+            <module>commonVueComponents</module>
+        </depends>
+        <depends>
+            <module>categoryVueComponents</module>
+        </depends>
+        <depends>
+            <module>extensionRegistry</module>
+        </depends>
+        <depends>
+            <module>vue</module>
+        </depends>
+        <depends>
+            <module>vuetify</module>
+        </depends>
+        <depends>
+            <module>eXoVueI18n</module>
+        </depends>
+        <depends>
+            <module>translationField</module>
+        </depends>
+        <depends>
+            <module>imageCropper</module>
+        </depends>
+        <depends>
+            <module>fontIcons</module>
+        </depends>
+        <depends>
+            <module>commons-cometd3</module>
+            <as>cCometd</as>
+        </depends>
+        <depends>
+            <module>jquery</module>
+            <as>$</as>
+        </depends>
+    </module>
+
     <module>
         <name>processNotificationExtension</name>
         <load-group>notificationGRP</load-group>

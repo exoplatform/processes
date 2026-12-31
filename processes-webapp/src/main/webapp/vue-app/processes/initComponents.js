@@ -139,7 +139,10 @@ const components = {
 };
 
 for (const key in components) {
-  Vue.component(key, components[key]);
+  // the request drawer opened over the Processes page keeps the page's own components
+  if (!Vue.options.components[key]) {
+    Vue.component(key, components[key]);
+  }
 }
 
 if (!Vue.prototype.$processesService) {
