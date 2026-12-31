@@ -22,6 +22,9 @@ import ConfirmedActionsMixin from '../../processes/js/ConfirmedActionsMixin.js';
  */
 export default {
   mixins: [ConfirmedActionsMixin, AlertMessageMixin],
+  provide: () => ({
+    requestsPagePath: `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}`,
+  }),
   created() {
     this.$processesService.initCometd();
     this.$root.$on('show-alert', this.displayMessage);

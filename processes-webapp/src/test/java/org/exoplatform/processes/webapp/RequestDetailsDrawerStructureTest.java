@@ -91,6 +91,19 @@ class RequestDetailsDrawerStructureTest {
     }
   }
 
+  /**
+   * Over another page, « Copy link » copies the address of the user's own requests: the page
+   * shown, a space's one for example, doesn't hold them. Mutation: drop one of the two sides.
+   *
+   * @throws IOException when a file can't be read
+   */
+  @Test
+  void theCopiedLinkDoesntDependOnThePageShown() throws IOException {
+    assertTrue(read(APP.resolve("components/RequestDetails.vue")).contains("requestsPagePath: `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}`"));
+    String menu = read(APPS.resolve("processes/components/my-requests/WorkActionsMenu.vue"));
+    assertTrue(menu.contains("inject: {") && menu.contains("spacePath = this.requestsPagePath || (eXo.env.portal.spaceName"));
+  }
+
   private static String module(String resources) {
     int start = resources.indexOf("<name>requestDetailsDrawer</name>");
     assertTrue(start > 0);

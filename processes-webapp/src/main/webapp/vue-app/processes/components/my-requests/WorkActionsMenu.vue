@@ -89,6 +89,12 @@ import MenuCloseMixin from '../../js/MenuCloseMixin.js';
 
 export default {
   mixins: [MenuCloseMixin],
+  inject: {
+    // the page that holds « My requests », given by an application opened over any other page
+    requestsPagePath: {
+      default: null,
+    },
+  },
   props: {
     work: {
       type: Object,
@@ -147,9 +153,9 @@ export default {
      * @returns {void}
      */
     copyLink() {
-      const spacePath = eXo.env.portal.spaceName
+      const spacePath = this.requestsPagePath || (eXo.env.portal.spaceName
         ? `${eXo.env.portal.context}/g/:spaces:${eXo.env.portal.spaceGroup}/${eXo.env.portal.selectedNodeUri}`
-        : `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}`;
+        : `${eXo.env.portal.context}/${eXo.env.portal.metaPortalName}`);
       const inputTemp = $('<input>');
       $('body').append(inputTemp);
       inputTemp.val(`${window.location.origin}${spacePath}/processes/myRequests/requestDetails/${this.work.id}`).select();
