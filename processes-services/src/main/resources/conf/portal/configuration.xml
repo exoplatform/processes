@@ -195,6 +195,15 @@
     </external-component-plugins>
 
     <external-component-plugins>
+        <target-component>org.exoplatform.services.cms.documents.security.DocumentAccessRuleService</target-component>
+        <component-plugin>
+            <name>RequestFilesAccessRulePlugin</name>
+            <set-method>addPlugin</set-method>
+            <type>org.exoplatform.processes.plugin.RequestFilesAccessRulePlugin</type>
+        </component-plugin>
+    </external-component-plugins>
+
+    <external-component-plugins>
         <target-component>org.exoplatform.social.core.space.spi.SpaceService</target-component>
         <component-plugin>
             <name>ProcessesSpaceMembershipListener</name>
