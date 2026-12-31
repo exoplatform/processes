@@ -198,12 +198,12 @@ export default {
         if (work) {
           this.$root.$emit('open-add-work-drawer', {object: work, mode: 'view_work', isDraft: false});
         }
-      });
+      }).catch(() => this.displayMessage({type: 'error', message: this.$t('processes.work.open.error.message')}));
     },
     openWorkComments(workId) {
       this.$processesService.getWorkById(workId, 'workFlow').then(work => {
         if (work) {
-          this.$processesService.getWorkComments(work.id).then(comments => {
+          return this.$processesService.getWorkComments(work.id).then(comments => {
             work.comments = comments;
             const mappedWork = Object.assign({}, work);
             mappedWork.status = {
@@ -212,7 +212,7 @@ export default {
             this.$root.$emit('show-work-comments', mappedWork, comments);
           });
         }
-      });
+      }).catch(() => this.displayMessage({type: 'error', message: this.$t('processes.work.open.error.message')}));
     },
   },
 };
