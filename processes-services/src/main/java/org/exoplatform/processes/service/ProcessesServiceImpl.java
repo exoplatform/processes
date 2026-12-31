@@ -2009,8 +2009,8 @@ public class ProcessesServiceImpl implements ProcessesService {
       throw new IllegalArgumentException("Work id is mandatory");
     }
     Work work = processesStorage.getWorkById(userIdentityId, workId);
-    // A task no process created is no request: nobody decides it here
-    return work == null || work.getWorkFlowId() == 0 ? work : withCanDecide(work, userIdentityId);
+    // A task no process created is no request: Tasks tells who may see it
+    return work == null || work.getWorkFlowId() == 0 ? null : withCanDecide(work, userIdentityId);
   }
 
   @Override
