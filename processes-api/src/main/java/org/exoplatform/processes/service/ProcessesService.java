@@ -333,4 +333,12 @@ public interface ProcessesService {
                                                                                        IllegalAccessException,
                                                                                        FileStorageException,
                                                                                        IOException;
+
+  /**
+   * @param draftId request draft id
+   * @param userIdentityId user identity id
+   * @return true when the draft exists and the user created it
+   */
+  boolean isWorkDraftCreator(long draftId, long userIdentityId);
+
 }

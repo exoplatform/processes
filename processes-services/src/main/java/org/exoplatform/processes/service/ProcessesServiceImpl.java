@@ -534,6 +534,12 @@ public class ProcessesServiceImpl implements ProcessesService {
     return work;
   }
 
+  @Override
+  public boolean isWorkDraftCreator(long draftId, long userIdentityId) {
+    Work draft = processesStorage.getWorkDraftyId(draftId);
+    return draft != null && draft.getCreatorId() == userIdentityId;
+  }
+
   private Work getOwnWorkDraft(long draftId, long userIdentityId) throws ObjectNotFoundException, IllegalAccessException {
     Work draft = processesStorage.getWorkDraftyId(draftId);
     if (draft == null) {
