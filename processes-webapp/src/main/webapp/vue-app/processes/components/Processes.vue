@@ -53,6 +53,7 @@
 </template>
 
 <script>
+import AlertMessageMixin from '../js/AlertMessageMixin.js';
 import ConfirmedActionsMixin from '../js/ConfirmedActionsMixin.js';
 import ProcessSaveMixin from '../js/ProcessSaveMixin.js';
 import ProcessesRoutingMixin from '../js/ProcessesRoutingMixin.js';
@@ -63,7 +64,7 @@ import RequestSaveMixin from '../js/RequestSaveMixin.js';
  * mixins hold the addresses, the saves and the confirmed actions the page's events ask for.
  */
 export default {
-  mixins: [ProcessesRoutingMixin, ProcessSaveMixin, RequestSaveMixin, ConfirmedActionsMixin],
+  mixins: [ProcessesRoutingMixin, ProcessSaveMixin, RequestSaveMixin, ConfirmedActionsMixin, AlertMessageMixin],
   data: () => ({
     isManager: false,
     initializing: true,
@@ -121,23 +122,6 @@ export default {
       this.workComments = comments;
       this.$root.$emit('displayTaskComment');
       this.handleUpdateUrlPath('requestComments', `/myRequests/requestDetails/${this.work.id}/comments`);
-    },
-    /**
-     * Shows an alert, whose link, when it has one, emits the page event it names.
-     *
-     * @param {Object} alert the message, its type, and its link's label and event
-     * @returns {void}
-     */
-    displayMessage(alert) {
-      const action = alert.messageAction;
-      document.dispatchEvent(new CustomEvent('alert-message', {
-        detail: {
-          alertMessage: alert.message,
-          alertType: alert.type,
-          alertLinkText: alert.messageActionLabel,
-          alertLinkCallback: action && (() => this.$root.$emit(action)) || null,
-        }
-      }));
     },
   }
 };
