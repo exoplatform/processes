@@ -41,8 +41,9 @@ class RequestDetailsDrawerStructureTest {
   private static final Path APP  = APPS.resolve("request-details-drawer");
 
   /**
-   * EVA requires SHARED/requestDetailsDrawer and calls openRequestDetails with the request's id.
-   * Mutation: rename the module, its file or the function.
+   * EVA requires SHARED/requestDetailsDrawer and calls openRequestDetails with the request's id, and
+   * with what tells whether it is still wanted once read. Mutation: rename the module, its file or
+   * the function; show the request without asking.
    *
    * @throws IOException when a file can't be read
    */
@@ -52,7 +53,9 @@ class RequestDetailsDrawerStructureTest {
     assertTrue(module.contains("<path>/js/requestDetailsDrawer.bundle.js</path>"));
     assertFalse(module.contains("<load-group>"), "loaded by the click only");
     assertTrue(read(Path.of("webpack.prod.js")).contains("requestDetailsDrawer: './src/main/webapp/vue-app/request-details-drawer/main.js'"));
-    assertTrue(read(APP.resolve("main.js")).contains("export async function openRequestDetails(requestId)"));
+    String main = read(APP.resolve("main.js"));
+    assertTrue(main.contains("export async function openRequestDetails(requestId, isWanted = () => true)"));
+    assertTrue(main.contains("if (isWanted()) {\n    drawer.$emit('open-request-details', work);"));
   }
 
   /**

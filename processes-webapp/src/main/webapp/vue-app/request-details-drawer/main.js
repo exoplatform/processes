@@ -32,10 +32,13 @@ let app = null;
  * « My requests » shows it.
  *
  * @param {Number|String} requestId the request's id
- * @returns {Promise<void>} resolved once the request is asked to open, rejected
- *   when it can't be shown: it is gone, or isn't the user's
+ * @param {Function} isWanted tells, once the request is read, whether it is
+ *   still to be shown: the user may have opened something else meanwhile
+ * @returns {Promise<void>} resolved once the request is asked to open, or no
+ *   longer wanted; rejected when it can't be shown: it is gone, or isn't the
+ *   user's
  */
-export async function openRequestDetails(requestId) {
+export async function openRequestDetails(requestId, isWanted = () => true) {
   const work = await getWorkById(requestId, 'workFlow');
   if (!work?.id) {
     throw new Error(`Request ${requestId} can't be read`);
@@ -47,7 +50,10 @@ export async function openRequestDetails(requestId) {
       throw e;
     });
   }
-  (await app).$emit('open-request-details', work);
+  const drawer = await app;
+  if (isWanted()) {
+    drawer.$emit('open-request-details', work);
+  }
 }
 
 /**
