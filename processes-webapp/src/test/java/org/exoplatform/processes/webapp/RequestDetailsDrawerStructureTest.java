@@ -51,11 +51,27 @@ class RequestDetailsDrawerStructureTest {
   void theModuleKeepsTheNamesItIsCalledBy() throws IOException {
     String module = module(read(Path.of("src/main/webapp/WEB-INF/gatein-resources.xml")));
     assertTrue(module.contains("<path>/js/requestDetailsDrawer.bundle.js</path>"));
-    assertFalse(module.contains("<load-group>"), "loaded by the click only");
     assertTrue(read(Path.of("webpack.prod.js")).contains("requestDetailsDrawer: './src/main/webapp/vue-app/request-details-drawer/main.js'"));
     String main = read(APP.resolve("main.js"));
     assertTrue(main.contains("export async function openRequestDetails(requestId, isWanted = () => true)"));
     assertTrue(main.contains("if (isWanted()) {\n    drawer.$emit('open-request-details', work);"));
+  }
+
+  /**
+   * A request shows its forms over any page as on the Processes page: the add-ons put their
+   * ProcessRequestDetailExtension modules in that page's group, and includeExtensions finds only
+   * the modules of a group the page loaded. Mutation: leave the drawer out of the group, or in
+   * another one.
+   *
+   * @throws IOException when a file can't be read
+   */
+  @Test
+  void theModuleComesWithTheExtensionsOfARequest() throws IOException {
+    String resources = read(Path.of("src/main/webapp/WEB-INF/gatein-resources.xml"));
+    String page = resources.substring(resources.indexOf("<portlet>"), resources.indexOf("</portlet>"));
+    assertTrue(page.contains("<load-group>ProcessesGRP</load-group>"));
+    assertTrue(module(resources).contains("<load-group>ProcessesGRP</load-group>"));
+    assertTrue(read(APPS.resolve("processes/components/RequestViewBody.vue")).contains("includeExtensions('ProcessRequestDetailExtension')"));
   }
 
   /**
