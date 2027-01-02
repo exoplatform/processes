@@ -66,9 +66,11 @@
         </module>
     </portlet>
 
-    <!-- One of the user's requests, opened over any page -->
+    <!-- One of the user's requests, opened over any page. In the Processes page's group, which also brings the
+         extensions of a request, such as its forms: a page finds only those of a group it loaded -->
     <module>
         <name>requestDetailsDrawer</name>
+        <load-group>ProcessesGRP</load-group>
         <script>
             <minify>false</minify>
             <path>/js/requestDetailsDrawer.bundle.js</path>
